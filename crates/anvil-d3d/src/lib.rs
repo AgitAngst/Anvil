@@ -25,7 +25,10 @@ mod shell;
 #[cfg(windows)]
 pub use painter::Painter;
 #[cfg(windows)]
-pub use shell::{Config, Content, Make, run};
+pub use shell::{Config, Content, Make, MakeWithWindow, WindowHandle, WindowOptions, run, run_with_options};
 /// Событие окна для `Content::window_event` — тот же `winit`, что у крейта.
 #[cfg(windows)]
 pub use winit::event::WindowEvent;
+/// Значок окна для `WindowOptions::icon` — тот же `winit`, что у крейта.
+#[cfg(windows)]
+pub use winit::window::Icon;

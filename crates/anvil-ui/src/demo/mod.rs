@@ -11,7 +11,8 @@ mod motion_page;
 use crate::chrome::{self, AboutAction, AppInfo};
 use crate::widgets::{self as w, ChainNode, Slider, Toasts};
 use crate::{Accent, CommonSettings, Icon, Kind, Lang, Palette, ThemeChoice, Tone, semibold};
-use eframe::egui::{self, Popup, RichText, Sense, Stroke, Ui, Vec2};
+use crate::{controls_ext, dialogs_ext, fields_ext, hints_ext, rows_ext, surfaces_ext};
+use eframe::egui::{self, FontId, Popup, RichText, Sense, Stroke, Ui, Vec2};
 
 const INFO: AppInfo = AppInfo {
     name: "Anvil",
@@ -133,6 +134,21 @@ pub struct Demo {
     balance: f32,
     mic: f32,
     menu_theme: ThemeChoice,
+    ext_tab: usize,
+    ext_pill: usize,
+    ext_text: String,
+    ext_text_error: String,
+    ext_dialog_text: String,
+    ext_search: String,
+    ext_switch: bool,
+    ext_row: usize,
+    ext_expanded: [bool; 3],
+    ext_dialog_open: bool,
+    ext_confirm_open: bool,
+    ext_about_open: bool,
+    ext_help_open: bool,
+    ext_help_focus: usize,
+    ext_help_scroll: bool,
 }
 
 impl Demo {
@@ -172,6 +188,21 @@ impl Demo {
             balance: -0.2,
             mic: 0.3,
             menu_theme: ThemeChoice::System,
+            ext_tab: 0,
+            ext_pill: 1,
+            ext_text: "example".into(),
+            ext_text_error: "bad name".into(),
+            ext_dialog_text: String::new(),
+            ext_search: String::new(),
+            ext_switch: true,
+            ext_row: 0,
+            ext_expanded: [false, false, false],
+            ext_dialog_open: false,
+            ext_confirm_open: false,
+            ext_about_open: false,
+            ext_help_open: false,
+            ext_help_focus: 0,
+            ext_help_scroll: false,
         }
     }
 }
@@ -237,6 +268,7 @@ impl Demo {
                 None => {}
             }
         }
+        self.extension_dialogs(&ctx);
         self.toasts.show(&ctx);
     }
 
@@ -1162,6 +1194,649 @@ impl Demo {
                 "Пустое состояние: значок, заголовок и что делать дальше.",
             );
         });
+
+        ui.add_space(12.0);
+        self.extensions(ui);
+    }
+
+    /// Расширения `*_ext`: по карточке на модуль; нажатия — тосты и состояние
+    /// витрины, как на остальных страницах. Подписи — локально RU/EN, как в
+    /// [`Self::shared`]: это строки витрины, а не набора.
+    fn extensions(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        let ru = crate::lang::language(&ctx) == Lang::Ru;
+        let t = |ru_text: &'static str, en_text: &'static str| if ru { ru_text } else { en_text };
+        let p = Palette::of(ui);
+        let help_items = [
+            hints_ext::KeyHint { keys: &["Ctrl", "F"], label: t("найти", "find") },
+            hints_ext::KeyHint { keys: &["Ctrl", "S"], label: t("сохранить", "save") },
+            hints_ext::KeyHint { keys: &["F5"], label: t("запустить", "run") },
+            hints_ext::KeyHint { keys: &["Ctrl", "K"], label: t("команды", "commands") },
+            hints_ext::KeyHint { keys: &["?"], label: t("справка", "help") },
+        ];
+
+        w::section_label(ui, t("Расширения *_ext", "Extensions *_ext"));
+        ui.add_space(4.0);
+        w::note(
+            ui,
+            t(
+                "Шесть модулей поверх примитивов набора. Тексты и состояние здесь — у витрины, размеры и цвета — в модулях.",
+                "Six modules on top of the kit primitives. Texts and state belong to the showcase; sizes and colors to the modules.",
+            ),
+        );
+        ui.add_space(8.0);
+
+        ui.columns(2, |cols| {
+            let (left, right) = cols.split_at_mut(1);
+            let (left, right) = (&mut left[0], &mut right[0]);
+
+            w::card(left, |ui| {
+                w::card_title(ui, Icon::Layers, t("Поверхности · surfaces_ext", "Surfaces · surfaces_ext"));
+                ui.horizontal(|ui| {
+                    surfaces_ext::group_label(ui, t("Группа", "Group"), 14.0, p.text);
+                    ui.add_space(14.0);
+                    surfaces_ext::group_label(ui, t("Мелкая подпись", "Small label"), 12.0, p.weak);
+                });
+                ui.add_space(6.0);
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 44.0), Sense::hover());
+                surfaces_ext::group_surface(ui, &p, rect);
+                let mut inner = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(rect.shrink(12.0))
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                );
+                inner.label(t(
+                    "Групповая поверхность: card с кромкой surface_border",
+                    "Group surface: card with a surface_border edge",
+                ));
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(Vec2::new(150.0, 34.0), Sense::hover());
+                    surfaces_ext::surface(
+                        ui,
+                        rect,
+                        p.raised,
+                        surfaces_ext::surface_border(&p),
+                        crate::theme::radius::CARD,
+                    );
+                    ui.painter().text(
+                        rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        t("raised + кромка группы", "raised + group edge"),
+                        FontId::proportional(12.0),
+                        p.text,
+                    );
+                    ui.add_space(8.0);
+                    let (rect, _) = ui.allocate_exact_size(Vec2::new(150.0, 34.0), Sense::hover());
+                    surfaces_ext::surface(ui, rect, p.card, p.border_strong, crate::theme::radius::CARD);
+                    ui.painter().text(
+                        rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        t("card + border_strong", "card + border_strong"),
+                        FontId::proportional(12.0),
+                        p.text,
+                    );
+                });
+                ui.add_space(6.0);
+                surfaces_ext::surface_frame(
+                    p.card,
+                    surfaces_ext::surface_border(&p),
+                    crate::theme::radius::CARD,
+                    12,
+                    8,
+                )
+                .show(ui, |ui| {
+                    ui.label(t("Кадр поверхности с полями 12 × 8", "Surface frame with 12 × 8 margins"));
+                });
+                ui.add_space(6.0);
+                w::note(
+                    ui,
+                    t("Разделители: строка, внутри группы, акцентная линия", "Dividers: row, inset, accent line"),
+                );
+                surfaces_ext::row_divider(ui, surfaces_ext::surface_border(&p), 12.0, 10.0);
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 10.0), Sense::hover());
+                surfaces_ext::inset_divider(ui, &p, rect.left() + 24.0, rect.right() - 12.0, rect.center().y);
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 10.0), Sense::hover());
+                surfaces_ext::hline(ui, p.accent, rect.left(), rect.right(), rect.center().y);
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    surfaces_ext::status_second_line(ui, &p, Tone::Success, t("Готово", "Done"), true, 6.0, 1.0);
+                    surfaces_ext::status_second_line(
+                        ui,
+                        &p,
+                        Tone::Warning,
+                        t("Требует внимания", "Needs attention"),
+                        false,
+                        6.0,
+                        1.0,
+                    );
+                });
+            });
+            left.add_space(12.0);
+
+            w::card(left, |ui| {
+                w::card_title(ui, Icon::Tiles, t("Контролы · controls_ext", "Controls · controls_ext"));
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 14.0;
+                    if controls_ext::text_action(ui, &p, t("Сохранить", "Save"), true, p.accent_text, true).clicked()
+                    {
+                        self.toasts.push(t("Текстовое действие: сохранить", "Text action: save"), Tone::Success);
+                    }
+                    if controls_ext::text_action(ui, &p, t("Позже", "Later"), false, p.text, true).clicked() {
+                        self.toasts.push(t("Текстовое действие: позже", "Text action: later"), Tone::Neutral);
+                    }
+                    let _ =
+                        controls_ext::text_action(ui, &p, t("Недоступно", "Unavailable"), false, p.accent_text, false);
+                });
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    w::note(ui, t("Период", "Period"));
+                    ui.add_space(6.0);
+                    if controls_ext::pill_select(
+                        ui,
+                        &mut self.ext_pill,
+                        &[(0, t("День", "Day")), (1, t("Неделя", "Week")), (2, t("Месяц", "Month"))],
+                    ) {
+                        self.toasts.push(t("Период изменился", "Period changed"), Tone::Accent);
+                    }
+                });
+                ui.add_space(8.0);
+                controls_ext::even_tabs(
+                    ui,
+                    &p,
+                    &mut self.ext_tab,
+                    &[t("Обзор", "Overview"), t("Детали", "Details"), t("Журнал", "Log")],
+                    "demo-ext-tabs",
+                );
+                ui.add_space(6.0);
+                w::note(
+                    ui,
+                    match self.ext_tab {
+                        1 => t("Содержимое второй вкладки", "Second tab content"),
+                        2 => t("Содержимое третьей вкладки", "Third tab content"),
+                        _ => t("Содержимое первой вкладки", "First tab content"),
+                    },
+                );
+                ui.add_space(8.0);
+                controls_ext::text_field(ui, "demo-ext-text", &mut self.ext_text, false, false, t("Значение", "Value"));
+                ui.add_space(2.0);
+                controls_ext::warning_line(ui, &p, t("Можно оставить пустым", "Can be left empty"));
+                ui.add_space(6.0);
+                controls_ext::text_field(
+                    ui,
+                    "demo-ext-text-error",
+                    &mut self.ext_text_error,
+                    true,
+                    true,
+                    t("Имя профиля", "Profile name"),
+                );
+                ui.add_space(2.0);
+                controls_ext::error_line(ui, &p, t("Пробел не допускается", "Spaces are not allowed"));
+            });
+
+            w::card(right, |ui| {
+                w::card_title(ui, Icon::Search, t("Поля · fields_ext", "Fields · fields_ext"));
+                let (_, cleared) = fields_ext::search_field_with_clear(
+                    ui,
+                    egui::Id::new("demo-ext-search"),
+                    &mut self.ext_search,
+                    t("Найти пример…", "Find an example…"),
+                    t("Очистить поиск", "Clear search"),
+                    Some("Ctrl+F"),
+                );
+                if cleared {
+                    self.toasts.push(t("Поиск очищен", "Search cleared"), Tone::Neutral);
+                }
+                w::note(
+                    ui,
+                    t(
+                        "Пустое поле — клавиши вызова, с текстом — кнопка очистки",
+                        "Empty field — shortcut chips; with text — a clear button",
+                    ),
+                );
+                ui.add_space(8.0);
+                if fields_ext::switch_card(
+                    ui,
+                    egui::Id::new("demo-ext-switch"),
+                    &mut self.ext_switch,
+                    t("Показывать примеры", "Show examples"),
+                    |ui| {
+                        fields_ext::bookmark_tile(ui, 40.0);
+                        ui.add_space(10.0);
+                        ui.vertical(|ui| {
+                            ui.label(
+                                RichText::new(t("Пример с закладкой", "Example with a bookmark"))
+                                    .font(semibold(14.0))
+                                    .color(p.text),
+                            );
+                            w::note(ui, t("Клик по всей карточке переключает", "Click anywhere on the card to toggle"));
+                        });
+                    },
+                ) {
+                    self.toasts.push(t("Карточка переключена", "Card toggled"), Tone::Accent);
+                }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    fields_ext::bookmark_tile(ui, 28.0);
+                    ui.add_space(8.0);
+                    fields_ext::bookmark_tile(ui, 40.0);
+                    ui.add_space(8.0);
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
+                    fields_ext::paint_bookmark(ui.painter(), rect.center(), 32.0, p.accent_text);
+                    ui.add_space(8.0);
+                    w::note(ui, t("Плитка и контур ленты", "Tile and ribbon outline"));
+                });
+            });
+            right.add_space(12.0);
+
+            w::card(right, |ui| {
+                w::card_title(ui, Icon::Keyboard, t("Подсказки · hints_ext", "Hints · hints_ext"));
+                let (_, help_clicked) = hints_ext::key_hints_row(ui, &help_items[..2], |ui| {
+                    w::button(ui, Kind::Secondary, Some(Icon::Keyboard), t("Справка", "Help")).clicked()
+                });
+                if help_clicked {
+                    self.ext_help_open = !self.ext_help_open;
+                    if !self.ext_help_open {
+                        self.ext_help_focus = 0;
+                    }
+                }
+                ui.add_space(8.0);
+                let (panel_h, list_h) = hints_ext::help_layout(600.0, help_items.len(), 48.0);
+                w::mono(ui, &format!("help_layout(600, {}, 48) = {panel_h:.0} × {list_h:.0}", help_items.len()), None);
+                ui.add_space(6.0);
+                hints_ext::message_block(
+                    ui,
+                    Tone::Warning,
+                    t("Есть несохранённая правка", "Unsaved edit"),
+                    t("Файл example.txt изменён, но не сохранён.", "example.txt was edited but not saved."),
+                    |ui| {
+                        if w::button(ui, Kind::Primary, None, t("Сохранить", "Save")).clicked() {
+                            self.toasts.push(t("Правка примера сохранена", "Example edit saved"), Tone::Success);
+                        }
+                        let _ = w::button(ui, Kind::Ghost, None, t("Отмена", "Cancel"));
+                    },
+                );
+                ui.add_space(6.0);
+                let danger_body = t(
+                    "cargo example: файл example.txt не найден по пути P:\\example\\example.txt",
+                    "cargo example: example.txt was not found at P:\\example\\example.txt",
+                );
+                hints_ext::message_block(
+                    ui,
+                    Tone::Danger,
+                    t("Не удалось открыть файл", "Could not open the file"),
+                    danger_body,
+                    |ui| {
+                        if w::button(ui, Kind::Danger, None, t("Удалить пример…", "Delete the example…")).clicked()
+                        {
+                            self.ext_confirm_open = true;
+                        }
+                    },
+                );
+                ui.add_space(4.0);
+                w::mono(
+                    ui,
+                    &format!(
+                        "message_block_height = {:.0}",
+                        hints_ext::message_block_height(danger_body.chars().count(), 40.0)
+                    ),
+                    None,
+                );
+            });
+        });
+
+        ui.add_space(12.0);
+        w::card(ui, |ui| {
+            w::card_title(ui, Icon::Layers, t("Строки · rows_ext", "Rows · rows_ext"));
+            let names = ["example-one", "example-two", "example-three-long-name-for-fitting"];
+            let statuses = [
+                (t("готово", "done"), p.success),
+                (t("в работе", "working"), p.accent_text),
+                (t("требует внимания", "needs attention"), p.warning),
+            ];
+            let tails: [Option<&str>; 3] = [Some("v1.2.0"), Some(":8080"), None];
+            for i in 0..3 {
+                let outcome =
+                    rows_ext::list_row(ui, &p, &rows_ext::ListRowSpec::allocated(44.0, names[i], self.ext_row == i));
+                if outcome.response.clicked() {
+                    self.ext_row = i;
+                }
+                let rect = outcome.response.rect;
+                let geometry = rows_ext::RailGeometry::default();
+                let digit = if i == 1 {
+                    None
+                } else {
+                    Some(rows_ext::DigitMark { value: i + 1, label: format!("{} {}", t("Строка", "Row"), i + 1) })
+                };
+                let action = match i {
+                    0 => Some(rows_ext::RailAction {
+                        enabled: true,
+                        dimmed: false,
+                        label: t("Запустить пример", "Run the example").to_string(),
+                        tip: t("Запустить пример", "Run the example").to_string(),
+                        glyph_size: 16.0,
+                        glyph: rows_ext::Glyph::Icon(Icon::Play),
+                    }),
+                    1 => Some(rows_ext::RailAction {
+                        enabled: true,
+                        dimmed: true,
+                        label: t("Остановить пример", "Stop the example").to_string(),
+                        tip: t("Остановить пример", "Stop the example").to_string(),
+                        glyph_size: 16.0,
+                        glyph: rows_ext::Glyph::Icon(Icon::Stop),
+                    }),
+                    _ => None,
+                };
+                let expand = if i == 1 {
+                    None
+                } else {
+                    Some(rows_ext::ExpandMark {
+                        expanded: self.ext_expanded[i],
+                        label: t("Подробности строки", "Row details").to_string(),
+                    })
+                };
+                let ids = rows_ext::RailIds {
+                    digit: ui.id().with(("ext-digit", i)),
+                    action: ui.id().with(("ext-action", i)),
+                    expand: ui.id().with(("ext-expand", i)),
+                };
+                let rail =
+                    rows_ext::rail(ui, &p, &geometry, rect, &ids, digit.as_ref(), action.as_ref(), expand.as_ref());
+                let area = egui::Rect::from_min_max(
+                    rect.min + Vec2::new(12.0, 0.0),
+                    egui::pos2(rail.text_right, rect.bottom()),
+                );
+                let name_font = if self.ext_row == i { semibold(14.0) } else { FontId::proportional(14.0) };
+                let items = [(statuses[i].0.to_string(), statuses[i].1)];
+                rows_ext::two_line_text(ui, &p, area, names[i], name_font, p.text, &items, tails[i]);
+                if rail.action_clicked {
+                    self.toasts.push(format!("{}: {}", names[i], t("действие рельса", "rail action")), Tone::Accent);
+                }
+                if rail.expand_clicked {
+                    self.ext_expanded[i] = !self.ext_expanded[i];
+                }
+                if self.ext_expanded[i] {
+                    w::note(
+                        ui,
+                        t(
+                            "Раскрытая строка примера: подробности только у витрины.",
+                            "Expanded example row: details belong to the showcase.",
+                        ),
+                    );
+                }
+                if i + 1 < 3 {
+                    surfaces_ext::row_divider(ui, surfaces_ext::surface_border(&p), 12.0, 8.0);
+                }
+            }
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::hover());
+                if rows_ext::icon_button_rect(
+                    ui,
+                    &p,
+                    &rows_ext::IconButtonSpec {
+                        rect,
+                        id: ui.id().with("ext-ib-play"),
+                        label: t("Запустить", "Play"),
+                        tip: t("Запустить", "Play"),
+                        enabled: true,
+                        dimmed: false,
+                        selected: None,
+                        glyph_size: 16.0,
+                        glyph: rows_ext::Glyph::Icon(Icon::Play),
+                    },
+                ) {
+                    self.toasts.push(t("Кнопка по прямоугольнику: играть", "Rect button: play"), Tone::Success);
+                }
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::hover());
+                if rows_ext::icon_button_rect(
+                    ui,
+                    &p,
+                    &rows_ext::IconButtonSpec {
+                        rect,
+                        id: ui.id().with("ext-ib-pause"),
+                        label: t("Пауза приглушённо", "Dimmed pause"),
+                        tip: t("Пауза приглушённо", "Dimmed pause"),
+                        enabled: true,
+                        dimmed: true,
+                        selected: None,
+                        glyph_size: 16.0,
+                        glyph: rows_ext::Glyph::Icon(Icon::Pause),
+                    },
+                ) {
+                    self.toasts.push(t("Кнопка по прямоугольнику: пауза", "Rect button: pause"), Tone::Neutral);
+                }
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::hover());
+                if rows_ext::icon_button_rect(
+                    ui,
+                    &p,
+                    &rows_ext::IconButtonSpec {
+                        rect,
+                        id: ui.id().with("ext-ib-stop"),
+                        label: t("Стоп недоступен", "Stop unavailable"),
+                        tip: t("Стоп недоступен", "Stop unavailable"),
+                        enabled: false,
+                        dimmed: false,
+                        selected: None,
+                        glyph_size: 16.0,
+                        glyph: rows_ext::Glyph::Icon(Icon::Stop),
+                    },
+                ) {
+                    self.toasts.push(t("Кнопка по прямоугольнику: стоп", "Rect button: stop"), Tone::Danger);
+                }
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::hover());
+                if rows_ext::icon_button_rect(
+                    ui,
+                    &p,
+                    &rows_ext::IconButtonSpec {
+                        rect,
+                        id: ui.id().with("ext-ib-mask"),
+                        label: t("Маска праздника", "Festive mask"),
+                        tip: t("Маска праздника", "Festive mask"),
+                        enabled: true,
+                        dimmed: false,
+                        selected: Some(self.ext_expanded[2]),
+                        glyph_size: 24.0,
+                        glyph: rows_ext::Glyph::Paint(&|painter, glyph_rect, color, _active| {
+                            rows_ext::paint_mask(painter, glyph_rect.center(), glyph_rect.width(), color, p.card);
+                        }),
+                    },
+                ) {
+                    self.ext_expanded[2] = !self.ext_expanded[2];
+                    self.toasts.push(t("Своя пиктограмма: маска", "Custom glyph: mask"), Tone::Accent);
+                }
+                w::note(ui, t("кнопки по готовому прямоугольнику", "buttons by a ready-made rect"));
+            });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let fitted = rows_ext::fit_to_width(
+                    ui,
+                    t(
+                        "Очень длинное имя примера для проверки обрезки многоточием",
+                        "A very long example name to check ellipsis fitting",
+                    ),
+                    FontId::proportional(13.0),
+                    200.0,
+                );
+                ui.label(fitted);
+                w::mono(ui, "fit_to_width ≤ 200", None);
+            });
+        });
+
+        ui.add_space(12.0);
+        w::card(ui, |ui| {
+            w::card_title(ui, Icon::Window, t("Диалоги · dialogs_ext", "Dialogs · dialogs_ext"));
+            ui.horizontal_wrapped(|ui| {
+                if w::button(ui, Kind::Secondary, None, t("Диалог с футером…", "Dialog with a footer…")).clicked()
+                {
+                    self.ext_dialog_open = true;
+                }
+                if w::button(ui, Kind::Secondary, None, t("Подтверждение…", "Confirmation…")).clicked()
+                {
+                    self.ext_confirm_open = true;
+                }
+                if w::button(ui, Kind::Secondary, None, t("О программе…", "About…")).clicked() {
+                    self.ext_about_open = true;
+                }
+            });
+            ui.add_space(4.0);
+            w::mono(
+                ui,
+                &format!("dialog_scroll_h(600, 240, 120) = {:.0}", dialogs_ext::dialog_scroll_h(600.0, 240.0, 120.0)),
+                None,
+            );
+            w::note(
+                ui,
+                t(
+                    "Узкий кадр, прокручиваемая середина и закреплённый футер: высота окна меньше желаемой — поля прокручиваются, кнопки остаются.",
+                    "Narrow frame, scrolling middle and a pinned footer: on a short window the fields scroll and the buttons stay.",
+                ),
+            );
+        });
+
+        if self.ext_help_open {
+            let total = help_items.len() + 1;
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.ext_help_open = false;
+                self.ext_help_focus = 0;
+            } else {
+                let mut focus = self.ext_help_focus;
+                if ui.input(|i| i.key_pressed(egui::Key::Tab) || i.key_pressed(egui::Key::ArrowDown)) {
+                    focus = (focus + 1) % total;
+                }
+                if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
+                    focus = (focus + total - 1) % total;
+                }
+                if focus != self.ext_help_focus {
+                    self.ext_help_focus = focus;
+                    self.ext_help_scroll = true;
+                }
+            }
+        }
+        if self.ext_help_open {
+            let closed = hints_ext::help_panel(
+                ui,
+                &hints_ext::HelpPanel {
+                    title: t("Клавиши", "Keys"),
+                    close_label: t("Закрыть помощь", "Close help"),
+                    note: t("Esc — закрыть помощь", "Esc — close help"),
+                    items: &help_items,
+                    content: ui.ctx().content_rect(),
+                    focus: self.ext_help_focus,
+                    scroll_focus: self.ext_help_scroll,
+                    reserved_bottom_h: 48.0,
+                    id_salt: "demo-ext-help",
+                },
+            );
+            self.ext_help_scroll = false;
+            if closed {
+                self.ext_help_open = false;
+                self.ext_help_focus = 0;
+            }
+        }
+    }
+
+    /// Диалоги `dialogs_ext` витрины: вызываются из [`Self::ui`], пока открыты.
+    fn extension_dialogs(&mut self, ctx: &egui::Context) {
+        let ru = crate::lang::language(ctx) == Lang::Ru;
+        let t = |ru_text: &'static str, en_text: &'static str| if ru { ru_text } else { en_text };
+        if self.ext_dialog_open {
+            let mut primary = false;
+            let mut cancel = false;
+            let outcome = dialogs_ext::dialog(
+                ctx,
+                dialogs_ext::DialogSpec {
+                    id: "demo-ext-dialog",
+                    title: Some(t("Пример диалога", "Dialog example")),
+                    content_width: 340.0,
+                    desired_scroll_h: 180.0,
+                    scroll_offset: 0.0,
+                },
+                |ui| {
+                    w::note(ui, t("Закреплённая строка над прокруткой", "Pinned line above the scroll"));
+                    18.0
+                },
+                |ui| {
+                    controls_ext::text_field(
+                        ui,
+                        "demo-ext-dialog-text",
+                        &mut self.ext_dialog_text,
+                        false,
+                        false,
+                        t("Значение", "Value"),
+                    );
+                    ui.add_space(8.0);
+                    for i in 1..=6 {
+                        w::note(ui, format!("{} {i}", t("Строка примера", "Example line")));
+                        ui.add_space(4.0);
+                    }
+                },
+                |ui| {
+                    ui.add_space(12.0);
+                    let (done, dismissed) =
+                        dialogs_ext::dialog_buttons(ui, ctx, t("Готово", "Done"), true, Kind::Primary);
+                    primary = done;
+                    cancel = dismissed;
+                },
+            );
+            if outcome.closed || cancel {
+                self.ext_dialog_open = false;
+            }
+            if primary {
+                self.ext_dialog_open = false;
+                self.toasts.push(t("Диалог завершён", "Dialog done"), Tone::Success);
+            }
+        }
+        if self.ext_confirm_open {
+            match dialogs_ext::confirm(
+                ctx,
+                "demo-ext-confirm",
+                t("Удалить пример?", "Delete the example?"),
+                320.0,
+                |ui| {
+                    w::note(
+                        ui,
+                        t(
+                            "Будет удалён файл example.txt. Действие нельзя отменить.",
+                            "example.txt will be deleted. This cannot be undone.",
+                        ),
+                    );
+                },
+                t("Удалить", "Delete"),
+                true,
+            ) {
+                Some(true) => {
+                    self.ext_confirm_open = false;
+                    self.toasts.push(t("Пример удалён", "Example deleted"), Tone::Danger);
+                }
+                Some(false) => self.ext_confirm_open = false,
+                None => {}
+            }
+        }
+        if self.ext_about_open {
+            let outcome = dialogs_ext::about(
+                ctx,
+                dialogs_ext::AboutSpec {
+                    id: "demo-ext-about",
+                    content_width: 320.0,
+                    name: "Example",
+                    version: "0.1.0",
+                    tagline: t("Вымышленная программа для витрины", "A fictional showcase program"),
+                    texture: None,
+                    fallback_icon: Icon::File,
+                    repository: "",
+                    status: Some(t("Установлена последняя версия", "The latest version is installed")),
+                    check_enabled: true,
+                },
+            );
+            if outcome.check_clicked {
+                self.toasts.push(t("Обновлений нет", "No updates"), Tone::Success);
+            }
+            if outcome.closed {
+                self.ext_about_open = false;
+            }
+        }
     }
 }
 

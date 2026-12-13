@@ -44,11 +44,61 @@ anvil_d3d::run(config, Box::new(|ctx, hwnd| {
 - `Content::window_event(&WindowEvent)` — событие окна до egui: так ловятся нажатия, которых egui не отдаёт (медиа-клавиши
   громкости — `KeyboardInput` с `KeyCode::AudioVolumeUp`); `anvil_d3d::WindowEvent` — тот же `winit`, что у крейта.
 - `make` получает контекст egui и HWND окна — для своих вызовов Win32 (место, регион углов, фокус).
+- `run_with_options(config, options, make)` — тот же цикл с `WindowOptions` (наименьший/наибольший
+  внутренний размер, логическая позиция, центрирование по основному монитору, значок `Icon`)
+  и `make(&ctx, WindowHandle)`: безопасная ручка окна на `Weak<Window>` — `set_inner_size`/
+  `set_limits` (логические точки × переданный `pixels_per_point` в физические) и `set_topmost`;
+  после уничтожения окна методы — no-op, ручного HWND не требуется. `Config`/`Make`/`run` прежние.
+- Экранный диктор (AccessKit): крейт включает feature `accesskit` у существующего `egui-winit`
+  (прямой зависимости `accesskit` нет), адаптер — `egui_winit::accesskit_winit`. В `resumed` после
+  создания состояния и до показа окна (окно ещё скрыто) цикл зовёт
+  `state.init_accesskit(el, &window, proxy)` тем же `EventLoopProxy`, что и перерисовки: события
+  диктора приходят в цикл как второй вариант пользовательского события `Wake::AccessKit` рядом
+  с `Wake::Repaint`, а оконные события адаптер видит сам — `State::on_window_event` зовёт его
+  `process_event`. Обработку ведёт `Shell::on_accesskit_event`, зеркаля поведение eframe:
+  запрос начального дерева включает AccessKit в egui (`enable_accesskit`) и перерисовывает кадр
+  синхронно, действие уходит в egui (`on_accesskit_action_request`) и перерисовывается следующим
+  кадром, деактивация выключает AccessKit (`disable_accesskit`) без перерисовки; дальше обычный
+  кадр в `redraw` через `handle_platform_output` опускает дерево в адаптер
+  (`accesskit.update_if_active`). Если состояния окна ещё нет, событие отбрасывается.
 - `Content::clear` — цвет фона кадра (по умолчанию `panel_fill`); для окна набора — `Palette::card` или
   `Palette::bg`.
 - Закрыть — `ViewportCommand::Close`; снимок кадра — `ViewportCommand::Screenshot`, ответ — событие
   `egui::Event::Screenshot` на следующем кадре (снимается до `Present`). Пример:
   `cargo run -p anvil-d3d --example hello -- --snap out.ppm [--dark]`.
+
+### Повторное открытие окон
+
+- `run` и `run_with_options` — тонкие адаптеры к одному внутреннему запуску
+  `run_inner(config, options, make)`: `Shell` получает `WindowOptions` и внутренний `make`
+  (`&Context`, `WindowHandle`, HWND), а `run` передаёт `WindowOptions::default`, игнорируя ручку.
+- Цикл winit хранится в `thread_local` (`EVENT_LOOP`): первый вызов с потока создаёт `EventLoop`,
+  следующие вызовы с того же потока берут тот же экземпляр и запускают его через
+  `run_app_on_demand`. Окна можно открывать подряд в любом сочетании `run` и `run_with_options`,
+  если каждый вызов — с того же потока и предыдущее окно уже закрыто.
+- Повторный вход, пока окно работает (например, вызов из `Content::ui`), возвращает ошибку, а не
+  открывает второе окно: `run_inner` сначала смотрит флаг `RUNNING` и отдаёт
+  `Err("anvil_d3d: a window is already running")`; занятый `RefCell` хранилища даёт
+  `Err("anvil_d3d: called re-entrantly")`. Флаг ставит `RunningGuard` на время цикла и снимает его
+  в `Drop`, в том числе при панике содержимого.
+- Хранилище — на поток: с другого потока сохранённый цикл недоступен, и `run_inner` попытается
+  создать `EventLoop` для этого потока; ошибку создания winit возвращает как `Err(e.to_string())`.
+- После завершения цикла ресурсы снимаются до возврата наружу, в этом порядке: рисовальщик
+  (`painter`), состояние egui-winit (`state`) и содержимое (`content`) — до окна (`window`):
+  цепочка обмена D3D11 привязана к HWND закрытого окна. Приоритет ошибок: ошибка
+  `run_app_on_demand` важнее `Shell::error` от `fail`; без ошибки цикла возвращается `Shell::error`,
+  если она была, иначе `Ok(())`.
+- События окна с `WindowId`, не совпадающим с текущим окном оболочки, игнорируются: сообщения,
+  оставшиеся от прошлой серии, новому содержимому не достаются. Для AccessKit та же проверка стоит
+  в начале `on_accesskit_event`: событие с `event.window_id`, не равным id текущего окна, в его
+  состояние не уходит. При повторном открытии каждое окно получает новый `Shell` с proxy от
+  переиспользованного цикла и новый адаптер в своём `resumed`, поэтому события прошлой серии
+  отсекаются проверкой `WindowId` по обоим каналам — оконному и AccessKit.
+- Пример `two_windows` (`cargo run -p anvil-d3d --example two_windows`) открывает два окна подряд
+  в одном процессе: первое — через `run`, второе — через `run_with_options` с минимальным размером
+  320 × 160 и центрированием; его содержимое само закрывает окно в `after_present` после трёх
+  показанных кадров (иначе просит следующий кадр), человека для этого не нужно. Подписи в примере
+  только служебные («one»/«two», «smoke»).
 
 ## Окно наготове (всплывашка у трея)
 
@@ -78,4 +128,5 @@ anvil_d3d::run(config, Box::new(|ctx, hwnd| {
 
 - Нескольких viewport (`show_viewport_*`), `PaintCallback`, MSAA, sRGB-буфера кадра.
 - Сохранения состояния окна (`persistence`) и `ViewportCommand` кроме `Close` и `Screenshot`.
-- Значка окна и AccessKit — программа ставит сама, если нужно.
+- Отдельных настроек AccessKit в `Config`/`WindowOptions` нет: адаптер включается сам в `resumed`
+  (см. «Экранный диктор» выше), программа только рисует виджеты с доступными именами.

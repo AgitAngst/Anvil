@@ -6,12 +6,18 @@
 
 pub mod appicon;
 pub mod chrome;
+pub mod controls_ext;
 #[cfg(feature = "demo")]
 pub mod demo;
+pub mod dialogs_ext;
 pub mod family;
+pub mod fields_ext;
+pub mod hints_ext;
 pub mod icons;
 pub mod lang;
 pub mod motion;
+pub mod rows_ext;
+pub mod surfaces_ext;
 pub mod taskbar;
 pub mod theme;
 pub mod wallpaper;
