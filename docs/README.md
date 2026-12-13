@@ -6,6 +6,7 @@
 | [GPUI-MIGRATION.md](GPUI-MIGRATION.md) | Карта переезда окна на GPUI: что в коде зависит от egui, что переносить и в каком порядке |
 | [GPUI.md](GPUI.md) | Стенд `tools/gpui-pilot`: две пробы одного экрана (GPUI и eframe), методика замеров, результаты внешнего замера скриптом `tools/measure_gpui.ps1` и ограничения |
 | [GPUI-WINDOWS.md](GPUI-WINDOWS.md) | Стенд `tools/gpui-windows` на Windows: скрытый старт, пробуждение по внешнему сигналу без опроса и доступность через UIA |
+| [GPUI-KIT.md](GPUI-KIT.md) | Замысел набора `anvil-gpui` для GPUI: границы крейта, публичный API, палитра и движение, первый этап |
 | [STYLE.md](STYLE.md) | Внешний вид программ семьи Anvil: палитра, размеры, компоненты набора `anvil-ui` |
 | [MOTION.md](MOTION.md) | Движение в наборе `anvil-ui`: шкала, кривые, «меньше движения» |
 | [ICONS.md](ICONS.md) | Значки программ: как делаются и внедряются |
