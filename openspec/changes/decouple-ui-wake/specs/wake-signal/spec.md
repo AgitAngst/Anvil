@@ -24,6 +24,31 @@ The project worker, the job runner, the runs hub and the tray SHALL accept the w
 ### Requirement: Other context consumers unchanged
 Producers that use the UI context for more than waking (styles, theme, language) SHALL keep receiving the context in this change; only waking is decoupled.
 
-#### Scenario: GitHub and deps flows
+#### Scenario: Updater and the showing layer
+- **WHEN** the updater or the window's own timer needs the UI context
+- **THEN** it behaves as before, still holding the context it was created with
+
+### Requirement: Every background-only producer takes the wake signal
+A producer that would use the UI context only to request a repaint SHALL accept the shared wake signal instead, and SHALL NOT hold the UI context for that purpose. This covers the GitHub and dependencies threads, source cloning, and the app's own background work: fleet check, fleet command, resources, work, guard, port check, soft stop and forced stop.
+
+#### Scenario: GitHub and deps report results
 - **WHEN** the GitHub or dependencies threads report results
-- **THEN** they behave as before, still holding the UI context they were created with
+- **THEN** they send the event to their channel and invoke the wake signal, with no UI context involved
+
+#### Scenario: Fleet check wakes the window
+- **WHEN** the fleet thread finishes checking its entries
+- **THEN** it sends the status event and invokes the wake signal, keeping its 30-second timer unchanged
+
+### Requirement: One wake type
+The project SHALL declare the wake type once (`crate::wake::Wake`); a second alias for the same signal SHALL NOT exist, and the servers state SHALL use that shared type.
+
+#### Scenario: Servers state receives the shared signal
+- **WHEN** the app creates the servers state
+- **THEN** it passes a clone of the same shared wake signal, with no separate servers-local type
+
+### Requirement: Window timers and viewport commands keep the UI context
+Timed repaint requests, viewport commands, input reading and the updater SHALL keep using the UI context; the wake signal SHALL NOT replace them in this change.
+
+#### Scenario: Timed repaint stays on the context
+- **WHEN** a view asks to be repainted after an interval
+- **THEN** the request goes through the UI context as before

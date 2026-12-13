@@ -760,7 +760,7 @@ impl App {
             return;
         }
         self.fleet_busy = true;
-        let (entries, tx, ctx) = (self.config.fleet.clone(), self.fleet_tx.clone(), self.ctx.clone());
+        let (entries, tx, wake) = (self.config.fleet.clone(), self.fleet_tx.clone(), self.wake.clone());
         let spawned = std::thread::Builder::new().name("anvil-fleet".into()).spawn(move || {
             let list = std::thread::scope(|scope| {
                 let handles: Vec<_> =
@@ -768,7 +768,7 @@ impl App {
                 handles.into_iter().filter_map(|h| h.join().ok()).collect()
             });
             let _ = tx.send(FleetEvent::Status(list));
-            ctx.request_repaint();
+            (wake)();
         });
         if spawned.is_err() {
             self.fleet_busy = false;
@@ -802,13 +802,13 @@ impl App {
     /// Выполнить подтверждённую команду записи в потоке; итог придёт уведомлением.
     pub fn run_fleet(&mut self, name: String, what: crate::ui::fleet::What, command: String) {
         self.toasts.push(format!("{name}: {}", t("команда запущена")), Tone::Accent);
-        let (tx, ctx) = (self.fleet_tx.clone(), self.ctx.clone());
+        let (tx, wake) = (self.fleet_tx.clone(), self.wake.clone());
         std::thread::Builder::new()
             .name("anvil-fleet-cmd".into())
             .spawn(move || {
                 let (code, tail) = crate::fleet::run_command(&command);
                 let _ = tx.send(FleetEvent::Done(name, what, code, tail));
-                ctx.request_repaint();
+                (wake)();
             })
             .ok();
     }
@@ -892,10 +892,10 @@ impl App {
             return;
         }
         self.resources_busy = true;
-        let (tx, ctx) = (self.resources_tx.clone(), self.ctx.clone());
+        let (tx, wake) = (self.resources_tx.clone(), self.wake.clone());
         let spawned = std::thread::Builder::new().name("anvil-resources".into()).spawn(move || {
             let _ = tx.send(crate::resources::read(&input));
-            ctx.request_repaint();
+            (wake)();
         });
         if spawned.is_err() {
             self.resources_busy = false;
@@ -917,10 +917,10 @@ impl App {
         }
         self.work_busy = true;
         self.work_last = Some(Instant::now());
-        let (tx, ctx) = (self.work_tx.clone(), self.ctx.clone());
+        let (tx, wake) = (self.work_tx.clone(), self.wake.clone());
         let spawned = std::thread::Builder::new().name("anvil-work".into()).spawn(move || {
             let _ = tx.send(crate::work::read(&claude));
-            ctx.request_repaint();
+            (wake)();
         });
         if spawned.is_err() {
             self.work_busy = false;
@@ -984,14 +984,14 @@ impl App {
         if inputs.is_empty() {
             return;
         }
-        let (tx, ctx) = (self.guard_tx.clone(), self.ctx.clone());
+        let (tx, wake) = (self.guard_tx.clone(), self.wake.clone());
         std::thread::Builder::new()
             .name("anvil-guard".into())
             .spawn(move || {
                 for input in inputs {
                     let report = guard::check(&input);
                     let _ = tx.send((input.path, report));
-                    ctx.request_repaint();
+                    (wake)();
                 }
             })
             .ok();
@@ -1816,14 +1816,14 @@ impl App {
         if stale && !entry.pending {
             // Пока идёт новая проверка, показывается прошлый ответ.
             entry.pending = true;
-            let (checks, ctx) = (self.port_checks.clone(), self.ctx.clone());
+            let (checks, wake) = (self.port_checks.clone(), self.wake.clone());
             std::thread::spawn(move || {
                 let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
                 let open = std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok();
                 if let Ok(mut checks) = checks.lock() {
                     checks.insert(port, PortCheck { open, at: Some(Instant::now()), pending: false });
                 }
-                ctx.request_repaint();
+                (wake)();
             });
         }
         let open = entry.open;
@@ -2146,7 +2146,7 @@ impl App {
         for run in self.runs.iter_mut().filter(|r| r.pid == pid && r.running()) {
             run.stopping = true;
         }
-        let (tx, ctx) = (self.stop_tx.clone(), self.ctx.clone());
+        let (tx, wake) = (self.stop_tx.clone(), self.wake.clone());
         std::thread::spawn(move || {
             crate::runs::soft_stop(pid, service);
             let note = if crate::procs::wait_exit(pid, crate::runs::force_after()) {
@@ -2155,7 +2155,7 @@ impl App {
                 StopNote::Timeout(name, pid)
             };
             let _ = tx.send(note);
-            ctx.request_repaint();
+            (wake)();
         });
     }
 
@@ -2172,14 +2172,14 @@ impl App {
             self.toasts.push(format!("{name} {}", t("остановлен")), Tone::Success);
             return;
         }
-        let (tx, ctx) = (self.stop_tx.clone(), self.ctx.clone());
+        let (tx, wake) = (self.stop_tx.clone(), self.wake.clone());
         std::thread::spawn(move || {
             let note = match crate::runs::force_stop(pid) {
                 Ok(()) => StopNote::Stopped(name),
                 Err(e) => StopNote::Failed(name, e),
             };
             let _ = tx.send(note);
-            ctx.request_repaint();
+            (wake)();
         });
     }
 

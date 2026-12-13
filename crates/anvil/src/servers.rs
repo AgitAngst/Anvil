@@ -17,7 +17,6 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use anvil_servers::instance::{self, LISTEN_COMMAND, PortBusy};
@@ -1200,6 +1199,8 @@ pub fn perform(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
     use anvil_servers::MemoryStore;
 

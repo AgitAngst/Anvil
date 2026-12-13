@@ -15,9 +15,18 @@
   `gpui/wake-ready` от `2975964`; исходные ветки не переписаны, `main` не тронут, пуша не было.
   Версия — только приложения: 1.2.1 → 1.3.0 (`crates/anvil/Cargo.toml`, `Cargo.lock`, строка в `docs/SERVERS.md`);
   версия набора (корневой `Cargo.toml`) не менялась. Тег `v1.3.0` и выпуск — только по слову владельца.
-- Не переведены на `Wake` — по-прежнему на `egui::Context`: потоки `github` и `deps`, `anvil_update::Updater`,
-  клонирование `sources`, поле `App.ctx` (читают контекст по существу). Это следующие изменения переезда на GPUI.
+- **Расширение объёма (кандидат `gpui/services-ready` от `e4d63f8`).** К общему сигналу добавлены все
+  производители, у которых `egui::Context` был нужен только для `request_repaint`: `github::spawn`,
+  `deps::spawn`, `sources::clone`, а в `app.rs` — проверка парка и команда записи парка, ресурсы, «Ход работы»,
+  проверка правил, проверка порта, мягкая и принудительная остановка запусков. Сигнал хранится в `App.wake`
+  рядом с `App.ctx`; дубль `pub type Wake` в `servers.rs` убран — «Серверы» берут `crate::wake::Wake`.
+  Порядок прежний: `send` в канал, затем пробуждение. Версия не менялась (это тот же этап 1.3.0).
+- Не переведены на `Wake` — по-прежнему на `egui::Context`: `anvil_update::Updater`, сам показывающий слой
+  (`App.ctx`, `ui/*`), таймеры `request_repaint_after`, оконные команды `send_viewport_cmd` и чтение ввода.
+  Это следующие изменения переезда на GPUI.
 - Проверено на ПК (`checks.py all -j 2` через heavy): fmt, тесты (280 passed, в т.ч. оба `send_delivers_before_waking`), clippy по workspace и Linux-clippy через zigbuild — все exit 0 (zig в claim сначала не нашёлся в PATH, перезапущен с явным PATH на scoop zig); `openspec validate decouple-ui-wake --strict` — valid. Подробности — п. 2.3 в задачах изменения. Живьём окно и трей не проверялись; CI не запускался.
+- Кандидат расширения проверен тем же порядком по затронутому `anvil` (`checks.py fmt test clippy zig -- -p anvil`,
+  zig — из scoop в PATH); результаты — п. 3.5 в задачах изменения.
 
 ## 29.10.2026 — Anvil 1.2.1: выбор выпуска сервера по началу тега
 
