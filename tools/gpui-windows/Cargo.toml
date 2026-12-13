@@ -1,0 +1,17 @@
+[workspace]
+members = ["."]
+
+[package]
+name = "gpui-windows-probe"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Стенд проверки GPUI 0.3 на Windows: скрытый старт, пробуждение, окна"
+
+[dependencies]
+gpui = "=0.3.0"
+gpui_platform = "=0.3.0"
+raw-window-handle = "0.6"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging"] }
