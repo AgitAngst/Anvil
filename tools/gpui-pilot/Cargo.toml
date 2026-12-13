@@ -1,0 +1,20 @@
+[workspace]
+resolver = "2"
+members = ["crates/pilot-shared", "crates/gpui-pilot", "crates/eframe-pilot"]
+
+[workspace.package]
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+pilot-shared = { path = "crates/pilot-shared" }
+eframe = "0.36.2"
+egui = "0.36.2"
+gpui = "0.3.0"
+# Платформенный бэкенд GPUI (вход `application()`); default у него — только wasm-multithreaded,
+# поэтому desktop-Возможности включаем явно (см. docs/GPUI.md).
+gpui_platform = { version = "0.3.0", default-features = false, features = ["font-kit", "wayland", "x11"] }
+
+[profile.release]
+lto = "thin"

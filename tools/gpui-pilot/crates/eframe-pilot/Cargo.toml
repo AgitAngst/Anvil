@@ -1,0 +1,12 @@
+[package]
+name = "eframe-pilot"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Стенд GPUI против eframe (eframe 0.36.2): один сценарий, выдуманные данные"
+
+[dependencies]
+pilot-shared.workspace = true
+eframe.workspace = true
+egui.workspace = true
