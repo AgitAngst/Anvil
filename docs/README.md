@@ -4,7 +4,7 @@
 |---|---|
 | [ui-guideline.md](ui-guideline.md) | Гайдлайн интерфейса Anvil — эталон при переезде окна на GPUI |
 | [GPUI-MIGRATION.md](GPUI-MIGRATION.md) | Карта переезда окна на GPUI: что в коде зависит от egui, что переносить и в каком порядке |
-| [GPUI.md](GPUI.md) | Стенд `tools/gpui-pilot`: две пробы одного экрана (GPUI и eframe), методика замеров и ограничения |
+| [GPUI.md](GPUI.md) | Стенд `tools/gpui-pilot`: две пробы одного экрана (GPUI и eframe), методика замеров, результаты внешнего замера скриптом `tools/measure_gpui.ps1` и ограничения |
 | [STYLE.md](STYLE.md) | Внешний вид программ семьи Anvil: палитра, размеры, компоненты набора `anvil-ui` |
 | [MOTION.md](MOTION.md) | Движение в наборе `anvil-ui`: шкала, кривые, «меньше движения» |
 | [ICONS.md](ICONS.md) | Значки программ: как делаются и внедряются |
