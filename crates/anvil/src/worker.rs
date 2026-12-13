@@ -5,11 +5,10 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
-use eframe::egui;
-
 use crate::git::{self, GitState};
 use crate::procs::{self, Snapshot};
 use crate::registry::{self, Kind, Meta};
+use crate::wake::Wake;
 
 /// Всё, что известно о проекте.
 #[derive(Debug, Clone)]
@@ -90,18 +89,18 @@ pub enum Busy {
 const PROCS_EVERY: Duration = Duration::from_secs(3);
 const GIT_EVERY: Duration = Duration::from_secs(20);
 
-pub fn spawn(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Event>) {
+pub fn spawn(wake: Wake) -> (Sender<Cmd>, Receiver<Event>) {
     let (cmd_tx, cmd_rx) = std::sync::mpsc::channel();
     let (event_tx, event_rx) = std::sync::mpsc::channel();
     std::thread::Builder::new()
         .name("anvil-worker".into())
-        .spawn(move || Worker { ctx, events: event_tx, found: Vec::new() }.run(cmd_rx))
+        .spawn(move || Worker { wake, events: event_tx, found: Vec::new() }.run(cmd_rx))
         .expect("spawn worker");
     (cmd_tx, event_rx)
 }
 
 struct Worker {
-    ctx: egui::Context,
+    wake: Wake,
     events: Sender<Event>,
     found: Vec<(PathBuf, Kind)>,
 }
@@ -109,7 +108,7 @@ struct Worker {
 impl Worker {
     fn send(&self, event: Event) {
         let _ = self.events.send(event);
-        self.ctx.request_repaint();
+        (self.wake)();
     }
 
     fn run(mut self, commands: Receiver<Cmd>) {

@@ -47,9 +47,9 @@ impl Notifier {
     }
 
     /// Куда отдавать щелчки по уведомлениям: строка `launch` или кнопки.
-    pub fn set_clicks(&self, tx: Sender<String>, wake: impl Fn() + Send + Sync + 'static) {
+    pub fn set_clicks(&self, tx: Sender<String>, wake: crate::wake::Wake) {
         if let Ok(mut clicks) = self.clicks.lock() {
-            *clicks = Some((tx, Arc::new(wake)));
+            *clicks = Some((tx, wake));
         }
     }
 

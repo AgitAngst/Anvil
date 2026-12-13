@@ -336,13 +336,18 @@ impl App {
         config.common.apply(&cc.egui_ctx);
         i18n::set(&cc.egui_ctx, config.common.language);
 
-        let (commands, events) = worker::spawn(cc.egui_ctx.clone());
+        // Общий сигнал «разбуди окно» для фоновых потоков: один на всё, будит корневой вьюпорт.
+        let wake: crate::wake::Wake = {
+            let ctx = cc.egui_ctx.clone();
+            Arc::new(move || ctx.request_repaint_of(egui::ViewportId::ROOT))
+        };
+        let (commands, events) = worker::spawn(wake.clone());
         let cache = config_path.with_file_name("cache");
         let _ = std::fs::create_dir_all(&cache);
         let runs_path = cache.join("runs.json");
         let runs = crate::runs::load(&runs_path);
         let next_run = runs.iter().map(|r| r.id).max().unwrap_or(0) + 1;
-        let run_events = crate::runs::init(cc.egui_ctx.clone(), crate::runs::default_dir(&config_path), next_run);
+        let run_events = crate::runs::init(wake.clone(), crate::runs::default_dir(&config_path), next_run);
         // Что осталось работать с прошлого раза — снова под присмотром: код выхода не потеряется.
         for run in runs.iter().filter(|r| r.running()) {
             crate::runs::watch(run);
@@ -352,25 +357,16 @@ impl App {
         let notifier = Arc::new(crate::notify::Notifier::new(config.notify, config_path.with_file_name("cache")));
         notifier.set_crash(config.notify_crash);
         crate::runs::set_force_after(config.runs.force_after);
-        let (job_commands, job_events, _) = jobs::spawn(cc.egui_ctx.clone(), notifier.clone());
+        let (job_commands, job_events, _) = jobs::spawn(wake.clone(), notifier.clone());
         // Трей, сочетание и щелчки по уведомлениям будят окно, даже спрятанное.
-        let wake = |ctx: &egui::Context| {
-            let ctx = ctx.clone();
-            move || ctx.request_repaint_of(egui::ViewportId::ROOT)
-        };
-        let servers_wake: crate::servers::Wake = {
-            let ctx = cc.egui_ctx.clone();
-            Arc::new(move || ctx.request_repaint_of(egui::ViewportId::ROOT))
-        };
-        let servers_state = crate::servers::State::new(servers_wake, &config_path);
+        let servers_state = crate::servers::State::new(wake.clone(), &config_path);
         let (clicks_tx, clicks) = std::sync::mpsc::channel();
-        notifier.set_clicks(clicks_tx, wake(&cc.egui_ctx));
+        notifier.set_clicks(clicks_tx, wake.clone());
         let (tray_tx, tray_rx) = std::sync::mpsc::channel();
         #[cfg(windows)]
-        crate::instance::listen(&config_path, tray_tx.clone(), wake(&cc.egui_ctx));
-        let tray = crate::tray::Tray::new(tray_tx, cc.egui_ctx.clone(), Vec::new()).ok();
-        let hotkey =
-            crate::hotkey::Hotkey::spawn(crate::hotkey::Combo::parse(&config.quick.hotkey), wake(&cc.egui_ctx));
+        crate::instance::listen(&config_path, tray_tx.clone(), wake.clone());
+        let tray = crate::tray::Tray::new(tray_tx, wake.clone(), Vec::new()).ok();
+        let hotkey = crate::hotkey::Hotkey::spawn(crate::hotkey::Combo::parse(&config.quick.hotkey), wake.clone());
         let (clone_tx, clone_rx) = std::sync::mpsc::channel();
         let (guard_tx, guard_rx) = std::sync::mpsc::channel();
         let (work_tx, work_rx) = std::sync::mpsc::channel();

@@ -91,7 +91,7 @@ pub struct Hotkey {
 impl Hotkey {
     /// Запустить поток. `wake` зовётся после каждого нажатия и смены состояния — разбудить окно
     /// (оно может быть спрятано в трей).
-    pub fn spawn(combo: Option<Combo>, wake: impl Fn() + Send + 'static) -> Hotkey {
+    pub fn spawn(combo: Option<Combo>, wake: crate::wake::Wake) -> Hotkey {
         let (tx, pressed) = std::sync::mpsc::channel();
         let state = Arc::new(Mutex::new(if combo.is_some() { State::Pending } else { State::Invalid }));
         let combo = Arc::new(Mutex::new(combo));
@@ -101,7 +101,7 @@ impl Hotkey {
             let (s, c, t) = (state.clone(), combo.clone(), thread.clone());
             let _ = std::thread::Builder::new()
                 .name("anvil-hotkey".into())
-                .spawn(move || imp::run(tx, s, c, t, Box::new(wake)));
+                .spawn(move || imp::run(tx, s, c, t, Box::new(move || wake())));
             Hotkey { pressed, state, combo, thread }
         }
         #[cfg(not(windows))]

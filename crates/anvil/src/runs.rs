@@ -16,7 +16,6 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-use eframe::egui;
 use serde::{Deserialize, Serialize};
 
 use crate::launch::Launch;
@@ -94,7 +93,7 @@ pub enum Event {
 
 struct Hub {
     events: Mutex<Sender<Event>>,
-    ctx: egui::Context,
+    wake: crate::wake::Wake,
     /// Куда писать вывод: `%LOCALAPPDATA%\Anvil\run` или `run` рядом с портативным `anvil.toml`.
     dir: PathBuf,
     /// Файлы вывода, в которые сейчас пишут: вторая копия того же профиля пишет в свой файл, а не
@@ -109,10 +108,10 @@ static NEXT: AtomicU64 = AtomicU64::new(1);
 const LOG_LIMIT: u64 = 5 * 1024 * 1024;
 
 /// Завести канал событий запусков. Звать один раз, при старте окна.
-pub fn init(ctx: egui::Context, dir: PathBuf, next_id: u64) -> Receiver<Event> {
+pub fn init(wake: crate::wake::Wake, dir: PathBuf, next_id: u64) -> Receiver<Event> {
     let (tx, rx) = std::sync::mpsc::channel();
     NEXT.store(next_id.max(1), Ordering::Relaxed);
-    let _ = HUB.set(Hub { events: Mutex::new(tx), ctx, dir, live: Mutex::new(HashSet::new()) });
+    let _ = HUB.set(Hub { events: Mutex::new(tx), wake, dir, live: Mutex::new(HashSet::new()) });
     rx
 }
 
@@ -121,7 +120,7 @@ fn send(event: Event) {
         if let Ok(tx) = hub.events.lock() {
             let _ = tx.send(event);
         }
-        hub.ctx.request_repaint();
+        (hub.wake)();
     }
 }
 
@@ -676,5 +675,31 @@ mod tests {
         assert_eq!(back.len(), 200);
         assert_eq!(back[0].id, 51);
         std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn send_delivers_before_waking() {
+        use std::sync::{Arc, Mutex};
+        let rx_slot = Arc::new(Mutex::new(None::<Receiver<Event>>));
+        let woken = Arc::new(Mutex::new(Vec::new()));
+        let (wake_rx, woken_wake) = (rx_slot.clone(), woken.clone());
+        // Wake забирает уже отправленное из канала: если пробуждение случится раньше отправки, список пуст.
+        let wake: crate::wake::Wake = Arc::new(move || {
+            let slot = wake_rx.lock().unwrap();
+            if let Some(rx) = slot.as_ref() {
+                while let Ok(event) = rx.try_recv() {
+                    let id = match event {
+                        Event::Exited { id, .. } => id,
+                        Event::Started(_) => 0,
+                    };
+                    woken_wake.lock().unwrap().push(id);
+                }
+            }
+        });
+        let rx = init(wake, std::env::temp_dir(), 1);
+        *rx_slot.lock().unwrap() = Some(rx);
+        send(Event::Exited { id: 9, code: Some(0), at: 0 });
+        send(Event::Exited { id: 10, code: None, at: 0 });
+        assert_eq!(*woken.lock().unwrap(), vec![9, 10]);
     }
 }

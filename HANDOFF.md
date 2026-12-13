@@ -2,6 +2,23 @@
 
 Замысел и этапы — [SPEC.md](SPEC.md). Здесь — где остановились и как тут работать.
 
+## 13.12.2026 — Anvil 1.3.0 (кандидат): общий сигнал пробуждения без egui::Context
+
+- Изменение OpenSpec `decouple-ui-wake`: фоновые потоки больше не держат `egui::Context` ради пробуждения окна.
+  Новый `crates/anvil/src/wake.rs` — `Wake = Arc<dyn Fn() + Send + Sync + 'static>`; в `App::new` один общий
+  сигнал на `request_repaint_of(ViewportId::ROOT)`, его клоны уходят в `worker::spawn`, `jobs::spawn`,
+  `runs::init`, `Tray::new`, «Серверы», уведомления, слушателя второго экземпляра и хоткей (трём последним
+  сигнатуры переведены с `impl Fn()` на тот же `Wake` — объектом `Arc<dyn Fn()>` граница `Fn()` не
+  удовлетворяется, прямой вызов через deref при этом работает). После события сигнал зовётся только после `send` в канал;
+  порядок закреплён тестами `send_delivers_before_waking` в `jobs` и `runs`.
+- Кандидат собран squash-коммитом трёх веток (`gpui/wake`, `gpui/jobs`, `gpui/tray`) на отдельной ветке
+  `gpui/wake-ready` от `2975964`; исходные ветки не переписаны, `main` не тронут, пуша не было.
+  Версия — только приложения: 1.2.1 → 1.3.0 (`crates/anvil/Cargo.toml`, `Cargo.lock`, строка в `docs/SERVERS.md`);
+  версия набора (корневой `Cargo.toml`) не менялась. Тег `v1.3.0` и выпуск — только по слову владельца.
+- Не переведены на `Wake` — по-прежнему на `egui::Context`: потоки `github` и `deps`, `anvil_update::Updater`,
+  клонирование `sources`, поле `App.ctx` (читают контекст по существу). Это следующие изменения переезда на GPUI.
+- Проверено на ПК (`checks.py all -j 2` через heavy): fmt, тесты (280 passed, в т.ч. оба `send_delivers_before_waking`), clippy по workspace и Linux-clippy через zigbuild — все exit 0 (zig в claim сначала не нашёлся в PATH, перезапущен с явным PATH на scoop zig); `openspec validate decouple-ui-wake --strict` — valid. Подробности — п. 2.3 в задачах изменения. Живьём окно и трей не проверялись; CI не запускался.
+
 ## 29.10.2026 — Anvil 1.2.1: выбор выпуска сервера по началу тега
 
 - В `[source]` манифеста — необязательное `tag_prefix`: в репозитории, где рядом выпуски приложения (Ampulse: `vX.Y.Z`),

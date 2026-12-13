@@ -67,7 +67,7 @@ pub fn claim(_config: &Path) -> Claim {
 
 /// Ждать, пока второй запуск попросит показаться; тогда — `Show` в канал трея и разбудить окно.
 #[cfg(windows)]
-pub fn listen(config: &Path, tx: Sender<crate::tray::Request>, wake: impl Fn() + Send + 'static) {
+pub fn listen(config: &Path, tx: Sender<crate::tray::Request>, wake: crate::wake::Wake) {
     use windows_sys::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObject};
     let wide: Vec<u16> = name(config, "show").encode_utf16().chain([0]).collect();
     // SAFETY: событие с автосбросом; дескриптор живёт в потоке до конца процесса.

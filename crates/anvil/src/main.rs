@@ -37,6 +37,7 @@ mod store;
 mod tasks;
 mod tray;
 mod ui;
+mod wake;
 mod work;
 mod worker;
 

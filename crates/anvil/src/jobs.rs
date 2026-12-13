@@ -11,8 +11,6 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
-use eframe::egui;
-
 use anvil_update::install::Source;
 
 use crate::installs;
@@ -175,7 +173,7 @@ pub enum Cmd {
 }
 
 pub fn spawn(
-    ctx: egui::Context,
+    wake: crate::wake::Wake,
     notifier: Arc<crate::notify::Notifier>,
 ) -> (Sender<Cmd>, Receiver<Event>, Sender<Event>) {
     let (cmd_tx, cmd_rx) = std::sync::mpsc::channel();
@@ -183,13 +181,13 @@ pub fn spawn(
     let events = event_tx.clone();
     std::thread::Builder::new()
         .name("anvil-jobs".into())
-        .spawn(move || Runner { ctx, events: event_tx, queue: VecDeque::new(), notifier }.run(cmd_rx))
+        .spawn(move || Runner { wake, events: event_tx, queue: VecDeque::new(), notifier }.run(cmd_rx))
         .expect("spawn jobs");
     (cmd_tx, event_rx, events)
 }
 
 struct Runner {
-    ctx: egui::Context,
+    wake: crate::wake::Wake,
     events: Sender<Event>,
     queue: VecDeque<(JobId, Spec)>,
     notifier: Arc<crate::notify::Notifier>,
@@ -205,7 +203,7 @@ enum Output {
 impl Runner {
     fn send(&self, event: Event) {
         let _ = self.events.send(event);
-        self.ctx.request_repaint();
+        (self.wake)();
     }
 
     fn run(mut self, commands: Receiver<Cmd>) {
@@ -741,5 +739,36 @@ mod tests {
         assert!(matches!(parse_message(r#"{"reason":"compiler-artifact","fresh":true}"#), Some(Message::Unit)));
         assert!(matches!(parse_message(r#"{"reason":"build-finished","success":true}"#), Some(Message::Other)));
         assert!(parse_message("not json").is_none());
+    }
+
+    #[test]
+    fn send_delivers_before_waking() {
+        use std::sync::Mutex;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let rx_slot = Arc::new(Mutex::new(Some(rx)));
+        let woken = Arc::new(Mutex::new(Vec::new()));
+        let (wake_rx, woken_wake) = (rx_slot.clone(), woken.clone());
+        // Wake забирает уже отправленное из канала: если пробуждение случится раньше отправки, список пуст.
+        let wake: crate::wake::Wake = Arc::new(move || {
+            let slot = wake_rx.lock().unwrap();
+            if let Some(rx) = slot.as_ref() {
+                while let Ok(event) = rx.try_recv() {
+                    let id = match event {
+                        Event::Started(id) | Event::Finished(id, _) => id,
+                        _ => 0,
+                    };
+                    woken_wake.lock().unwrap().push(id);
+                }
+            }
+        });
+        let runner = Runner {
+            wake,
+            events: tx,
+            queue: VecDeque::new(),
+            notifier: Arc::new(crate::notify::Notifier::new(false, PathBuf::new())),
+        };
+        runner.send(Event::Started(7));
+        runner.send(Event::Finished(7, Outcome::default()));
+        assert_eq!(*woken.lock().unwrap(), vec![7, 7]);
     }
 }

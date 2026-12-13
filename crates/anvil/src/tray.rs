@@ -7,8 +7,6 @@
 
 use std::sync::mpsc::Sender;
 
-use eframe::egui;
-
 /// Что попросили в трее.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
@@ -104,7 +102,7 @@ pub struct Tray {
 #[cfg(windows)]
 impl Tray {
     /// Значок с меню; просьбы — в `tx`, после каждой окно будится.
-    pub fn new(tx: Sender<Request>, ctx: egui::Context, menu: Vec<Entry>) -> Result<Tray, String> {
+    pub fn new(tx: Sender<Request>, wake: crate::wake::Wake, menu: Vec<Entry>) -> Result<Tray, String> {
         use tray_icon::menu::MenuEvent;
         use tray_icon::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
@@ -123,11 +121,11 @@ impl Tray {
 
         // Обработчики ставятся один раз на процесс (второй вызов молча не действует): пункты
         // различаются по id, поэтому меню можно пересобирать.
-        let (menu_tx, menu_ctx) = (tx.clone(), ctx.clone());
+        let (menu_tx, menu_wake) = (tx.clone(), wake.clone());
         MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
             if let Some(request) = Request::parse(&event.id.0) {
                 let _ = menu_tx.send(request);
-                menu_ctx.request_repaint_of(egui::ViewportId::ROOT);
+                menu_wake();
             }
         }));
         TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
@@ -139,7 +137,7 @@ impl Tray {
                 _ => return,
             };
             let _ = tx.send(request);
-            ctx.request_repaint_of(egui::ViewportId::ROOT);
+            wake();
         }));
         Ok(Tray { icon, plain, dot, alert: false, menu })
     }
@@ -232,7 +230,7 @@ pub struct Tray;
 
 #[cfg(not(windows))]
 impl Tray {
-    pub fn new(_tx: Sender<Request>, _ctx: egui::Context, _menu: Vec<Entry>) -> Result<Tray, String> {
+    pub fn new(_tx: Sender<Request>, _wake: crate::wake::Wake, _menu: Vec<Entry>) -> Result<Tray, String> {
         Err("no tray".to_owned())
     }
 
