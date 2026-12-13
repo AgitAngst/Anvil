@@ -4,8 +4,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 
-use eframe::egui;
-
 use crate::config::{Config, Visibility};
 use crate::github::{AccountRepo, Remote, Repo};
 use crate::run;
@@ -90,18 +88,18 @@ pub struct Cloned {
 }
 
 /// `git clone` в `root/<имя>` в своём потоке. Папка уже есть — ошибка, ничего не трогаем.
-pub fn clone(ctx: egui::Context, tx: Sender<Cloned>, repo: Repo, root: PathBuf) {
+pub fn clone(wake: crate::wake::Wake, tx: Sender<Cloned>, repo: Repo, root: PathBuf) {
     let spawned = std::thread::Builder::new().name("anvil-clone".into()).spawn({
-        let (ctx, tx, repo) = (ctx.clone(), tx.clone(), repo.clone());
+        let (wake, tx, repo) = (wake.clone(), tx.clone(), repo.clone());
         move || {
             let result = clone_blocking(&repo, &root);
             let _ = tx.send(Cloned { repo, result });
-            ctx.request_repaint();
+            (wake)();
         }
     });
     if spawned.is_err() {
         let _ = tx.send(Cloned { repo, result: Err("cannot start a thread".to_owned()) });
-        ctx.request_repaint();
+        (wake)();
     }
 }
 

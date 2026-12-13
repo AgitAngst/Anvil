@@ -30,6 +30,7 @@ use anvil_ui::Tone;
 use serde::{Deserialize, Serialize};
 
 use crate::i18n::{self, t};
+use crate::wake::Wake;
 
 /// Сколько строк «Хода работы» помним на машину.
 pub const LOG_LINES: usize = 400;
@@ -853,9 +854,6 @@ pub struct Applying {
     pub save: bool,
     pub toasts: Vec<(String, Tone)>,
 }
-
-/// Как разбудить окно из рабочего потока.
-pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
 /// Реестр модулей, ход дел на машинах и канал событий.
 pub struct State {

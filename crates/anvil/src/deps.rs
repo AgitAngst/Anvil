@@ -11,7 +11,6 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use eframe::egui;
 use serde::{Deserialize, Serialize};
 
 use crate::run;
@@ -113,12 +112,12 @@ pub enum Event {
     Busy(Option<PathBuf>),
 }
 
-pub fn spawn(ctx: egui::Context, cache: PathBuf) -> (Sender<Cmd>, Receiver<Event>) {
+pub fn spawn(wake: crate::wake::Wake, cache: PathBuf) -> (Sender<Cmd>, Receiver<Event>) {
     let (cmd_tx, cmd_rx) = std::sync::mpsc::channel();
     let (event_tx, event_rx) = std::sync::mpsc::channel();
     std::thread::Builder::new()
         .name("anvil-deps".into())
-        .spawn(move || Hub::new(ctx, event_tx, cache).run(cmd_rx))
+        .spawn(move || Hub::new(wake, event_tx, cache).run(cmd_rx))
         .expect("spawn deps");
     (cmd_tx, event_rx)
 }
@@ -130,7 +129,7 @@ struct Cache {
 }
 
 struct Hub {
-    ctx: egui::Context,
+    wake: crate::wake::Wake,
     events: Sender<Event>,
     dir: PathBuf,
     cache: Cache,
@@ -146,17 +145,17 @@ pub fn now() -> i64 {
 }
 
 impl Hub {
-    fn new(ctx: egui::Context, events: Sender<Event>, dir: PathBuf) -> Self {
+    fn new(wake: crate::wake::Wake, events: Sender<Event>, dir: PathBuf) -> Self {
         let cache = std::fs::read_to_string(dir.join("deps.json"))
             .ok()
             .and_then(|text| serde_json::from_str(&text).ok())
             .unwrap_or_default();
-        Self { ctx, events, dir, cache, db: None }
+        Self { wake, events, dir, cache, db: None }
     }
 
     fn send(&self, event: Event) {
         let _ = self.events.send(event);
-        self.ctx.request_repaint();
+        (self.wake)();
     }
 
     fn save(&self) {

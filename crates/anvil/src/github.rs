@@ -14,7 +14,6 @@ use std::process::Stdio;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
-use eframe::egui;
 use serde::{Deserialize, Serialize};
 
 use crate::run;
@@ -227,18 +226,18 @@ pub enum Event {
 }
 
 /// `cache_dir` — куда класть последнее известное (`github.json`).
-pub fn spawn(ctx: egui::Context, cache_dir: PathBuf) -> (Sender<Cmd>, Receiver<Event>) {
+pub fn spawn(wake: crate::wake::Wake, cache_dir: PathBuf) -> (Sender<Cmd>, Receiver<Event>) {
     let (cmd_tx, cmd_rx) = std::sync::mpsc::channel();
     let (event_tx, event_rx) = std::sync::mpsc::channel();
     std::thread::Builder::new()
         .name("anvil-github".into())
-        .spawn(move || Hub::new(ctx, event_tx, cache_dir.join("github.json")).run(cmd_rx))
+        .spawn(move || Hub::new(wake, event_tx, cache_dir.join("github.json")).run(cmd_rx))
         .expect("spawn github");
     (cmd_tx, event_rx)
 }
 
 struct Hub {
-    ctx: egui::Context,
+    wake: crate::wake::Wake,
     events: Sender<Event>,
     http: Option<reqwest::blocking::Client>,
     token: Option<String>,
@@ -251,14 +250,14 @@ struct Hub {
 }
 
 impl Hub {
-    fn new(ctx: egui::Context, events: Sender<Event>, cache_file: PathBuf) -> Self {
+    fn new(wake: crate::wake::Wake, events: Sender<Event>, cache_file: PathBuf) -> Self {
         let http = reqwest::blocking::Client::builder()
             .user_agent(concat!("anvil/", env!("CARGO_PKG_VERSION")))
             .timeout(Duration::from_secs(20))
             .build()
             .ok();
         Self {
-            ctx,
+            wake,
             events,
             http,
             token: None,
@@ -272,7 +271,7 @@ impl Hub {
 
     fn send(&self, event: Event) {
         let _ = self.events.send(event);
-        self.ctx.request_repaint();
+        (self.wake)();
     }
 
     fn run(mut self, commands: Receiver<Cmd>) {

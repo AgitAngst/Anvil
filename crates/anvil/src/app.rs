@@ -266,6 +266,8 @@ pub struct App {
     pub build_info: crate::builds::Builds,
     builds_path: PathBuf,
     ctx: egui::Context,
+    /// Сигнал «разбуди окно» для фоновых потоков без `egui::Context` (клонирование источников).
+    wake: crate::wake::Wake,
     /// Поле «свой токен» в настройках (не хранится нигде, кроме keyring после «Сохранить»).
     pub token_input: String,
     gh_commands: Sender<github::Cmd>,
@@ -372,9 +374,9 @@ impl App {
         let (work_tx, work_rx) = std::sync::mpsc::channel();
         let (resources_tx, resources_rx) = std::sync::mpsc::channel();
         let (fleet_tx, fleet_rx) = std::sync::mpsc::channel();
-        let (gh_commands, gh_events) = github::spawn(cc.egui_ctx.clone(), config_path.with_file_name("cache"));
+        let (gh_commands, gh_events) = github::spawn(wake.clone(), config_path.with_file_name("cache"));
         let units_path = config_path.with_file_name("units.json");
-        let (deps_commands, deps_events) = deps::spawn(cc.egui_ctx.clone(), config_path.with_file_name("cache"));
+        let (deps_commands, deps_events) = deps::spawn(wake.clone(), config_path.with_file_name("cache"));
         let updater = anvil_update::Updater::new(
             anvil_update::Config::new("anvil", env!("CARGO_PKG_VERSION"), "AgitAngst/Anvil"),
             cc.egui_ctx.clone(),
@@ -472,6 +474,7 @@ impl App {
             build_info: crate::builds::load(&builds_path),
             builds_path,
             ctx: cc.egui_ctx.clone(),
+            wake: wake.clone(),
             token_input: String::new(),
             gh_commands,
             gh_events,
@@ -653,7 +656,7 @@ impl App {
         };
         self.sources.error = None;
         self.sources.cloning = Some(repo.clone());
-        sources::clone(self.ctx.clone(), self.clone_tx.clone(), repo, root);
+        sources::clone(self.wake.clone(), self.clone_tx.clone(), repo, root);
     }
 
     /// Открыть «Магазин программ» в Кузнице.
