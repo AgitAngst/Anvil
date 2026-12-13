@@ -1,0 +1,13 @@
+# Документация Anvil
+
+| Файл | Что это |
+|---|---|
+| [ui-guideline.md](ui-guideline.md) | Гайдлайн интерфейса Anvil — эталон при переезде окна на GPUI |
+| [STYLE.md](STYLE.md) | Внешний вид программ семьи Anvil: палитра, размеры, компоненты набора `anvil-ui` |
+| [MOTION.md](MOTION.md) | Движение в наборе `anvil-ui`: шкала, кривые, «меньше движения» |
+| [ICONS.md](ICONS.md) | Значки программ: как делаются и внедряются |
+| [RELEASES.md](RELEASES.md) | Соглашение о выпусках |
+| [ANDROID.md](ANDROID.md) | Программы под Android (набор `android/`) |
+| [SERVERS.md](SERVERS.md) | Серверы: установка и управление модулями |
+| [WALLPAPERS.md](WALLPAPERS.md) | Узоры обоев в наборе (`anvil-wallpaper`) |
+| [D3D.md](D3D.md) | `anvil-d3d` — окно egui на Direct3D 11 |

@@ -8,7 +8,8 @@
 
 ## Документы
 
-- Вид — [docs/STYLE.md](docs/STYLE.md), движение — [docs/MOTION.md](docs/MOTION.md), значки —
+- Интерфейс Anvil — [docs/ui-guideline.md](docs/ui-guideline.md) (эталон при переезде на GPUI),
+  вид набора — [docs/STYLE.md](docs/STYLE.md), движение — [docs/MOTION.md](docs/MOTION.md), значки —
   [docs/ICONS.md](docs/ICONS.md), выпуски — [docs/RELEASES.md](docs/RELEASES.md), Android-программы —
   [docs/ANDROID.md](docs/ANDROID.md).
 - Изменил поведение, виджет, число шкалы, формат — в том же шаге поправь документ.
