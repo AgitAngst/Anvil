@@ -1,0 +1,20 @@
+//! Набор компонентов `anvil-gpui` для GPUI 0.3.0 — отдельная линия `gpui-kit-v*`.
+//!
+//! Основа набора: типографика и размеры из `docs/STYLE.md`, основные типы
+//! (тема, тон, вид кнопки), обязательная доступность в API (`a11y`) и реэкспорт
+//! трёх подмодулей, которые поставляют отдельные изменения: палитра
+//! ([`palette`]), локализация ([`lang`]) и движение ([`motion`]).
+//!
+//! Границы и замысел — `docs/GPUI-KIT.md`. Крейт живёт отдельным workspace со
+//! своим `Cargo.lock` и закреплённым toolchain stable 1.100.1.
+
+pub mod a11y;
+pub mod lang;
+pub mod motion;
+pub mod palette;
+pub mod sizes;
+pub mod types;
+pub mod typography;
+
+pub use lang::{Lang, system_language, tr};
+pub use types::{Kind, ThemeChoice, Tone};

@@ -12,32 +12,32 @@
 
 ## 1. Крейт и его границы
 
-- [ ] 1.1 `crates/anvil-gpui` отдельным Cargo workspace: свой `[workspace]`, `Cargo.lock`,
+- [x] 1.1 `crates/anvil-gpui` отдельным Cargo workspace: свой `[workspace]`, `Cargo.lock`,
   `rust-toolchain.toml` (`channel = "1.100.1"`, `rustfmt`, `clippy`), `edition = "2024"`,
   `gpui = "=0.3.0"` и `gpui_platform = "=0.3.0"` с `font-kit`, `wayland`, `x11`; target и журналы вне
   репозитория
-- [ ] 1.2 Скелет модулей по границам `docs/GPUI-KIT.md` §2.1: окно 1440 × 900 (минимум 1040 × 640) с
+- [x] 1.2 Скелет модулей по границам `docs/GPUI-KIT.md` §2.1: окно 1440 × 900 (минимум 1040 × 640) с
   шапкой 56 и строкой состояния 38 на пустом экране; в покое кадров нет
-- [ ] 1.3 Проверки из папки крейта одним компилятором: `fmt --check` (ширина 120),
+- [x] 1.3 Проверки из папки крейта одним компилятором: `fmt --check` (ширина 120),
   `clippy --workspace --all-targets -- -D warnings`, `test --workspace`, `build --workspace` — код 0, без
   `RUSTC_BOOTSTRAP`, с выводом `rustc --version`
-- [ ] 1.4 `crates/anvil-ui`, корневые `Cargo.toml`/`Cargo.lock`, версии набора и приложения не меняются
+- [x] 1.4 `crates/anvil-ui`, корневые `Cargo.toml`/`Cargo.lock`, версии набора и приложения не меняются
   (проверка `git diff` в отчёте)
 
 ## 2. Основа вида
 
-- [ ] 2.1 Палитра: 19 токенов (включая `accent`, `on_accent`, `accent_text`) и флаг темы; отдельно 6
+- [x] 2.1 Палитра: 19 токенов (включая `accent`, `on_accent`, `accent_text`) и флаг темы; отдельно 6
   акцентов по три значения на тему (`fill` / `on_fill` / `text`), заполняющих акцентные токены;
   производные (`soft`, `badge_fill`, смешение, тени), тема из системы и закрепление; тест контраста всех
   пар (≥ 4.5:1) для обеих тем и всех акцентов; тест, который читает таблицы цветов `docs/STYLE.md` и
   сверяет каждый hex с обоими наборами (`anvil-ui` и `anvil-gpui`) по образцу `scale_is_documented`
-- [ ] 2.2 Шрифты Segoe UI, Segoe UI Semibold, Cascadia Mono с фолбэком; шкала 24 / 17 / 14.5 / 14 / 13 /
+- [x] 2.2 Шрифты Segoe UI, Segoe UI Semibold, Cascadia Mono с фолбэком; шкала 24 / 17 / 14.5 / 14 / 13 /
   12.5 / 12 / 11 (подпись раздела — разрядка 0.8)
 - [ ] 2.3 Значки: все 58 сеткой 24 × 24, линия 1.7 (не тоньше 1.2 px), размеры 16 / 17 / 18 / 22; проверка
   каждого в 16 px
 - [ ] 2.4 `KitFocus` и Tab-цикл: один `actions!` + `bind_keys` (`tab`, `shift-tab`), `focus_next`/`focus_prev`,
   ручки `cx.focus_handle().tab_stop(true)` в состоянии вида, видимая рамка фокуса 2 px `accent_text`
-- [ ] 2.5 Словарь набора RU/EN и тест полноты; язык из системы и переключение на ходу
+- [x] 2.5 Словарь набора RU/EN и тест полноты; язык из системы и переключение на ходу
 
 ## 3. Компоненты первого этапа (порядок — `docs/GPUI-KIT.md` §6)
 
@@ -76,7 +76,7 @@
 
 ## 5. Проверки и документы
 
-- [ ] 5.1 `fmt`, `clippy -D warnings`, `test`, `build` на stable 1.100.1 из папки крейта — код 0 каждой;
+- [x] 5.1 `fmt`, `clippy -D warnings`, `test`, `build` на stable 1.100.1 из папки крейта — код 0 каждой;
   CI на этом этапе не заводится: явное исключение из `openspec/config.yaml` (корневой CI вложенный
   workspace не увидит; Linux-сборка GPUI требует Wayland/X11/xkbcommon/Vulkan)
 - [ ] 5.2 Снимки окна витрины: обе темы × RU/EN, 1440 × 900 и 1040 × 640, `--reduced`; сравнение с

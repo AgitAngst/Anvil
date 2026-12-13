@@ -1,0 +1,6 @@
+[toolchain]
+# Точная версия, на которой GPUI 0.3.0 собирается и проходит проверки: stable 1.100.1 (20ddd0171).
+# Более ранняя stable 1.98.1 GPUI 0.3.0 не собирает (unstable DropGuard/trim_prefix),
+# а «просто stable» со временем уедет — поэтому версия закреплена, а не канал.
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]

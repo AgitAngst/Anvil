@@ -1,0 +1,12 @@
+[package]
+name = "window-example"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Минимальное окно GPUI на наборе anvil-gpui: тема и RU/EN"
+
+[dependencies]
+anvil-gpui.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true

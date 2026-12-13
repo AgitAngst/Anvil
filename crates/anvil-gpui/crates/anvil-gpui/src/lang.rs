@@ -1,0 +1,258 @@
+//! Язык интерфейса набора: словарь RU/EN собственных строк набора.
+//!
+//! Без egui: язык передаёт программа аргументом в [`tr`], набор его нигде не хранит.
+//! Стартовое значение программа берёт из [`system_language`] один раз при запуске,
+//! дальше переключает на ходу и хранит в состоянии вида.
+//! Ключ перевода — русская строка; строки программы переводит сама программа.
+//! Словарь повторяет пары `crates/anvil-ui/src/lang.rs` (строки `chrome.rs` и `widgets.rs`
+//! набора) и фразы витрины. Самоназвания в выборе языка берутся из [`Lang::native_name`],
+//! а не из словаря: там «Русский» и «English» на обоих языках.
+
+/// Язык интерфейса. Значение маленькое и копируемое: его держит состояние вида программы.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum Lang {
+    Ru,
+    #[default]
+    En,
+}
+
+impl Lang {
+    pub const ALL: [Lang; 2] = [Lang::Ru, Lang::En];
+
+    /// Название языка на нём самом — так его узнают, даже не понимая текущего.
+    pub fn native_name(self) -> &'static str {
+        match self {
+            Lang::Ru => "Русский",
+            Lang::En => "English",
+        }
+    }
+
+    /// Язык по локали (`ru`, `ru-RU`, `ru_RU.UTF-8`, `en_US.UTF-8@euro` — регистр не важен).
+    /// Решению идёт только первичный подтег; неподдерживаемый язык и пустая строка — `None`,
+    /// запасной вариант выбирает вызывающий (в [`system_language`] это английский).
+    pub fn from_locale(locale: &str) -> Option<Lang> {
+        let primary = locale.trim().split(['.', '@']).next()?.split(['-', '_']).next()?;
+        match primary.to_ascii_lowercase().as_str() {
+            "ru" => Some(Lang::Ru),
+            "en" => Some(Lang::En),
+            _ => None,
+        }
+    }
+}
+
+/// Язык интерфейса системы при старте: русский, если система по-русски, иначе английский.
+/// Только читает систему (LANGID на Windows, `LC_ALL`/`LC_MESSAGES`/`LANG` иначе), ничего не меняет.
+pub fn system_language() -> Lang {
+    #[cfg(windows)]
+    {
+        // Младшие 10 бит LANGID — основной язык; 0x19 — русский.
+        let id = unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() };
+        from_langid(u32::from(id))
+    }
+    #[cfg(not(windows))]
+    {
+        let values: Vec<String> =
+            ["LC_ALL", "LC_MESSAGES", "LANG"].iter().filter_map(|var| std::env::var(var).ok()).collect();
+        resolve_locales(values.iter().map(String::as_str))
+    }
+}
+
+/// Язык по LANGID: первичный язык — младшие 10 бит, русский — 0x19, всё остальное — английский.
+#[allow(dead_code)] // на не-Windows не вызывается: систему там читают из переменных окружения
+fn from_langid(id: u32) -> Lang {
+    if id & 0x3FF == 0x19 { Lang::Ru } else { Lang::En }
+}
+
+/// Первая непустая локаль решает (как в `anvil-ui`); неподдерживаемая или пустой список — английский.
+#[allow(dead_code)] // на Windows не вызывается: там систему читают по LANGID
+fn resolve_locales<'a>(locales: impl IntoIterator<Item = &'a str>) -> Lang {
+    for locale in locales {
+        if !locale.trim().is_empty() {
+            return Lang::from_locale(locale).unwrap_or_default();
+        }
+    }
+    Lang::default()
+}
+
+/// Перевести строку набора на язык `lang`. Нет перевода — остаётся русская строка (ключ).
+pub fn tr(lang: Lang, key: &'static str) -> &'static str {
+    match lang {
+        Lang::Ru => key,
+        Lang::En => english(key).unwrap_or(key),
+    }
+}
+
+fn english(ru: &str) -> Option<&'static str> {
+    DICTIONARY.iter().find(|(key, _)| *key == ru).map(|(_, en)| *en)
+}
+
+/// Пары «русский ключ — английский перевод». Порядок — как в словаре `anvil-ui`, витринные
+/// фразы добавлены в конце; тест полноты и дублей ниже следит за этим списком.
+const DICTIONARY: &[(&str, &str)] = &[
+    ("Отмена", "Cancel"),
+    ("Закрыть", "Close"),
+    ("Готово", "Done"),
+    ("О программе", "About"),
+    ("Настройки", "Settings"),
+    ("Версия", "Version"),
+    ("Исходный код", "Source code"),
+    ("Проверить обновления", "Check for updates"),
+    ("Оформление", "Appearance"),
+    ("Тема", "Theme"),
+    ("Система", "System"),
+    ("Светлая", "Light"),
+    ("Тёмная", "Dark"),
+    ("Язык", "Language"),
+    ("Обновления", "Updates"),
+    ("Проверять при запуске", "Check on startup"),
+    ("Предлагать пред-выпуски", "Offer pre-releases"),
+    (
+        "Программа сама узнаёт о новых версиях на GitHub. Больше ничего наружу не отправляет.",
+        "The app checks GitHub for new versions. Nothing else is sent anywhere.",
+    ),
+    ("Часть семьи Anvil", "Part of the Anvil family"),
+    ("Русский", "Russian"),
+    ("Английский", "English"),
+    ("Кнопка", "Button"),
+    ("Пример", "Example"),
+    // Реальные ключи минимального окна-примера (`crates/window-example`).
+    ("Пример окна", "Window example"),
+    ("Сейчас", "Now"),
+    ("Основа набора: тема и язык переключаются на ходу", "Kit foundation: theme and language switch on the fly"),
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    /// Строки набора из `anvil-ui` и фразы витрины, которые словарь обязан покрывать.
+    const REQUIRED: &[&str] = &[
+        "Отмена",
+        "Закрыть",
+        "Готово",
+        "О программе",
+        "Настройки",
+        "Версия",
+        "Исходный код",
+        "Проверить обновления",
+        "Оформление",
+        "Тема",
+        "Система",
+        "Светлая",
+        "Тёмная",
+        "Язык",
+        "Обновления",
+        "Проверять при запуске",
+        "Предлагать пред-выпуски",
+        "Программа сама узнаёт о новых версиях на GitHub. Больше ничего наружу не отправляет.",
+        "Часть семьи Anvil",
+        "Русский",
+        "Английский",
+        "Кнопка",
+        "Пример",
+        "Пример окна",
+        "Сейчас",
+        "Основа набора: тема и язык переключаются на ходу",
+    ];
+
+    #[test]
+    fn dictionary_covers_kit_and_gallery_phrases() {
+        let missing: Vec<_> = REQUIRED.iter().filter(|key| english(key).is_none()).collect();
+        assert!(missing.is_empty(), "нет перевода: {missing:?}");
+        for key in REQUIRED {
+            assert_eq!(tr(Lang::Ru, key), *key, "русский — сам ключ: {key:?}");
+            let en = tr(Lang::En, key);
+            assert!(!en.is_empty() && en != *key, "пустой или непереведённый английский: {key:?} -> {en:?}");
+        }
+    }
+
+    #[test]
+    fn dictionary_has_no_duplicates_or_gaps() {
+        let mut seen = BTreeSet::new();
+        for (key, en) in DICTIONARY {
+            assert!(!key.is_empty() && !en.is_empty(), "пустая пара: {key:?} -> {en:?}");
+            assert!(seen.insert(*key), "дубль ключа в словаре: {key:?}");
+        }
+        let extra: Vec<_> = seen.iter().filter(|key| !REQUIRED.contains(key)).collect();
+        assert!(extra.is_empty(), "в словаре есть лишнее против REQUIRED: {extra:?}");
+    }
+
+    #[test]
+    fn tr_translates_and_falls_back_to_key() {
+        assert_eq!(tr(Lang::En, "Отмена"), "Cancel");
+        assert_eq!(tr(Lang::Ru, "Отмена"), "Отмена");
+        assert_eq!(tr(Lang::En, "нет такой строки"), "нет такой строки");
+        assert_eq!(tr(Lang::Ru, "нет такой строки"), "нет такой строки");
+    }
+
+    /// Ключи, которые на самом деле зовёт минимальное окно (`window-example`):
+    /// без перевода пример молча показал бы русский ключ на английском языке.
+    #[test]
+    fn window_example_keys_are_covered() {
+        for key in [
+            "Пример окна",
+            "Тема",
+            "Светлая",
+            "Тёмная",
+            "Язык",
+            "Сейчас",
+            "Основа набора: тема и язык переключаются на ходу",
+        ] {
+            let en = tr(Lang::En, key);
+            assert!(en != key && !en.is_empty(), "нет перевода для окна-примера: {key:?} -> {en:?}");
+            assert_eq!(tr(Lang::Ru, key), key);
+        }
+        assert_eq!(tr(Lang::En, "Пример окна"), "Window example");
+        assert_eq!(tr(Lang::En, "Сейчас"), "Now");
+    }
+
+    #[test]
+    fn locale_parsing_reads_primary_subtag() {
+        for locale in ["ru", "RU", "ru-RU", "ru_RU", "ru_RU.UTF-8", " ru-RU.UTF-8@euro ", "RU_ru"] {
+            assert_eq!(Lang::from_locale(locale), Some(Lang::Ru), "локаль: {locale:?}");
+        }
+        for locale in ["en", "EN", "en-US", "en_US.UTF-8", "en-GB@euro"] {
+            assert_eq!(Lang::from_locale(locale), Some(Lang::En), "локаль: {locale:?}");
+        }
+        for locale in ["", " ", ".UTF-8", "C", "POSIX", "de-DE", "fr_FR.UTF-8", "russian"] {
+            assert_eq!(Lang::from_locale(locale), None, "локаль: {locale:?}");
+        }
+    }
+
+    #[test]
+    fn locale_resolution_falls_back_to_english() {
+        assert_eq!(resolve_locales([] as [&str; 0]), Lang::En);
+        assert_eq!(resolve_locales(["", "  "]), Lang::En);
+        assert_eq!(resolve_locales(["de_DE.UTF-8"]), Lang::En);
+        assert_eq!(resolve_locales(["", "ru_RU.UTF-8"]), Lang::Ru);
+        assert_eq!(resolve_locales(["en_US.UTF-8", "ru_RU.UTF-8"]), Lang::En, "первая непустая решает");
+        assert_eq!(resolve_locales(["C", "ru_RU.UTF-8"]), Lang::En, "неподдерживаемая первая — запасной английский");
+    }
+
+    #[test]
+    fn langid_parsing_reads_primary_language() {
+        assert_eq!(from_langid(0x0419), Lang::Ru, "ru-RU");
+        assert_eq!(from_langid(0x0019), Lang::Ru, "только первичный язык");
+        assert_eq!(from_langid(0x0409), Lang::En, "en-US");
+        assert_eq!(from_langid(0x0809), Lang::En, "en-GB");
+        assert_eq!(from_langid(0x0407), Lang::En, "de-DE — запасной английский");
+        assert_eq!(from_langid(0), Lang::En);
+    }
+
+    /// Только чтение системы: тесты не меняют окружение и настройки ПК, результат — любой из двух.
+    #[test]
+    fn system_language_is_supported() {
+        assert!(matches!(system_language(), Lang::Ru | Lang::En));
+    }
+
+    #[test]
+    fn lang_is_copy_and_has_native_names() {
+        let lang = Lang::Ru;
+        let copied = lang;
+        assert_eq!(lang, copied, "Lang обязан быть Copy");
+        assert_eq!(Lang::Ru.native_name(), "Русский");
+        assert_eq!(Lang::En.native_name(), "English");
+        assert_eq!(Lang::ALL, [Lang::Ru, Lang::En]);
+    }
+}
