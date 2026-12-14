@@ -1,5 +1,5 @@
 //! Минимальная настоящая оболочка командного центра Anvil на GPUI —
-//! отдельный исполняемый путь рядом с egui-версией (`crates/anvil` не тронут):
+//! отдельный исполняемый путь рядом с egui-версией (общие данные — только из `anvil-core`):
 //! шапка, боковая панель и строка состояния из `chrome` набора, разделы —
 //! `NavRows`, Пульт — `ListRow`, тема и язык переключаются на ходу.
 //! Настройки и прочие экраны — заглушки: разделы «Кузница» и «Настройки»
@@ -17,8 +17,9 @@
 //! настройки грузит общий загрузчик ядра, проекты и сведения читает общий
 //! локальный источник (`anvil_core::source`: скан папок, `cargo metadata`
 //! без сети, версии движков с диска). Оболочка не сохраняет настройки и ничего
-//! не запускает; битый файл показывает ошибку и стартует с defaults ядра,
-//! отсутствующий — с defaults (как egui при первом запуске).
+//! не запускает; битый файл показывает ошибку и стартует с defaults ядра с пустыми
+//! roots, явно отсутствующий — тоже с пустыми roots и без ошибки (без угадывания
+//! корней по exe: опечатка в пути не должна превращаться в скан чужих каталогов).
 //!
 //! Только опубликованные компоненты набора `anvil-gpui`: виджеты не копируются.
 //!
@@ -235,11 +236,23 @@ fn parse_cli(args: &[String]) -> Cli {
     cli
 }
 
-/// Реальный конфиг с диска: общий загрузчик ядра. Файл не пишется никогда;
-/// битый — default + текст ошибки, отсутствующий — default без ошибки.
+/// Реальный конфиг с диска: общий загрузчик ядра. Файл не пишется никогда.
+/// Явный режим сильнее общих defaults загрузчика (P1): отсутствующий файл —
+/// `Config::default()` с пустыми roots и без ошибки; нечитаемый/битый —
+/// пустые roots плюс текст ошибки. Угаданный корень загрузчика (`guess_root`,
+/// поведение egui при первом запуске) здесь не используется никогда.
 fn load_real_config(path: &Path) -> (Config, Option<String>) {
-    let (config, error, _migrated) = anvil_core::config::load(path);
-    (config, error)
+    match std::fs::read_to_string(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Config::default(), None),
+        Err(e) => (Config::default(), Some(e.to_string())),
+        Ok(_) => {
+            let (mut config, error, _migrated) = anvil_core::config::load(path);
+            if error.is_some() {
+                config.roots.clear();
+            }
+            (config, error)
+        }
+    }
 }
 
 const SECTIONS: usize = Section::ALL.len();
@@ -755,13 +768,41 @@ mod tests {
         let broken = dir.join("broken.toml");
         std::fs::write(&broken, "roots = [oops\n").unwrap();
         let before = std::fs::read(&broken).unwrap();
-        let (_config, error) = load_real_config(&broken);
+        let (config, error) = load_real_config(&broken);
         assert!(error.is_some());
+        assert!(config.roots.is_empty(), "при ошибке корней нет и угадывания нет");
         assert_eq!(std::fs::read(&broken).unwrap(), before, "файл не тронут");
         let missing = dir.join("absent.toml");
-        let (_config, error) = load_real_config(&missing);
+        let (config, error) = load_real_config(&missing);
         assert!(error.is_none());
         assert!(!missing.exists(), "загрузка не создаёт файл");
+        assert!(config.roots.is_empty());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn explicit_missing_config_never_scans_trap_project() {
+        // P1-регрессия: рядом с отсутствующим конфигом лежит вымышленный проект-ловушка.
+        // Явный отсутствующий путь обязан дать пустые roots и пустой Пульт: ни скан
+        // родителя конфига, ни угаданный корень по exe (как в egui-дефолте) здесь недопустимы.
+        let dir = std::env::temp_dir().join(format!("anvil-shell-trap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        write_file(&dir.join("trapproj").join("project.godot"), "config/features=PackedStringArray(\"4.7\")\n");
+        let missing = dir.join("missing.toml");
+        let (config, error) = load_real_config(&missing);
+        assert!(error.is_none(), "отсутствие — не ошибка");
+        assert!(config.roots.is_empty(), "roots пусты: угадывания/скана соседей нет");
+        let inputs = anvil_core::source::project_inputs(&config);
+        assert!(inputs.is_empty(), "источник ничего не просканировал");
+        assert!(deck_items(&config, &inputs).is_empty(), "Пульт пуст, ловушка не видна");
+        assert!(!missing.exists());
+        // Битый файл с той же ловушкой рядом: ошибка видна, корней тоже нет.
+        let broken = dir.join("broken.toml");
+        std::fs::write(&broken, "roots = [oops\n").unwrap();
+        let (config, error) = load_real_config(&broken);
+        assert!(error.is_some());
+        assert!(config.roots.is_empty());
+        assert!(anvil_core::source::project_inputs(&config).is_empty());
         std::fs::remove_dir_all(&dir).ok();
     }
 

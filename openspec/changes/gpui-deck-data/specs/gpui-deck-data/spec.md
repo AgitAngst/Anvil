@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: One deck item source for both shells
-Both shells SHALL build Deck items through `anvil_core::deck::items_from_inputs` and order them through `anvil_core::deck::ordered_items`, so keys, roles, names, captions, marks, groups and row order are identical for the same inputs and settings. One documented exception: the egui screen caches row order while the Deck is shown (S7 in deck-parity.md); the GPUI shell recomputes order when it (re)loads — it has no live screen cache. Duplicate item keys SHALL NOT be collapsed by `ordered_items` (each instance keeps its own position, matching egui's stable sort of instances). The egui app SHALL keep its existing API (`deck::items`, `deck::role`) as adapters; `anvil.toml` format SHALL NOT change.
+Both shells SHALL build Deck items through `anvil_core::deck::items_from_inputs` and order them through `anvil_core::deck::ordered_items`, so keys, roles, names, captions, marks, groups and row order are identical for the same inputs and settings. Two documented exceptions: the egui screen caches row order while the Deck is shown (S7 in deck-parity.md); the GPUI shell recomputes order when it (re)loads — it has no live screen cache. Also S2: egui's `visible()` pre-orders projects by last-commit time, while the shared source scans by path — so at a full tie of deck sort keys the relative row order may differ between shells; the tie-break itself (stable, input order) is shared. Duplicate item keys SHALL NOT be collapsed by `ordered_items` (each instance keeps its own position, matching egui's stable sort of instances). The egui app SHALL keep its existing API (`deck::items`, `deck::role`) as adapters; `anvil.toml` format SHALL NOT change.
 
 #### Scenario: Same fictional inputs in both shells
 - **WHEN** the egui adapter and the GPUI demo feed equivalent project inputs with the same `DeckSettings`
@@ -38,10 +38,10 @@ With an explicit `--config <path>` the GPUI shell SHALL load that file through t
 - **THEN** deck composition and order change accordingly, identically to the egui deck for the same inputs
 
 #### Scenario: Broken and missing config in real mode
-- **WHEN** the real-mode config is broken TOML
-- **THEN** the window shows the load error and starts from core defaults; the file bytes are unchanged after the run
-- **WHEN** the real-mode config path does not exist
-- **THEN** the shell starts from core defaults (empty deck for an isolated path), shows no load error, and does not create the file
+- **WHEN** the real-mode config is broken TOML or unreadable
+- **THEN** the window shows the load error and starts from core defaults with **empty roots** (no guessed/implicit roots, no scan); the file bytes are unchanged after the run
+- **WHEN** the real-mode config path explicitly given does not exist
+- **THEN** roots are empty and the deck is empty — no `guess_root` behaviour and no scan of neighbouring directories (a typo in the path must not become a scan of other projects); no load error is shown and the file is not created. The egui app's first-run guessing in the shared core loader is unchanged.
 
 ### Requirement: Theme, language and focus preserved in the shell
 The shell SHALL keep the core `CommonSettings` semantics: `System` follows the GPUI window appearance, explicit `Light`/`Dark` wins, RU/EN switch immediately (core dictionary at the shell boundary), and Tab stops and their cycle are unchanged from before this step.
