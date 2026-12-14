@@ -69,8 +69,14 @@
   `LEAVE`, прокрутка за фокусом, перехват Tab capture-фазой `FocusNext`/`FocusPrev`)
 - [x] 3.7 Выбор из списка: `select` с полем 30, списком до 10 строк, ↑/↓ без списка, галочкой у текущего
   (готов `select` в `select.rs`: `ComboBox` с `aria_value`/`aria_expanded`, пустой список только показывает)
-- [ ] 3.8 Диалоги: `chrome::dialog`, `confirm`, `prompt`; Esc, крестик и щелчок мимо; описание `prompt` —
-  строкой в `docs/STYLE.md` в том же шаге
+- [x] 3.8 Диалоги: `chrome::dialog`, `confirm`, `prompt`; Esc, крестик и щелчок мимо; описание `prompt` —
+  строкой в `docs/STYLE.md` в том же шаге (готовы `Dialog`/`ConfirmDialog`/`PromptDialog` в `dialog.rs`:
+  затемнение+`occlude`, роль `Dialog`/`AlertDialog`, тень окна, уход `LEAVE` поколением с таймером ядра,
+  перехватчик клавиш `install_key_guard` (ловушка Tab до действий, Esc, блок фона), начальный фокус
+  («Отмена» у опасного, поле у prompt) и возврат инициатору, единственный ответ и busy; prompt —
+  настоящий `TextInput` сущностью, Enter один раз только вне IME-композиции (`composing_probe`);
+  страница `examples/dialogs.rs`; живой стенд 34/34 PASS: темы × RU/EN, Tab/Shift+Tab, Esc/клик мимо,
+  busy, двойной Enter/Invoke, reduced; настоящая IME-композиция — по ограничениям партии ввода)
 - [x] 3.9 Ход работы: `progress` (доля плавно за `GRAPH`, неизвестная — бегущий отрезок), `spinner`; при
   «меньше движения» стоят
 - [x] 3.10 Обратная связь: `Toasts` — слой справа-снизу над строкой состояния, жизнь 4 с, появление и

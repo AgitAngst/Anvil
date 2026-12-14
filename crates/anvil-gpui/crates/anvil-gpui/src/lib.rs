@@ -11,6 +11,7 @@
 pub mod a11y;
 pub mod buttons;
 pub mod choice;
+pub mod dialog;
 pub mod icons;
 pub mod input;
 pub mod kbd;
@@ -31,6 +32,7 @@ pub mod typography;
 
 pub use buttons::{Button, IconButton};
 pub use choice::{Segmented, SegmentedOption, TabOption, Tabs};
+pub use dialog::{ConfirmDialog, Dialog, DialogState, PromptDialog, install_key_guard, prompt_text_ready};
 pub use icons::Icon;
 pub use input::TextInput;
 pub use kbd::{Kbd, KbdCombo};
