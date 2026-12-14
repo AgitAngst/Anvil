@@ -20,6 +20,8 @@ pub mod progress;
 pub mod rows;
 pub mod sizes;
 pub mod switch;
+pub mod text;
+pub mod toast;
 pub mod types;
 pub mod typography;
 
@@ -31,4 +33,6 @@ pub use lang::{Lang, system_language, tr};
 pub use progress::{Progress, Spinner};
 pub use rows::ListRow;
 pub use switch::Switch;
+pub use text::{Badge, CardTitle, Dot, Mono, Note, SectionLabel, Title};
+pub use toast::{ToastId, ToastLayer, Toasts};
 pub use types::{Kind, ThemeChoice, Tone};
