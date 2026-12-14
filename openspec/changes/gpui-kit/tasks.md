@@ -41,10 +41,10 @@
 
 ## 3. Компоненты первого этапа (порядок — `docs/GPUI-KIT.md` §6)
 
-- [ ] 3.1 Текст: `title`, `card_title`, `section_label`, `note`, `mono`, `badge`, `dot`, `kbd`
+- [ ] 3.1 Текст: `title`, `card_title`, `section_label`, `note`, `mono`, `badge`, `dot`, `kbd` (готов `kbd`)
 - [ ] 3.2 Кнопки: `button`, `button_sized`, `icon_button` — четыре вида, недоступная, имя у кнопки-значка
   (текстовые кнопки готовы и проверены живым стендом; `icon_button` — следующей партией)
-- [ ] 3.3 Выбор: `switch`, `toggle`, `segmented`, `segmented_full`; состояния в дереве доступности
+- [ ] 3.3 Выбор: `switch` (готов), `toggle`, `segmented`, `segmented_full`; состояния в дереве доступности
 - [ ] 3.4 Навигация: `tabs`, `list_row`, `nav_item`, `nav_rows`, `chrome::side_panel` (260), `chrome::status_bar`
   (38); выбор виден и без цвета
 - [ ] 3.5 Поля: `search_field`, `search_field_with_id`, поле ввода на `EntityInputHandler` (IME, вставка,
@@ -55,7 +55,7 @@
 - [ ] 3.7 Выбор из списка: `select` с полем 30, списком до 10 строк, ↑/↓ без списка, галочкой у текущего
 - [ ] 3.8 Диалоги: `chrome::dialog`, `confirm`, `prompt`; Esc, крестик и щелчок мимо; описание `prompt` —
   строкой в `docs/STYLE.md` в том же шаге
-- [ ] 3.9 Ход работы: `progress` (доля плавно за `GRAPH`, неизвестная — бегущий отрезок), `spinner`; при
+- [x] 3.9 Ход работы: `progress` (доля плавно за `GRAPH`, неизвестная — бегущий отрезок), `spinner`; при
   «меньше движения» стоят
 - [ ] 3.10 Обратная связь: `Toasts` — слой справа-снизу над строкой состояния, жизнь 4 с, появление и
   затухание по шкале, при выключенном движении просто есть
