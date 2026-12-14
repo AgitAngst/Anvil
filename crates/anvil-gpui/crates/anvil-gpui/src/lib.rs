@@ -9,6 +9,8 @@
 //! своим `Cargo.lock` и закреплённым toolchain stable 1.100.1.
 
 pub mod a11y;
+pub mod buttons;
+pub mod icons;
 pub mod lang;
 pub mod motion;
 pub mod palette;
@@ -16,5 +18,7 @@ pub mod sizes;
 pub mod types;
 pub mod typography;
 
+pub use buttons::Button;
+pub use icons::Icon;
 pub use lang::{Lang, system_language, tr};
 pub use types::{Kind, ThemeChoice, Tone};

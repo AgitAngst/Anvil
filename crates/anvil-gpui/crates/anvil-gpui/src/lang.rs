@@ -119,6 +119,32 @@ const DICTIONARY: &[(&str, &str)] = &[
     ("Пример окна", "Window example"),
     ("Сейчас", "Now"),
     ("Основа набора: тема и язык переключаются на ходу", "Kit foundation: theme and language switch on the fly"),
+    // Ключи примера кнопок (`examples/buttons.rs`).
+    ("Кнопки", "Buttons"),
+    ("Сохранить", "Save"),
+    ("Подробнее", "More"),
+    ("Удалить", "Delete"),
+    ("Недоступна", "Unavailable"),
+    ("Нажмите любую кнопку — здесь появится результат", "Press any button — the result appears here"),
+    ("Последняя активация", "Last activation"),
+    ("нажатий", "presses"),
+    ("Всего нажатий", "Total presses"),
+    ("Каждое нажатие — плюс один к счётчику своей кнопки", "Each press adds one to its button counter"),
+    (
+        "Tab ходит по теме, языку и кнопкам; Enter и Space нажимают сфокусированную кнопку; отключённая не получает фокус",
+        "Tab moves through theme, language and buttons; Enter and Space press the focused button; a disabled one never takes focus",
+    ),
+    // Ключи примера значков (`examples/icons.rs`).
+    ("Значки набора — 58", "Kit icons — 58"),
+    ("anvil-gpui — значки", "anvil-gpui — icons"),
+    ("Динамик (speaker), уровень:", "Speaker (speaker), level:"),
+    ("speaker, уровень", "speaker, level"),
+    ("speaker, без звука", "speaker, muted"),
+    ("без звука", "muted"),
+    (
+        "Все 58 значков видны при минимальном окне 1040×640: тема и язык переключаются на ходу",
+        "All 58 icons fit the minimum 1040×640 window: theme and language switch on the fly",
+    ),
 ];
 
 #[cfg(test)]
@@ -154,6 +180,24 @@ mod tests {
         "Пример окна",
         "Сейчас",
         "Основа набора: тема и язык переключаются на ходу",
+        "Кнопки",
+        "Сохранить",
+        "Подробнее",
+        "Удалить",
+        "Недоступна",
+        "Нажмите любую кнопку — здесь появится результат",
+        "Последняя активация",
+        "нажатий",
+        "Всего нажатий",
+        "Каждое нажатие — плюс один к счётчику своей кнопки",
+        "Tab ходит по теме, языку и кнопкам; Enter и Space нажимают сфокусированную кнопку; отключённая не получает фокус",
+        "Значки набора — 58",
+        "anvil-gpui — значки",
+        "Динамик (speaker), уровень:",
+        "speaker, уровень",
+        "speaker, без звука",
+        "без звука",
+        "Все 58 значков видны при минимальном окне 1040×640: тема и язык переключаются на ходу",
     ];
 
     #[test]

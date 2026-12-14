@@ -236,12 +236,16 @@ impl Render for WindowView {
             .border_color(col(palette.border))
             .child(
                 div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .truncate()
                     .text_size(typography::NOTE.size_px())
                     .text_color(col(palette.weak))
                     .child(tr(lang, "Основа набора: тема и язык переключаются на ходу").to_owned()),
             )
             .child(
                 div()
+                    .flex_none()
                     .font(typography::MONO.font())
                     .text_size(typography::MONO.size_px())
                     .text_color(col(palette.weak))

@@ -33,7 +33,7 @@
   сверяет каждый hex с обоими наборами (`anvil-ui` и `anvil-gpui`) по образцу `scale_is_documented`
 - [x] 2.2 Шрифты Segoe UI, Segoe UI Semibold, Cascadia Mono с фолбэком; шкала 24 / 17 / 14.5 / 14 / 13 /
   12.5 / 12 / 11 (подпись раздела — разрядка 0.8)
-- [ ] 2.3 Значки: все 58 сеткой 24 × 24, линия 1.7 (не тоньше 1.2 px), размеры 16 / 17 / 18 / 22; проверка
+- [x] 2.3 Значки: все 58 сеткой 24 × 24, линия 1.7 (не тоньше 1.2 px), размеры 16 / 17 / 18 / 22; проверка
   каждого в 16 px
 - [ ] 2.4 `KitFocus` и Tab-цикл: один `actions!` + `bind_keys` (`tab`, `shift-tab`), `focus_next`/`focus_prev`,
   ручки `cx.focus_handle().tab_stop(true)` в состоянии вида, видимая рамка фокуса 2 px `accent_text`
@@ -43,6 +43,7 @@
 
 - [ ] 3.1 Текст: `title`, `card_title`, `section_label`, `note`, `mono`, `badge`, `dot`, `kbd`
 - [ ] 3.2 Кнопки: `button`, `button_sized`, `icon_button` — четыре вида, недоступная, имя у кнопки-значка
+  (текстовые кнопки готовы и проверены живым стендом; `icon_button` — следующей партией)
 - [ ] 3.3 Выбор: `switch`, `toggle`, `segmented`, `segmented_full`; состояния в дереве доступности
 - [ ] 3.4 Навигация: `tabs`, `list_row`, `nav_item`, `nav_rows`, `chrome::side_panel` (260), `chrome::status_bar`
   (38); выбор виден и без цвета
