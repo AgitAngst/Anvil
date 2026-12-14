@@ -83,6 +83,59 @@ impl Default for Accent {
     }
 }
 
+/// Выбор акцента одним именем — то, что хранится в настройках программы и
+/// сериализуется ([`AccentChoice`]). Сам [`Accent`] — пара свотчей GPUI,
+/// в файл настроек ему делать нечего; имя ↔ константа держат две функции ниже.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "lowercase"))]
+pub enum AccentChoice {
+    Violet,
+    Amber,
+    Teal,
+    Rose,
+    /// Нейтральный синий — акцент по умолчанию (как [`Accent::default`]).
+    #[default]
+    Blue,
+    Plum,
+}
+
+impl AccentChoice {
+    /// Все выборы, в порядке [`Accent::ALL`].
+    pub const ALL: [AccentChoice; 6] = [
+        AccentChoice::Violet,
+        AccentChoice::Amber,
+        AccentChoice::Teal,
+        AccentChoice::Rose,
+        AccentChoice::Blue,
+        AccentChoice::Plum,
+    ];
+
+    /// Константа набора по выбору.
+    pub fn accent(self) -> Accent {
+        match self {
+            AccentChoice::Violet => Accent::VIOLET,
+            AccentChoice::Amber => Accent::AMBER,
+            AccentChoice::Teal => Accent::TEAL,
+            AccentChoice::Rose => Accent::ROSE,
+            AccentChoice::Blue => Accent::BLUE,
+            AccentChoice::Plum => Accent::PLUM,
+        }
+    }
+
+    /// Выбор по константе набора (сравнение по имени — константы не `Copy`-сравнимы иначе как по значению).
+    pub fn of(accent: Accent) -> Option<AccentChoice> {
+        AccentChoice::ALL.iter().copied().find(|choice| choice.accent().name == accent.name)
+    }
+}
+
+impl Accent {
+    /// Выбор этого акцента — для настроек программы (`KitSettings::accent`).
+    pub fn choice(self) -> Option<AccentChoice> {
+        AccentChoice::of(self)
+    }
+}
+
 /// То же, что `gpui::rgb`, но `const` (у GPUI функция не константная).
 const fn rgb(hex: u32) -> Rgba {
     Rgba {
@@ -373,6 +426,16 @@ mod tests {
         assert_eq!(Accent::default(), Accent::BLUE);
         assert_eq!(hex_of(Palette::new(true, Accent::default()).accent), 0x6C9EF8);
         assert_eq!(hex_of(Palette::new(false, Accent::default()).accent), 0x2A5FD0);
+    }
+
+    #[test]
+    fn accent_choice_round_trips_every_accent() {
+        assert_eq!(AccentChoice::default(), AccentChoice::Blue);
+        for (choice, accent) in AccentChoice::ALL.iter().zip(Accent::ALL) {
+            assert_eq!(choice.accent(), accent, "{choice:?}");
+            assert_eq!(AccentChoice::of(accent), Some(*choice), "{choice:?}");
+            assert_eq!(accent.choice(), Some(*choice), "{choice:?}");
+        }
     }
 
     // --- Сверка hex с docs/STYLE.md и с anvil-ui (требование 2.1) ---

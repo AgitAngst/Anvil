@@ -6,14 +6,24 @@ license.workspace = true
 publish.workspace = true
 description = "Набор компонентов для GPUI: палитра, типографика, размеры, движение, доступность"
 
+[features]
+# Сериализация настроек набора (тема, язык, акцент — `KitSettings`, `ThemeChoice`,
+# `Lang`, `AccentChoice`): как в `anvil-ui`, фича опциональна, программу не обременяет.
+serde = ["dep:serde"]
+
 [dependencies]
 gpui.workspace = true
+# Платформа — обычная зависимость набора (пин и фичи из workspace набора),
+# а не dev-зависимость: потребитель получает `anvil_gpui::gpui_platform` и точку
+# входа `application()` из реэкспорта и свои пины gpui_platform не заводит.
+gpui_platform.workspace = true
+serde = { version = "1", features = ["derive"], optional = true }
 
 [dev-dependencies]
 # Тест-харнесс GPUI (TestAppContext) виден downstream только с этой фичей;
 # в обычных сборках она выключена.
 gpui = { workspace = true, features = ["test-support"] }
-gpui_platform.workspace = true
+serde_json = "1"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_Globalization", "Win32_UI_WindowsAndMessaging"] }

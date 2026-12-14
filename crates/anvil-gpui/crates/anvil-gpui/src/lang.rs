@@ -10,6 +10,8 @@
 
 /// Язык интерфейса. Значение маленькое и копируемое: его держит состояние вида программы.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "lowercase"))]
 pub enum Lang {
     Ru,
     #[default]

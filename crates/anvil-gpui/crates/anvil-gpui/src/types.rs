@@ -8,6 +8,8 @@
 /// не нужен. Явный выбор (`Light`/`Dark`) старше системного всегда: смена темы
 /// системы на него не действует (см. [`observe_system_theme`]).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "lowercase"))]
 pub enum ThemeChoice {
     /// Как в системе: тему сообщает GPUI ([`system_dark`], [`ThemeChoice::is_dark_in_window`]).
     #[default]

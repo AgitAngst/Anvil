@@ -203,6 +203,8 @@ version = "0.1.1"
 dependencies = [
  "gpui",
  "gpui_platform",
+ "serde",
+ "serde_json",
  "windows-sys 0.61.2",
 ]
 
@@ -6149,8 +6151,6 @@ name = "window-example"
 version = "0.1.1"
 dependencies = [
  "anvil-gpui",
- "gpui",
- "gpui_platform",
 ]
 
 [[package]]

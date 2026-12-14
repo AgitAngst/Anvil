@@ -1,66 +1,53 @@
-//! Минимальное реальное окно GPUI на наборе `anvil-gpui`: шапка, тема
-//! (по умолчанию системная; светлая/тёмная — явный выбор старше) и язык
-//! (RU/EN) переключаются на ходу. Палитра, локализация
-//! и движение приходят из подмодулей набора (`palette`, `lang`, `motion`).
+//! Минимальное реальное окно GPUI на наборе `anvil-gpui` — потребитель только
+//! набора: прямых зависимостей от `gpui`/`gpui_platform` у этого крейта нет,
+//! типы и платформу он берёт реэкспортом `anvil_gpui::gpui`, а запуск окна —
+//! `anvil_gpui::run` (приложение, окно, цикл Tab, системное движение и тема
+//! из `KitSettings` — целиком набор, см. `docs/bootstrap.md`).
+//!
+//! Шапка, тема (по умолчанию системная; светлая/тёмная — явный выбор старше)
+//! и язык (RU/EN) переключаются на ходу; настройки живут в глобальном
+//! состоянии приложения (`KitSettings::of`/`update`).
 
-use anvil_gpui::a11y::{FocusNext, FocusPrev, Semantics, button_semantics, install_tab_cycle, tab_stop_handle};
-use anvil_gpui::motion::{apply_system_motion, apply_system_motion_now};
-use anvil_gpui::palette::{Accent, Palette};
-use anvil_gpui::{Lang, ThemeChoice, sizes, system_language, tr, typography};
-use gpui::prelude::*;
-use gpui::{App, Context, Div, FocusHandle, Stateful, Window, WindowBounds, WindowOptions, div, px};
-use gpui_platform::application;
+use anvil_gpui::a11y::{Semantics, button_semantics, tab_stop_handle};
+use anvil_gpui::gpui::prelude::*;
+use anvil_gpui::gpui::{Context, Div, FocusHandle, Stateful, Window, div, px};
+use anvil_gpui::palette::Palette;
+use anvil_gpui::{KitSettings, Lang, ThemeChoice, run, sizes, system_language, tr, typography};
 
-fn col(color: gpui::Rgba) -> gpui::Hsla {
+fn col(color: anvil_gpui::gpui::Rgba) -> anvil_gpui::gpui::Hsla {
     color.into()
 }
 
 struct WindowView {
-    choice: ThemeChoice,
-    appearance: Option<gpui::Subscription>,
-    lang: Lang,
     focus_system: FocusHandle,
     focus_light: FocusHandle,
     focus_dark: FocusHandle,
     focus_ru: FocusHandle,
     focus_en: FocusHandle,
     frames: u64,
-    activation: Option<gpui::Subscription>,
 }
 
 impl WindowView {
-    fn with(cx: &mut Context<Self>, choice: ThemeChoice, lang: Lang) -> Self {
+    fn with(cx: &mut Context<Self>) -> Self {
         WindowView {
-            choice,
-            appearance: None,
-            lang,
             focus_system: tab_stop_handle(cx),
             focus_light: tab_stop_handle(cx),
             focus_dark: tab_stop_handle(cx),
             focus_ru: tab_stop_handle(cx),
             focus_en: tab_stop_handle(cx),
             frames: 0,
-            activation: None,
         }
     }
 
-    fn set_dark(&mut self, dark: bool, cx: &mut Context<Self>) {
-        self.choice = ThemeChoice::Dark.set_dark(dark);
+    fn set_theme(theme: ThemeChoice, cx: &mut Context<Self>) {
+        KitSettings::update(cx, |settings| settings.theme = theme);
         cx.notify();
     }
 
-    fn set_lang(&mut self, lang: Lang, window: &mut Window, cx: &mut Context<Self>) {
-        self.lang = lang;
+    fn set_lang(lang: Lang, window: &mut Window, cx: &mut Context<Self>) {
+        KitSettings::update(cx, |settings| settings.language = lang);
         window.set_window_title(tr(lang, "Пример окна"));
         cx.notify();
-    }
-
-    fn focus_next(&mut self, _: &FocusNext, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus_next(cx);
-    }
-
-    fn focus_prev(&mut self, _: &FocusPrev, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus_prev(cx);
     }
 }
 
@@ -82,7 +69,7 @@ fn segment(
         .items_center()
         .rounded_md()
         .border_2()
-        .border_color(if focused { col(palette.accent_text) } else { gpui::transparent_black() })
+        .border_color(if focused { col(palette.accent_text) } else { anvil_gpui::gpui::transparent_black() })
         .cursor_pointer()
         .bg(col(if selected { palette.accent } else { palette.raised }))
         .text_color(if selected { col(palette.on_accent) } else { col(palette.text) })
@@ -93,31 +80,19 @@ fn segment(
 
 impl Render for WindowView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.appearance.is_none() {
-            self.appearance = Some(anvil_gpui::observe_system_theme(cx, window, |view| view.choice));
-        }
         self.frames += 1;
         let frames = self.frames;
-        // Системное «меньше движения» перечитывается при возврате окну фокуса — без таймера и кадров.
-        if self.activation.is_none() {
-            self.activation = Some(cx.observe_window_activation(window, |_, window, cx| {
-                if window.is_window_active() {
-                    if std::env::var_os("ANVIL_GPUI_DEBUG").is_some() {
-                        eprintln!("apply_system_motion_now (window activated)");
-                    }
-                    apply_system_motion_now(cx);
-                }
-            }));
-        }
         // Стендовая проверка дерева: путь задаёт среда, иначе ничего не пишем.
         if let Ok(path) = std::env::var("ANVIL_GPUI_A11Y_DUMP")
             && let Some(json) = window.debug_a11y_tree_json()
         {
             let _ = std::fs::write(&path, json);
         }
-        let dark = self.choice.is_dark_in_window(window);
-        let palette = Palette::new(dark, Accent::default());
-        let lang = self.lang;
+        let settings = KitSettings::of(cx);
+        let dark = settings.is_dark_in_window(window);
+        let palette = settings.palette(window);
+        let lang = settings.language;
+        let choice = settings.theme;
 
         let header = div()
             .h(px(sizes::TOP_BAR_H))
@@ -157,37 +132,40 @@ impl Render for WindowView {
                         segment(
                             Semantics::interactive("theme-system", tr(lang, "Система")),
                             tr(lang, "Система"),
-                            self.choice == ThemeChoice::System,
+                            choice == ThemeChoice::System,
                             self.focus_system.is_focused(window),
                             &self.focus_system,
                             &palette,
                         )
-                        .on_click(cx.listener(|this, _event, _window, cx| {
-                            this.choice = ThemeChoice::System;
-                            cx.notify();
-                        })),
+                        .on_click(
+                            cx.listener(|_this, _event, _window, cx| WindowView::set_theme(ThemeChoice::System, cx)),
+                        ),
                     )
                     .child(
                         segment(
                             Semantics::interactive("theme-light", tr(lang, "Светлая")),
                             tr(lang, "Светлая"),
-                            self.choice == ThemeChoice::Light,
+                            choice == ThemeChoice::Light,
                             self.focus_light.is_focused(window),
                             &self.focus_light,
                             &palette,
                         )
-                        .on_click(cx.listener(|this, _event, _window, cx| this.set_dark(false, cx))),
+                        .on_click(
+                            cx.listener(|_this, _event, _window, cx| WindowView::set_theme(ThemeChoice::Light, cx)),
+                        ),
                     )
                     .child(
                         segment(
                             Semantics::interactive("theme-dark", tr(lang, "Тёмная")),
                             tr(lang, "Тёмная"),
-                            self.choice == ThemeChoice::Dark,
+                            choice == ThemeChoice::Dark,
                             self.focus_dark.is_focused(window),
                             &self.focus_dark,
                             &palette,
                         )
-                        .on_click(cx.listener(|this, _event, _window, cx| this.set_dark(true, cx))),
+                        .on_click(
+                            cx.listener(|_this, _event, _window, cx| WindowView::set_theme(ThemeChoice::Dark, cx)),
+                        ),
                     )
                     .child(
                         div()
@@ -204,7 +182,7 @@ impl Render for WindowView {
                             &self.focus_ru,
                             &palette,
                         )
-                        .on_click(cx.listener(|this, _event, window, cx| this.set_lang(Lang::Ru, window, cx))),
+                        .on_click(cx.listener(|_this, _event, window, cx| WindowView::set_lang(Lang::Ru, window, cx))),
                     )
                     .child(
                         segment(
@@ -215,7 +193,7 @@ impl Render for WindowView {
                             &self.focus_en,
                             &palette,
                         )
-                        .on_click(cx.listener(|this, _event, window, cx| this.set_lang(Lang::En, window, cx))),
+                        .on_click(cx.listener(|_this, _event, window, cx| WindowView::set_lang(Lang::En, window, cx))),
                     ),
             );
 
@@ -281,8 +259,6 @@ impl Render for WindowView {
             .bg(col(palette.bg))
             .font(typography::BODY.font())
             .text_size(typography::BODY.size_px())
-            .on_action(cx.listener(Self::focus_next))
-            .on_action(cx.listener(Self::focus_prev))
             .child(header)
             .child(content)
             .child(status)
@@ -291,38 +267,18 @@ impl Render for WindowView {
 
 fn main() {
     // Стартовые тема и язык для снимков и ручных прогонов: --light/--dark, --ru/--en.
-    // Без флагов язык — системный; явный флаг всегда старше системного.
-    let mut choice = ThemeChoice::System;
-    let mut lang = system_language();
+    // Без флагов — системные (KitSettings::default); явный флаг всегда старше системного.
+    let mut settings = KitSettings { language: system_language(), ..KitSettings::default() };
     for arg in std::env::args().skip(1) {
         match arg.as_str() {
-            "--light" => choice = ThemeChoice::Light,
-            "--dark" => choice = ThemeChoice::Dark,
-            "--system" => choice = ThemeChoice::System,
-            "--ru" => lang = Lang::Ru,
-            "--en" => lang = Lang::En,
+            "--light" => settings.theme = ThemeChoice::Light,
+            "--dark" => settings.theme = ThemeChoice::Dark,
+            "--system" => settings.theme = ThemeChoice::System,
+            "--ru" => settings.language = Lang::Ru,
+            "--en" => settings.language = Lang::En,
             other => eprintln!("неизвестный аргумент: {other}"),
         }
     }
-    application().run(move |cx: &mut App| {
-        install_tab_cycle(cx);
-        apply_system_motion(cx);
-
-        let bounds = gpui::Bounds::centered(None, gpui::size(px(sizes::WINDOW_W), px(sizes::WINDOW_H)), cx);
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(gpui::TitlebarOptions {
-                    title: Some(tr(lang, "Пример окна").into()),
-                    appears_transparent: false,
-                    traffic_light_position: None,
-                }),
-                window_min_size: Some(gpui::size(px(sizes::WINDOW_MIN_W), px(sizes::WINDOW_MIN_H))),
-                ..Default::default()
-            },
-            move |_window, cx| cx.new(|cx| WindowView::with(cx, choice, lang)),
-        )
-        .detach_and_log_err(cx);
-        cx.activate(true);
-    });
+    let title = tr(settings.language, "Пример окна");
+    run(title, settings, |_settings, _window, cx| cx.new(WindowView::with));
 }
