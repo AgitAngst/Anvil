@@ -20,6 +20,8 @@
 //! так рисует, его можно звать хоть каждый кадр — дороже станет только проверка времени. Кадры
 //! в покое по-прежнему не просят ни `Animation`, ни этот модуль.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 /// Как часто `apply_system_motion` перечитывает системный флаг.
@@ -270,6 +272,9 @@ pub fn system_reduced_motion() -> bool {
 struct MotionState {
     reduced: bool,
     checked_at: Option<Instant>,
+    /// Общий ноль циклов драйвера (`Motion::cycle`): первый вызов ставит точку,
+    /// дальше все циклы приложения синфазны, как у `repeat_synced` GPUI.
+    cycle_epoch: Option<Instant>,
 }
 
 impl gpui::Global for MotionState {}
@@ -329,6 +334,255 @@ impl Motion {
     /// Просит ли приложение «меньше движения» сейчас.
     pub fn reduced(cx: &gpui::App) -> bool {
         cx.reduce_motion()
+    }
+}
+
+// ─── Драйвер ─────────────────────────────────────────────────────────────────
+// Общий ход для тех случаев, где `with_animation`/`with_spring` не хватает:
+// значение держится в состоянии, цель меняется на лету (старт — от показанного,
+// без скачка), а кадр просится, только пока ход идёт. Ядро чистое (время —
+// параметром `now`), поверх него — адаптеры `Motion::value/toggle/once/cycle`
+// для рендера: состояние живёт в `Window::use_keyed_state` по ключу вызывающего,
+// кадр просит `Window::request_animation_frame`, только пока `Tick::wants_frame`.
+
+/// Один кадр драйвера: значение сейчас и надо ли просить следующий кадр.
+/// В покое и при выключенном движении `wants_frame` всегда ложен.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tick {
+    pub value: f32,
+    /// Просить ли ещё кадр: ход ещё идёт (цель не достигнута либо цикл спрашивают).
+    pub wants_frame: bool,
+}
+
+/// Состояние одного анимируемого значения: откуда едем, куда и с какого момента.
+/// Один драйвер — одно значение; несколько значений в виде — по драйверу на каждое
+/// (в рендере — свой ключ `use_keyed_state`, см. адаптеры `Motion` ниже).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MotionDriver {
+    from: f32,
+    to: f32,
+    secs: f32,
+    curve: Curve,
+    started: Option<Instant>,
+    once_started: Option<Instant>,
+    once_done: bool,
+}
+
+impl Default for MotionDriver {
+    /// Драйвер в покое на нуле.
+    fn default() -> Self {
+        MotionDriver::new(0.0)
+    }
+}
+
+impl MotionDriver {
+    /// Драйвер в покое на `initial`: первый вызов с той же целью кадров не просит.
+    pub fn new(initial: f32) -> MotionDriver {
+        MotionDriver {
+            from: initial,
+            to: initial,
+            secs: 0.0,
+            curve: Curve::Out,
+            started: None,
+            once_started: None,
+            once_done: false,
+        }
+    }
+
+    /// Встать сразу на `value` в покое (новый эпизод: смена ключа, пересоздание).
+    pub fn reset(&mut self, value: f32) {
+        *self = MotionDriver::new(value);
+    }
+
+    /// Что показывает драйвер в момент `now`, ничего не меняя.
+    pub fn shown_at(&self, now: Instant) -> f32 {
+        let Some(started) = self.started else { return self.to };
+        if self.secs <= 0.0 || !self.secs.is_finite() {
+            return self.to;
+        }
+        let t = (now.saturating_duration_since(started).as_secs_f32() / self.secs).clamp(0.0, 1.0);
+        self.from + (self.to - self.from) * self.curve.at(t)
+    }
+
+    /// Дошёл ли ход значения до цели к моменту `now` (в покое — да).
+    pub fn at_rest_at(&self, now: Instant) -> bool {
+        let Some(started) = self.started else { return true };
+        // Сравнение в секундах f32, не Duration: from_secs_f32(0.3) — это
+        // 300.000012 мс, и приход ровно на 300-й мс иначе ещё не покой.
+        self.secs <= 0.0 || !self.secs.is_finite() || now.saturating_duration_since(started).as_secs_f32() >= self.secs
+    }
+
+    /// Плавное значение к цели `target` за `secs` кривой `curve` — как `Motion::value`
+    /// в egui-наборе, но со своим состоянием: смена цели посреди хода стартует с
+    /// показанного сейчас, поэтому скачка нет. Та же цель ход не перезапускает.
+    /// Выключено движение или `secs` не положителен — сразу цель и кадров нет.
+    pub fn value(&mut self, motion: Motion, target: f32, secs: f32, curve: Curve, now: Instant) -> Tick {
+        if !motion.enabled || secs <= 0.0 || !secs.is_finite() {
+            self.from = target;
+            self.to = target;
+            self.secs = secs;
+            self.curve = curve;
+            self.started = None;
+            return Tick { value: target, wants_frame: false };
+        }
+        if target != self.to {
+            self.from = self.shown_at(now);
+            self.to = target;
+            self.secs = secs;
+            self.curve = curve;
+            self.started = Some(now);
+        }
+        Tick { value: self.shown_at(now), wants_frame: !self.at_rest_at(now) }
+    }
+
+    /// Доля 0..1 к `on`: приход — за `secs` кривой прихода, уход — за [`LEAVE`]
+    /// обратным ходом, как `Motion::toggle` в egui-наборе; реверс на лету без скачка.
+    pub fn toggle(&mut self, motion: Motion, on: bool, secs: f32, now: Instant) -> Tick {
+        if on { self.value(motion, 1.0, secs, Curve::Out, now) } else { self.value(motion, 0.0, LEAVE, Curve::In, now) }
+    }
+
+    /// Доля 0..1 одноразового хода: первый вызов — старт, дальше `delay` и `secs`
+    /// (сырая доля, кривую накладывает вызывающий, как `once` в egui-наборе).
+    /// Кадры просит, только пока доля меньше 1; в покое после конца — молча 1.
+    /// Повторный ход — [`restart_once`](MotionDriver::restart_once) или новый драйвер.
+    /// Выключено движение — сразу 1 и кадров нет.
+    pub fn once(&mut self, motion: Motion, delay: Duration, secs: f32, now: Instant) -> Tick {
+        if !motion.enabled || secs <= 0.0 || !secs.is_finite() {
+            self.once_started = Some(now);
+            self.once_done = true;
+            return Tick { value: 1.0, wants_frame: false };
+        }
+        if self.once_done {
+            return Tick { value: 1.0, wants_frame: false };
+        }
+        let started = *self.once_started.get_or_insert(now);
+        let t = ((now.saturating_duration_since(started).as_secs_f32() - delay.as_secs_f32()) / secs).clamp(0.0, 1.0);
+        if t >= 1.0 {
+            self.once_done = true;
+        }
+        Tick { value: t, wants_frame: t < 1.0 }
+    }
+
+    /// Сыграть одноразовый ход ([`once`](MotionDriver::once)) заново.
+    pub fn restart_once(&mut self) {
+        self.once_started = None;
+        self.once_done = false;
+    }
+
+    /// Фаза бесконечного цикла длиной `period` от общей точки `epoch`: 0..1.
+    /// Кадры просит, только пока её спрашивают при включённом движении (ушёл процесс —
+    /// спрашивать перестали — кадр больше не нужен); выключено — неподвижно 0 и кадров нет.
+    /// Период не положителен — тоже 0 без кадров.
+    pub fn cycle(&self, motion: Motion, epoch: Instant, period: f32, now: Instant) -> Tick {
+        if !motion.enabled || period <= 0.0 || !period.is_finite() {
+            return Tick { value: 0.0, wants_frame: false };
+        }
+        // Остаток в целых наносекундах, как синфазная анимация GPUI: точно и после долгой работы.
+        let elapsed = now.saturating_duration_since(epoch).as_nanos();
+        let period_ns = duration(period).as_nanos();
+        let phase = if period_ns == 0 { 0.0 } else { (elapsed % period_ns) as f32 / period_ns as f32 };
+        Tick { value: phase, wants_frame: true }
+    }
+}
+
+impl Motion {
+    /// Состояние драйвера по ключу `id` (живёт, пока элемент рисуется в соседних кадрах;
+    /// ключ должен быть уникален на каждое своё значение). Первый показ — сразу на цели.
+    fn driver_cell(
+        window: &mut gpui::Window,
+        cx: &mut gpui::App,
+        id: gpui::ElementId,
+        initial: MotionDriver,
+    ) -> Rc<RefCell<MotionDriver>> {
+        let state: gpui::Entity<Rc<RefCell<MotionDriver>>> =
+            window.use_keyed_state(id, cx, |_, _| Rc::new(RefCell::new(initial)));
+        state.read(cx).clone()
+    }
+
+    /// Плавное значение в рендере: состояние по ключу `id`, цель `target` за `secs`;
+    /// смена цели на лету — от показанного, без скачка. Кадр просит (`request_animation_frame`),
+    /// только пока ход идёт; в покое и при выключенном движении — сразу цель и кадров нет.
+    ///
+    /// ```ignore
+    /// let x = Motion::of(cx).value(window, cx, "thumb", target, motion::STATE, Curve::Out);
+    /// ```
+    pub fn value(
+        &self,
+        window: &mut gpui::Window,
+        cx: &mut gpui::App,
+        id: impl Into<gpui::ElementId>,
+        target: f32,
+        secs: f32,
+        curve: Curve,
+    ) -> f32 {
+        let now = cx.background_executor().now();
+        let cell = Self::driver_cell(window, cx, id.into(), MotionDriver::new(target));
+        let tick = cell.borrow_mut().value(*self, target, secs, curve, now);
+        if tick.wants_frame {
+            window.request_animation_frame();
+        }
+        tick.value
+    }
+
+    /// Доля 0..1 в рендере к `on` (приход за `secs`, уход за [`LEAVE`], реверс без скачка).
+    /// Состояние по ключу `id` стартует с 0; кадр — только пока доля движется.
+    pub fn toggle(
+        &self,
+        window: &mut gpui::Window,
+        cx: &mut gpui::App,
+        id: impl Into<gpui::ElementId>,
+        on: bool,
+        secs: f32,
+    ) -> f32 {
+        let now = cx.background_executor().now();
+        let cell = Self::driver_cell(window, cx, id.into(), MotionDriver::new(0.0));
+        let tick = cell.borrow_mut().toggle(*self, on, secs, now);
+        if tick.wants_frame {
+            window.request_animation_frame();
+        }
+        tick.value
+    }
+
+    /// Одноразовый ход в рендере по ключу `id`: первый показ — старт, дальше доля 0..1
+    /// за `delay` + `secs` (кривую накладывает вызывающий). Кадр — только пока идёт;
+    /// сыграл — молча 1 в покое. Повтор — [`restart_this_once`](Motion::restart_this_once).
+    pub fn once(
+        &self,
+        window: &mut gpui::Window,
+        cx: &mut gpui::App,
+        id: impl Into<gpui::ElementId>,
+        delay: Duration,
+        secs: f32,
+    ) -> f32 {
+        let now = cx.background_executor().now();
+        let cell = Self::driver_cell(window, cx, id.into(), MotionDriver::default());
+        let tick = cell.borrow_mut().once(*self, delay, secs, now);
+        if tick.wants_frame {
+            window.request_animation_frame();
+        }
+        tick.value
+    }
+
+    /// Сыграть ход [`once`](Motion::once) по ключу `id` заново.
+    pub fn restart_this_once(&self, window: &mut gpui::Window, cx: &mut gpui::App, id: impl Into<gpui::ElementId>) {
+        let cell = Self::driver_cell(window, cx, id.into(), MotionDriver::default());
+        cell.borrow_mut().restart_once();
+    }
+
+    /// Фаза цикла в рендере: период `period`, фаза от общей точки приложения
+    /// (ставит первый вызов цикла), поэтому циклы синфазны. Кадр просит, пока цикл
+    /// спрашивают при включённом движении; при выключенном — 0 и кадров нет.
+    pub fn cycle(&self, window: &mut gpui::Window, cx: &mut gpui::App, period: f32) -> f32 {
+        let now = cx.background_executor().now();
+        let epoch = {
+            let state = cx.default_global::<MotionState>();
+            *state.cycle_epoch.get_or_insert(now)
+        };
+        let tick = MotionDriver::default().cycle(*self, epoch, period, now);
+        if tick.wants_frame {
+            window.request_animation_frame();
+        }
+        tick.value
     }
 }
 
@@ -395,5 +649,203 @@ mod tests {
     fn flag_is_readable() {
         // На машине разработчика — как в Windows; главное, что вызов не падает.
         let _ = animations_enabled();
+    }
+
+    // ─── Драйвер ─────────────────────────────────────────────────────────────
+
+    fn on() -> Motion {
+        Motion { enabled: true }
+    }
+
+    fn off() -> Motion {
+        Motion { enabled: false }
+    }
+
+    #[test]
+    fn driver_once_asks_frames_until_done_then_stops() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut driver = MotionDriver::default();
+
+        let start = driver.once(on(), Duration::ZERO, EMPHASIS, at(0));
+        assert_eq!(start.value, 0.0);
+        assert!(start.wants_frame, "ход идёт — кадр нужен");
+
+        let mid = driver.once(on(), Duration::ZERO, EMPHASIS, at(200));
+        assert!(mid.value > 0.0 && mid.value < 1.0, "{}", mid.value);
+        assert!(mid.wants_frame);
+
+        let end = driver.once(on(), Duration::ZERO, EMPHASIS, at(520));
+        assert_eq!(end.value, 1.0);
+        assert!(!end.wants_frame, "сыграл — в покое кадров нет");
+
+        let rest = driver.once(on(), Duration::ZERO, EMPHASIS, at(5000));
+        assert_eq!(rest, Tick { value: 1.0, wants_frame: false }, "в покое молча держит конец");
+    }
+
+    #[test]
+    fn driver_once_delay_holds_start_and_reduced_is_instant() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut driver = MotionDriver::default();
+
+        assert_eq!(driver.once(on(), duration(WAVE_DELAY), WAVE, at(0)).value, 0.0, "в задержке — ещё старт");
+        let mid = driver.once(on(), duration(WAVE_DELAY), WAVE, at(420 + 300)).value;
+        assert!((mid - 0.5).abs() < 1e-6, "середина хода после задержки: {mid}");
+
+        let mut reduced = MotionDriver::default();
+        assert_eq!(
+            reduced.once(off(), duration(WAVE_DELAY), WAVE, at(0)),
+            Tick { value: 1.0, wants_frame: false },
+            "выключено — сразу конец, без кадров"
+        );
+    }
+
+    #[test]
+    fn driver_once_replays_after_restart() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut driver = MotionDriver::default();
+        driver.once(on(), Duration::ZERO, STATE, at(0));
+        assert_eq!(driver.once(on(), Duration::ZERO, STATE, at(1000)).value, 1.0);
+
+        driver.restart_once();
+        let again = driver.once(on(), Duration::ZERO, STATE, at(1000));
+        assert_eq!(again.value, 0.0, "перезапуск — снова с начала");
+        assert!(again.wants_frame);
+    }
+
+    #[test]
+    fn driver_cycle_asks_frames_while_asked_and_stops_on_reduced() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let driver = MotionDriver::default();
+
+        let quarter = driver.cycle(on(), t0, SPIN, at(250));
+        assert_eq!(quarter.value, 0.25);
+        assert!(quarter.wants_frame, "цикл спрашивают — кадр нужен каждый проход");
+
+        let wrapped = driver.cycle(on(), t0, SPIN, at(1250));
+        assert_eq!(wrapped.value, 0.25, "фаза завернулась по кругу");
+        assert!(wrapped.wants_frame);
+
+        assert_eq!(
+            driver.cycle(off(), t0, SPIN, at(250)),
+            Tick { value: 0.0, wants_frame: false },
+            "выключено — стоит и кадров не просит"
+        );
+        assert_eq!(
+            driver.cycle(on(), t0, 0.0, at(250)),
+            Tick { value: 0.0, wants_frame: false },
+            "нулевой период — не крутимся вхолостую"
+        );
+    }
+
+    #[test]
+    fn driver_value_at_rest_asks_no_frames() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut driver = MotionDriver::new(0.5);
+
+        assert_eq!(
+            driver.value(on(), 0.5, GRAPH, Curve::Out, at(0)),
+            Tick { value: 0.5, wants_frame: false },
+            "цель уже показана — хода нет"
+        );
+
+        let start = driver.value(on(), 1.0, GRAPH, Curve::Out, at(0));
+        assert!(start.wants_frame, "цель сменилась — ход идёт");
+        let end = driver.value(on(), 1.0, GRAPH, Curve::Out, at(300));
+        assert_eq!(end, Tick { value: 1.0, wants_frame: false }, "дошёл — покой");
+        assert_eq!(
+            driver.value(on(), 1.0, GRAPH, Curve::Out, at(5000)),
+            Tick { value: 1.0, wants_frame: false },
+            "в покое кадров не просит"
+        );
+        assert!(driver.at_rest_at(at(5000)));
+    }
+
+    #[test]
+    fn driver_value_reversal_has_no_jump() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut driver = MotionDriver::new(0.0);
+        driver.value(on(), 1.0, STATE, Curve::Out, at(0));
+
+        let shown = driver.shown_at(at(90));
+        assert!(shown > 0.0 && shown < 1.0, "середина хода: {shown}");
+        let reversed = driver.value(on(), 0.0, LEAVE, Curve::In, at(90));
+        assert_eq!(reversed.value, shown, "смена цели — от показанного, без скачка");
+        assert!(reversed.wants_frame, "обратный ход идёт");
+
+        let later = driver.value(on(), 0.0, LEAVE, Curve::In, at(150));
+        assert!(later.value < shown && later.value > 0.0, "идёт назад: {}", later.value);
+        let end = driver.value(on(), 0.0, LEAVE, Curve::In, at(90 + 120));
+        assert_eq!(end, Tick { value: 0.0, wants_frame: false }, "обратно дошёл — покой");
+    }
+
+    #[test]
+    fn driver_toggle_changes_direction_without_jump_and_stops() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut driver = MotionDriver::new(0.0);
+
+        assert_eq!(
+            driver.toggle(on(), false, STATE, at(0)),
+            Tick { value: 0.0, wants_frame: false },
+            "уже выключено — покой"
+        );
+        let opening = driver.toggle(on(), true, STATE, at(0));
+        assert!(opening.wants_frame);
+        let shown = driver.shown_at(at(60));
+        assert!(shown > 0.0 && shown < 1.0, "открывается: {shown}");
+
+        let closing = driver.toggle(on(), false, STATE, at(60));
+        assert_eq!(closing.value, shown, "закрытие с той же точки — без скачка");
+        assert!(closing.wants_frame);
+        let closed = driver.toggle(on(), false, STATE, at(60 + 120));
+        assert_eq!(closed, Tick { value: 0.0, wants_frame: false }, "уход за LEAVE кончился — покой");
+
+        let reopened = driver.toggle(on(), true, STATE, at(1000));
+        assert_eq!(reopened.value, 0.0, "повторное открытие — с нуля");
+        assert!(reopened.wants_frame);
+    }
+
+    #[test]
+    fn driver_reduced_value_is_instant_and_still() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut driver = MotionDriver::new(0.0);
+        driver.value(on(), 1.0, GRAPH, Curve::Out, at(0));
+        assert!(driver.shown_at(at(50)) > 0.0, "ход шёл");
+
+        assert_eq!(
+            driver.value(off(), 1.0, GRAPH, Curve::Out, at(50)),
+            Tick { value: 1.0, wants_frame: false },
+            "выключено посреди хода — сразу цель"
+        );
+        assert_eq!(driver.shown_at(at(60)), 1.0, "и стоит на цели");
+        assert_eq!(
+            driver.value(on(), 1.0, GRAPH, Curve::Out, at(70)),
+            Tick { value: 1.0, wants_frame: false },
+            "включение обратно ход не возобновляет — уже на цели"
+        );
+    }
+
+    #[test]
+    fn driver_degenerate_durations_are_instant_and_still() {
+        let t0 = Instant::now();
+        let mut driver = MotionDriver::new(0.0);
+        assert_eq!(
+            driver.value(on(), 2.0, 0.0, Curve::Out, t0),
+            Tick { value: 2.0, wants_frame: false },
+            "нулевая длительность — мгновенно"
+        );
+        assert_eq!(
+            driver.value(on(), 3.0, f32::NAN, Curve::Out, t0),
+            Tick { value: 3.0, wants_frame: false },
+            "NaN длительность — мгновенно, не зависаем"
+        );
+        assert_eq!(driver.shown_at(t0), 3.0);
     }
 }

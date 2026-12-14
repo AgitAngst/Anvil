@@ -8,7 +8,9 @@
 //! ([`Semantics::decorative`]) и не попадает ни в дерево, ни в цикл Tab.
 
 use gpui::prelude::*;
-use gpui::{App, Div, FocusHandle, KeyBinding, Role, Stateful, actions};
+use gpui::{App, Div, FocusHandle, InteractiveElement, KeyBinding, Role, Stateful, StyleRefinement, actions};
+
+use crate::palette::Palette;
 
 actions!(anvil_gpui_focus, [FocusNext, FocusPrev]);
 
@@ -62,11 +64,64 @@ pub fn tab_stop_handle(cx: &App) -> FocusHandle {
     cx.focus_handle().tab_stop(true)
 }
 
-/// Общий цикл Tab на приложение: один раз при старте. Порядок задают остановки
-/// ([`tab_stop_handle`]); обработчики действий ставит корневой элемент вида
-/// (`on_action` с `FocusNext`/`FocusPrev` → `window.focus_next(cx)`).
+/// Маркер «цикл Tab уже поставлен на это приложение» в глобальном состоянии
+/// GPUI (тот же приём, что `MotionState` в `motion`). Один маркер — общий для
+/// [`KitFocus::install`] и [`install_tab_cycle`], поэтому пара вызовов в любом
+/// порядке и повторные вызовы регистрацию не дублируют.
+struct TabCycleInstalled;
+
+impl gpui::Global for TabCycleInstalled {}
+
+/// Привязки цикла Tab: `tab` — следующий, `shift-tab` — предыдущий, без
+/// контекста (цикл работает в любом окне приложения). Порядок задают
+/// остановки ([`tab_stop_handle`]), а не список привязок.
+fn tab_cycle_bindings() -> [KeyBinding; 2] {
+    [KeyBinding::new("tab", FocusNext, None), KeyBinding::new("shift-tab", FocusPrev, None)]
+}
+
+/// Общий цикл Tab на приложение: один раз при старте. Идемпотентно: повторный
+/// вызов (или вызов после [`KitFocus::install`]) ничего не регистрирует.
+/// Обработчики действий ставит корневой элемент вида (`on_action` с
+/// `FocusNext`/`FocusPrev` → `window.focus_next(cx)`/`focus_prev(cx)`).
 pub fn install_tab_cycle(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("tab", FocusNext, None), KeyBinding::new("shift-tab", FocusPrev, None)]);
+    if cx.has_global::<TabCycleInstalled>() {
+        return;
+    }
+    cx.set_global(TabCycleInstalled);
+    cx.bind_keys(tab_cycle_bindings());
+}
+
+/// Фокус и Tab-цикл набора — точка входа дизайна §3.2 (`docs/GPUI-KIT.md`).
+///
+/// `install` ставит на приложение привязки `tab`/`shift-tab` ([`FocusNext`]/
+/// [`FocusPrev`]); обработчики на корневом элементе вида зовут
+/// `window.focus_next(cx)`/`focus_prev(cx)`. Это та же регистрация, что
+/// [`install_tab_cycle`], и маркер у них общий: ставить можно любой из двух,
+/// но не нужно оба — второй вызов станет no-op.
+pub struct KitFocus;
+
+impl KitFocus {
+    /// Поставить цикл Tab на приложение (один раз при старте, идемпотентно).
+    pub fn install(cx: &mut App) {
+        install_tab_cycle(cx);
+    }
+}
+
+/// Стиль видимой рамки фокуса: рамка 2 px токена `accent_text` (как `focus_ring`
+/// в `anvil-ui` и `docs/STYLE.md` §8; новых цветов не вводит). Отдельная
+/// функция, чтобы стиль можно было проверить тестом без окна.
+pub fn focus_ring_style(palette: &Palette) -> StyleRefinement {
+    let accent_text: gpui::Hsla = palette.accent_text.into();
+    StyleRefinement::default().border_2().border_color(accent_text)
+}
+
+/// Применить видимую рамку фокуса ([`focus_ring_style`]) к интерактивному
+/// элементу: работает на `Div` и на `Stateful<Div>` — на обоих видах, которыми
+/// собирают компоненты набора. Вызывать один раз после `track_focus`: GPUI
+/// хранит один стиль `focus_visible`, повторный вызов его заменит.
+pub fn focus_ring<E: InteractiveElement>(element: E, palette: &Palette) -> E {
+    let palette = *palette;
+    element.focus_visible(move |_| focus_ring_style(&palette))
 }
 
 /// Применить кнопочную семантику к уже созданному узлу с `id`:
@@ -88,5 +143,48 @@ mod tests {
         let deco = Semantics::decorative();
         assert_eq!(deco.name(), None);
         assert_eq!(deco.id(), None);
+    }
+
+    #[test]
+    fn tab_cycle_bindings_are_tab_and_shift_tab() {
+        let bindings = tab_cycle_bindings();
+        assert_eq!(bindings.len(), 2);
+
+        let next = &bindings[0];
+        assert!(next.action().partial_eq(&FocusNext));
+        assert!(!next.action().partial_eq(&FocusPrev));
+        assert_eq!(next.match_keystrokes(&[gpui::Keystroke::parse("tab").unwrap()]), Some(false));
+        assert!(next.predicate().is_none());
+
+        let prev = &bindings[1];
+        assert!(prev.action().partial_eq(&FocusPrev));
+        assert!(!prev.action().partial_eq(&FocusNext));
+        assert_eq!(prev.match_keystrokes(&[gpui::Keystroke::parse("shift-tab").unwrap()]), Some(false));
+        assert!(prev.predicate().is_none());
+    }
+
+    #[test]
+    fn focus_ring_style_is_accent_text_at_2px_on_every_theme_and_accent() {
+        use gpui::{AbsoluteLength, px};
+
+        for dark in [true, false] {
+            for accent in crate::palette::Accent::ALL {
+                let palette = Palette::new(dark, accent);
+                let style = focus_ring_style(&palette);
+                assert_eq!(style.border_color, Some(palette.accent_text.into()), "{accent:?} dark={dark}");
+                let edge = Some(AbsoluteLength::Pixels(px(2.0)));
+                assert_eq!(style.border_widths.top, edge, "{accent:?} dark={dark}");
+                assert_eq!(style.border_widths.right, edge, "{accent:?} dark={dark}");
+                assert_eq!(style.border_widths.bottom, edge, "{accent:?} dark={dark}");
+                assert_eq!(style.border_widths.left, edge, "{accent:?} dark={dark}");
+            }
+        }
+    }
+
+    #[test]
+    fn focus_ring_applies_to_div_and_stateful() {
+        let palette = Palette::new(true, crate::palette::Accent::VIOLET);
+        let _plain = focus_ring(gpui::div(), &palette);
+        let _stateful = focus_ring(gpui::div().id("save"), &palette);
     }
 }

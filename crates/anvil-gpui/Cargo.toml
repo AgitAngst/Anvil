@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/anvil-gpui",
     "crates/window-example",
+    "crates/gpui-kit-gallery",
 ]
 
 [workspace.package]

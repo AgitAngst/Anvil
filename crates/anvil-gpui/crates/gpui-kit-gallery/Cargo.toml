@@ -1,0 +1,12 @@
+[package]
+name = "gpui-kit-gallery"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Витрина компонентов anvil-gpui: опубликованные компоненты в обеих темах и RU/EN"
+
+[dependencies]
+anvil-gpui.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true

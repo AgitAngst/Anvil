@@ -1761,6 +1761,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "gpui-kit-gallery"
+version = "0.1.0"
+dependencies = [
+ "anvil-gpui",
+ "gpui",
+ "gpui_platform",
+]
+
+[[package]]
 name = "gpui-macros"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
