@@ -50,10 +50,9 @@ impl Project {
 }
 
 /// Имя проекта — имя папки с заглавной буквы: `lantern` → `Lantern`, `FFMincer` как есть.
+/// Реализация — в ядре (общий источник с GPUI).
 pub fn display_name(path: &Path) -> String {
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let mut chars = name.chars();
-    chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or(name)
+    anvil_core::deck::project_display_name(path)
 }
 
 pub enum Cmd {

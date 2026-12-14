@@ -460,6 +460,38 @@ kinds = ['rust']",
     }
 
     #[test]
+    fn broken_toml_loads_default_and_file_unchanged_t13() {
+        // T13 (L1): битый TOML — default + ошибка, файл не тронут (сохранения здесь нет и быть не должно).
+        let dir = std::env::temp_dir().join(format!("anvil-config-broken-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("anvil.toml");
+        let broken = "roots = [oops\n[deck\n";
+        std::fs::write(&path, broken).unwrap();
+        let (config, error, _) = load(&path);
+        assert!(error.is_some());
+        assert_eq!(config, Config::default());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn ghost_and_duplicate_deck_entries_round_trip_t14() {
+        // T14 (L5): сиротские пин/launched/alias/profile и дубли векторов переживают круг целиком.
+        let ghost = r"e:\demo\ghost|ghost-desktop";
+        let mut config = Config::default();
+        config.deck.pinned = vec![ghost.into(), ghost.into()];
+        config.deck.removed = vec!["e:\\demo\\ghost|old".into(), "e:\\demo\\ghost|old".into()];
+        config.deck.launched.insert(ghost.into(), 7);
+        config.deck.aliases.insert(ghost.into(), "Призрак".into());
+        config.deck.profile.insert(ghost.into(), "test".into());
+        let text = toml::to_string_pretty(&config).unwrap();
+        let back: Config = toml::from_str(&text).unwrap();
+        assert_eq!(back, config);
+        assert_eq!(back.deck.pinned.len(), 2);
+        assert_eq!(back.deck.removed.len(), 2);
+    }
+
+    #[test]
     fn missing_fields_take_defaults() {
         let config: Config = toml::from_str("roots = ['C:/src']").unwrap();
         assert_eq!(config.fetch_minutes, 15);

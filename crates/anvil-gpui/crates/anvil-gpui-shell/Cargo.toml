@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Минимальная оболочка командного центра Anvil на GPUI: каркас окна и список программ, экраны — заглушки"
+description = "Минимальная оболочка командного центра Anvil на GPUI: каркас окна и Пульт на демо-данных ядра (только чтение), экраны разделов — заглушки"
 
 [dependencies]
 anvil-core = { path = "../../../anvil-core" }

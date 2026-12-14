@@ -68,16 +68,9 @@ pub fn inside(path: &Path, root: &Path) -> bool {
     path.starts_with(&root) && path[root.len()..].starts_with('/')
 }
 
-/// Имя для людей: `lantern-desktop` → `Lantern Desktop`.
+/// Имя для людей: `lantern-desktop` → `Lantern Desktop`. Реализация — в ядре.
 pub fn display_name(bin: &str) -> String {
-    bin.split(['-', '_'])
-        .filter(|w| !w.is_empty())
-        .map(|w| {
-            let mut chars = w.chars();
-            chars.next().map(|c| c.to_uppercase().chain(chars).collect::<String>()).unwrap_or_default()
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
+    anvil_core::deck::bin_display_name(bin)
 }
 
 /// Ярлык в «Пуске»: `%APPDATA%\Microsoft\Windows\Start Menu\Programs\<Имя>.lnk`.

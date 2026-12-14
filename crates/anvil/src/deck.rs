@@ -1,30 +1,21 @@
 //! Пульт: что можно запустить — программы, службы и боты из проектов на Rust, проекты Godot и
-//! Unity. Здесь только модель: какие предметы есть, как их зовут, в какой они группе и в каком
-//! порядке. Что сейчас запущено и что запустит Enter — в `ui::deck`.
+//! Unity. Здесь только адаптер egui-оболочки: из уже прочитанных `worker::Project` делаются
+//! входы ядра, а предметы и порядок строит общий `anvil_core::deck` (тот же источник у GPUI).
+//! Что сейчас запущено и что запустит Enter — в `ui::deck`.
 
 use std::path::Path;
 
-use anvil_core::marks::{Icon, family};
+use anvil_core::deck::{BinInput, ProjectInput};
 
-use crate::registry::{Bin, Kind};
-use crate::worker::{self, Project};
+use crate::registry::Bin;
+use crate::worker::Project;
 
-pub use anvil_core::deck::{Group, Item, Profile, Role, chosen, icon_named, key, numbered, order, profiles};
+pub use anvil_core::deck::{Group, Item, Profile, Role, chosen, key, numbered, order, profiles};
 
 /// Роль бинарника: что сказал сам пакет в `[package.metadata.anvil]`, иначе — оконный ли он, иначе —
-/// по имени (`server`, `bot`, `daemon` — служба), иначе инструмент.
+/// по имени (`server`, `bot`, `daemon` — служба), иначе инструмент. Логика — в ядре.
 pub fn role(bin: &Bin) -> Role {
-    match bin.hint.role.as_deref().map(str::to_lowercase).as_deref() {
-        Some("program") => return Role::Program,
-        Some("service") => return Role::Service,
-        Some("tool") => return Role::Tool,
-        _ => {}
-    }
-    if bin.gui {
-        return Role::Program;
-    }
-    let name = bin.name.to_lowercase();
-    if ["server", "bot", "daemon", "service"].iter().any(|w| name.contains(w)) { Role::Service } else { Role::Tool }
+    anvil_core::deck::role_of(&bin.name, bin.gui, bin.hint.role.as_deref())
 }
 
 /// Предметы проектов. `icon_of` — значок проекта из настроек (для Godot и Unity).
@@ -32,91 +23,42 @@ pub fn items<'a>(
     projects: impl IntoIterator<Item = &'a Project>,
     icon_of: impl Fn(&Path) -> Option<String>,
 ) -> Vec<Item> {
-    let mut out = Vec::new();
-    for project in projects {
-        let no_git = matches!(project.git, Ok(None));
-        match project.kind {
-            Kind::Rust => {
-                let Some(meta) = project.meta() else { continue };
-                let bins: Vec<(&Bin, Role)> = meta
-                    .bins
+    let inputs: Vec<ProjectInput> = projects
+        .into_iter()
+        .map(|project| ProjectInput {
+            path: project.path.clone(),
+            kind: project.kind,
+            // Пока фоновый поток не прочитал проект, сведений нет: строка появится с ними.
+            bins: project.meta().map(|meta| {
+                meta.bins
                     .iter()
-                    .filter(|b| !b.hint.hidden)
-                    .map(|b| (b, role(b)))
-                    .filter(|(_, r)| *r != Role::Tool)
-                    .collect();
-                let programs: Vec<&Bin> = bins.iter().filter(|(_, r)| *r == Role::Program).map(|(b, _)| *b).collect();
-                let main = main_program(&project.path, &programs);
-                for (bin, role) in bins {
-                    let name = match (&bin.hint.name, role) {
-                        (Some(name), _) => name.clone(),
-                        (None, Role::Program) if main == Some(bin.name.as_str()) => worker::display_name(&project.path),
-                        (None, Role::Program) => crate::installs::display_name(&bin.name),
-                        (None, _) => bin.name.clone(),
-                    };
-                    let mark = family::mark_of(&bin.name).unwrap_or(family::neutral(match role {
-                        Role::Service => Icon::Broadcast,
-                        _ => Icon::Window,
-                    }));
-                    out.push(Item {
-                        key: key(&project.path, &bin.name),
-                        project: project.path.clone(),
-                        kind: Kind::Rust,
-                        bin: Some(bin.name.clone()),
-                        group: if role == Role::Service { Group::Services } else { Group::Programs },
-                        name,
-                        // У службы имя и есть бинарник — подпись не повторяет его (в П3 там профиль и адрес).
-                        caption: if role == Role::Service { String::new() } else { bin.name.clone() },
-                        mark,
-                        no_git,
-                    });
-                }
-            }
-            Kind::Godot | Kind::Unity => {
-                // Пока фоновый поток не прочитал проект, версии и git не знаем: строка появится с ними.
-                if project.engine.is_none() {
-                    continue;
-                }
-                let engine = if project.kind == Kind::Godot { "Godot" } else { "Unity" };
-                let version = project.engine.as_ref().and_then(|e| e.version.clone());
-                let default = if project.kind == Kind::Godot { Icon::Cube } else { Icon::Gamepad };
-                let icon = icon_of(&project.path).and_then(|n| icon_named(&n)).unwrap_or(default);
-                out.push(Item {
-                    key: key(&project.path, "engine"),
-                    project: project.path.clone(),
-                    kind: project.kind,
-                    bin: None,
-                    group: Group::Games,
-                    name: worker::display_name(&project.path),
-                    caption: version.map_or_else(|| engine.to_owned(), |v| format!("{engine} {v}")),
-                    mark: family::neutral(icon),
-                    no_git,
-                });
-            }
-            Kind::Git => {}
-        }
-    }
-    out
-}
-
-/// Главная программа проекта берёт имя проекта: единственная оконная, или названная как папка,
-/// или `<папка>-desktop` / `-app` / `-gui` (`lantern-desktop` → «Lantern»).
-fn main_program<'a>(project: &Path, programs: &[&'a Bin]) -> Option<&'a str> {
-    if let [only] = programs {
-        return Some(only.name.as_str());
-    }
-    let folder = project.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
-    let names = [folder.clone(), format!("{folder}-desktop"), format!("{folder}-app"), format!("{folder}-gui")];
-    programs.iter().find(|b| names.iter().any(|n| b.name.eq_ignore_ascii_case(n))).map(|b| b.name.as_str())
+                    .map(|b| BinInput {
+                        name: b.name.clone(),
+                        gui: b.gui,
+                        role_hint: b.hint.role.clone(),
+                        name_hint: b.hint.name.clone(),
+                        hidden: b.hint.hidden,
+                    })
+                    .collect()
+            }),
+            engine_version: project.engine.as_ref().map(|e| e.version.clone()),
+            no_git: matches!(project.git, Ok(None)),
+            icon_name: icon_of(&project.path),
+        })
+        .collect();
+    anvil_core::deck::items_from_inputs(&inputs)
 }
 
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
 
+    use anvil_core::deck::ordered_items;
+    use anvil_core::marks::{Icon, family};
+
     use super::*;
     use crate::config::{DeckSettings, Preset, Source};
-    use crate::registry::{BinHint, Meta};
+    use crate::registry::{BinHint, Kind, Meta};
 
     fn bin(name: &str, gui: bool) -> Bin {
         Bin { name: name.into(), package: name.into(), gui, hint: BinHint::default() }
@@ -217,6 +159,30 @@ mod tests {
         assert_eq!(chosen(&list, Some("test")).args, "--profile test");
         assert_eq!(chosen(&list, Some("gone")).name, "");
         assert_eq!(profiles(&item, &[], false)[0].source, Source::Code);
+    }
+
+    #[test]
+    fn adapter_matches_core_source() {
+        // Паритет: egui-адаптер отдаёт ровно то, что строит ядро из тех же входов (источник GPUI).
+        let amber = rust(
+            "/dev/amber",
+            vec![bin("amber-desktop", true), bin("amber-server", false), bin("uniffi-bindgen", false)],
+        );
+        let via_adapter = items([&amber], |_| None);
+        let direct = anvil_core::deck::items_from_inputs([&ProjectInput {
+            path: PathBuf::from("/dev/amber"),
+            kind: Kind::Rust,
+            bins: Some(vec![
+                BinInput { name: "amber-desktop".into(), gui: true, role_hint: None, name_hint: None, hidden: false },
+                BinInput { name: "amber-server".into(), gui: false, role_hint: None, name_hint: None, hidden: false },
+                BinInput { name: "uniffi-bindgen".into(), gui: false, role_hint: None, name_hint: None, hidden: false },
+            ]),
+            engine_version: None,
+            no_git: true,
+            icon_name: None,
+        }]);
+        assert_eq!(via_adapter, direct);
+        assert_eq!(ordered_items(&via_adapter, &DeckSettings::default()), via_adapter);
     }
 
     #[test]

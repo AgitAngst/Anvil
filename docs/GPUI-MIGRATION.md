@@ -332,7 +332,7 @@
 ### 12. Общее ядро `anvil-core` (этап разделения, 14.12.2026)
 
 Цель: одна библиотека без egui для egui-приложения (`crates/anvil`) и GPUI-оболочки
-(`crates/anvil-gpui-shell`); поведение и формат `anvil.toml` не меняются, логика не дублируется —
+(`crates/anvil-gpui/crates/anvil-gpui-shell`); поведение и формат `anvil.toml` не меняются, логика не дублируется —
 переезжает дословно, в egui-приложении остаются тонкие адаптеры на границах egui-типов.
 
 Переезжает в `crates/anvil-core` (член корневого workspace; GPUI-workspace подключает path-зависимостью):
@@ -347,7 +347,7 @@
 | `fleet` | Данные: `Group`, `Entry`, `Probe/parse_probe`, `State`, `Status` (проверка TCP/HTTP остаётся в egui-крейте: нужна только окну) | `crates/anvil/src/fleet.rs` |
 | `machine` | Данные: `Login`, `Seen`, `Machine` (+ `address/target/upsert/remove/other_ports`), `SSH_PORT` | `crates/anvil/src/servers.rs` (без `tone()` — возвращает egui-`Tone` набора; и без `Seen::from_status` — нужна `anvil-servers::status`) |
 | `marks` | Чистые данные: `Icon` (58 имён), `AccentKind` (6 акцентов), `Mark`, таблица `family` (`MARKS/mark_of/neutral`) | `anvil-ui::icons::Icon` (имена) + `family.rs` + акценты `theme.rs`; рисование (`paint/shapes`, `Palette`) остаётся в `anvil-ui` |
-| `deck` | Модель Пульта: `Role`, `Group`, `Item`, `Profile`, `profiles/chosen/key/order/numbered/icon_named` | `crates/anvil/src/deck.rs` (без `items()`/`role()` — им нужны `worker::Project`, `registry::Bin`, `engines`, `installs`) |
+| `deck` | Модель Пульта: `Role`, `Group`, `Item`, `Profile`, `profiles/chosen/key/order/numbered/icon_named`, сборка предметов из входов `items_from_inputs` (+`BinInput`/`ProjectInput`, `role_of`, имена, `ordered_items`, подписи групп) | `crates/anvil/src/deck.rs` (в egui остался только адаптер `worker::Project` → входы ядра; чтение проектов — по-прежнему `worker`/`registry`/`engines` в egui-крейте) |
 | `sections` | `Section {Deck,Forge,Settings}`, названия через словарь ядра | новое, для каркаса обеих оболочек |
 
 Остаётся в egui-приложении адаптерами (`crates/anvil/src/adapter.rs`, `i18n.rs`, `wake.rs`, `config.rs` — реэкспорты):
@@ -359,16 +359,23 @@
 - `fleet::check`, `deck::items/role`, `worker`, `registry`, `app`, `ui/*`, `main` — как были.
 
 GPUI-оболочка берёт из ядра: разделы и их названия (`sections` + словарь), тему и язык
-(`CommonSettings`/`ThemeChoice`/`Lang` ядра, конверсия в типы `anvil-gpui` только на виджетах).
-Данные программ в оболочке пока вымышлены (публичный репозиторий): реальные `deck/items` придут,
-когда `worker/registry/git/engines` переедут следом отдельными этапами — их зависимости
+(`CommonSettings`/`ThemeChoice`/`Lang` ядра, конверсия в типы `anvil-gpui` только на виджетах),
+а с шага 14.12.2026 — и Пульт: список строится тем же `items_from_inputs` + `ordered_items`,
+что у egui (тот подаёт уже прочитанные находки `worker`/`registry`/`engines` адаптером).
+Оболочка пока работает только на вымышленных демо-входах и демо-`Config` в памяти
+(флаг `--demo-empty` — пустой Пульт): реальный `anvil.toml` не открывается, сохранения
+и запуска нет — только чтение/показ. Живой источник проектов придёт, когда
+`worker/registry/git/engines` переедут следом отдельными этапами — их зависимости
 (`installs`, `anvil-servers`, `anvil-update/ui`) сейчас держат их в egui-крейте.
 Оболочка уже подключена к ядру: хранит `CommonSettings` ядра, названия разделов берёт из
 `sections` (словарь ядра через `i18n::set` без контекста), в типы `anvil-gpui` переводит
 только на виджетах. Тема ядра `System` следует внешнему виду окна GPUI
 (`observe_system_theme` + `is_dark_in_window`), явный `Light`/`Dark` старше системного всегда;
 старт оболочки — `CommonSettings::default()` (тема системы, системный язык), флаги
-`--system|--light|--dark` и `--ru|--en` его только переопределяют.
+`--system|--light|--dark` и `--ru|--en` его только переопределяют. Порядок Пульта в демо —
+пересчёт `ordered_items` по настройкам демо (пин/убранное/недавние/профиль); стабильный
+кэш порядка egui-экрана остаётся особенностью egui-оболочки, look (состояние/главное
+действие), «Недавно» и запуск GPUI пока не повторяют — это следующие этапы.
 
 ## Журнал
 
@@ -380,3 +387,7 @@ GPUI-оболочка берёт из ядра: разделы и их назв�
   перечислены все реэкспорты `anvil-ui/src/lib.rs`.
 - 14.12.2026 — общее ядро `anvil-core` (§12): оболочки берут настройки, язык и разделы
   из ядра; тема оболочки следует системе при выборе `System`, явный выбор старше её.
+- 14.12.2026 — Пульт GPUI-оболочки на общем источнике с egui (§12): сборка предметов
+  (`role_of`, имена, `items_from_inputs`, `ordered_items`) переехала в ядро дословно,
+  egui-`deck::items` стал адаптером; оболочка показывает демо-входы в памяти
+  (`--demo-empty` — пустой Пульт), реальный конфиг не читает, не пишет и не запускает.
