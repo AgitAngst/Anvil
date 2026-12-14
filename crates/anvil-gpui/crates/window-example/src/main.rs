@@ -1,5 +1,6 @@
 //! Минимальное реальное окно GPUI на наборе `anvil-gpui`: шапка, тема
-//! (светлая/тёмная) и язык (RU/EN) переключаются на ходу. Палитра, локализация
+//! (по умолчанию системная; светлая/тёмная — явный выбор старше) и язык
+//! (RU/EN) переключаются на ходу. Палитра, локализация
 //! и движение приходят из подмодулей набора (`palette`, `lang`, `motion`).
 
 use anvil_gpui::a11y::{FocusNext, FocusPrev, Semantics, button_semantics, install_tab_cycle, tab_stop_handle};
@@ -16,7 +17,9 @@ fn col(color: gpui::Rgba) -> gpui::Hsla {
 
 struct WindowView {
     choice: ThemeChoice,
+    appearance: Option<gpui::Subscription>,
     lang: Lang,
+    focus_system: FocusHandle,
     focus_light: FocusHandle,
     focus_dark: FocusHandle,
     focus_ru: FocusHandle,
@@ -29,7 +32,9 @@ impl WindowView {
     fn with(cx: &mut Context<Self>, choice: ThemeChoice, lang: Lang) -> Self {
         WindowView {
             choice,
+            appearance: None,
             lang,
+            focus_system: tab_stop_handle(cx),
             focus_light: tab_stop_handle(cx),
             focus_dark: tab_stop_handle(cx),
             focus_ru: tab_stop_handle(cx),
@@ -88,6 +93,9 @@ fn segment(
 
 impl Render for WindowView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.appearance.is_none() {
+            self.appearance = Some(anvil_gpui::observe_system_theme(cx, window, |view| view.choice));
+        }
         self.frames += 1;
         let frames = self.frames;
         // Системное «меньше движения» перечитывается при возврате окну фокуса — без таймера и кадров.
@@ -107,7 +115,7 @@ impl Render for WindowView {
         {
             let _ = std::fs::write(&path, json);
         }
-        let dark = self.choice.is_dark(false);
+        let dark = self.choice.is_dark_in_window(window);
         let palette = Palette::new(dark, Accent::default());
         let lang = self.lang;
 
@@ -147,9 +155,23 @@ impl Render for WindowView {
                     )
                     .child(
                         segment(
+                            Semantics::interactive("theme-system", tr(lang, "Система")),
+                            tr(lang, "Система"),
+                            self.choice == ThemeChoice::System,
+                            self.focus_system.is_focused(window),
+                            &self.focus_system,
+                            &palette,
+                        )
+                        .on_click(cx.listener(|this, _event, _window, cx| {
+                            this.choice = ThemeChoice::System;
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        segment(
                             Semantics::interactive("theme-light", tr(lang, "Светлая")),
                             tr(lang, "Светлая"),
-                            !dark,
+                            self.choice == ThemeChoice::Light,
                             self.focus_light.is_focused(window),
                             &self.focus_light,
                             &palette,
@@ -160,7 +182,7 @@ impl Render for WindowView {
                         segment(
                             Semantics::interactive("theme-dark", tr(lang, "Тёмная")),
                             tr(lang, "Тёмная"),
-                            dark,
+                            self.choice == ThemeChoice::Dark,
                             self.focus_dark.is_focused(window),
                             &self.focus_dark,
                             &palette,
@@ -270,12 +292,13 @@ impl Render for WindowView {
 fn main() {
     // Стартовые тема и язык для снимков и ручных прогонов: --light/--dark, --ru/--en.
     // Без флагов язык — системный; явный флаг всегда старше системного.
-    let mut choice = ThemeChoice::Dark;
+    let mut choice = ThemeChoice::System;
     let mut lang = system_language();
     for arg in std::env::args().skip(1) {
         match arg.as_str() {
             "--light" => choice = ThemeChoice::Light,
             "--dark" => choice = ThemeChoice::Dark,
+            "--system" => choice = ThemeChoice::System,
             "--ru" => lang = Lang::Ru,
             "--en" => lang = Lang::En,
             other => eprintln!("неизвестный аргумент: {other}"),

@@ -35,9 +35,14 @@
 //! Клавиатура: печатные символы (включая кириллицу раскладки) приходят от
 //! платформы через `replace_text_in_range` — собственного обработчика
 //! печатных клавиш здесь нет, поэтому IME работает штатными средствами GPUI.
+//! Бэкенды GPUI (Windows IMM, X11, Wayland) зовут `replace_and_mark_text_in_range`
+//! и commit/отмену композиции через `replace_text_in_range` с `range=None`:
+//! `None` тогда означает живой marked-диапазон, а без композиции — выделение.
 //! Редактирующие клавиши обрабатываются своим `on_key_down`: Backspace/Delete
 //! (с Ctrl/Alt — по словам), ←/→ (с Ctrl/Alt — по словам, с Shift — выделение),
-//! Home/End, Ctrl/Cmd+A/C/X/V, Enter — submit; Esc схлопывает выделение, а в
+//! Home/End, Ctrl/Cmd+A/C/X/V, Enter — submit; Ctrl+X/C без выделения ничего
+//! не делают (буфер обмена пустым не затирается, символ слева не удаляется);
+//! Esc схлопывает выделение, а в
 //! поле поиска дополнительно очищает текст. Мышь: клик ставит курсор,
 //! перетаскивание выделяет, двойной клик выделяет слово, тройной — всё.
 //! Длинный текст прокручивается за курсором внутри поля.
@@ -286,6 +291,14 @@ impl Core {
     /// Выделение диапазоном, начало не позже конца.
     fn range(&self) -> Range<usize> {
         self.anchor.min(self.head)..self.anchor.max(self.head)
+    }
+
+    /// Диапазон, который платформа подразумевает под `None`: живая
+    /// IME-композиция важнее выделения — повторные обновления композиции
+    /// и её commit/отмена с `None` обязаны заменить именно её, иначе
+    /// старая композиция дублируется в тексте.
+    fn platform_range(&self) -> Range<usize> {
+        self.marked.clone().unwrap_or_else(|| self.range())
     }
 
     /// Курсор «развёрнут»: голова в начале диапазона (выделение ← Shift).
@@ -700,12 +713,15 @@ impl TextInput {
     }
 
     /// Вставить текст вместо диапазона UTF-16 (путь IME/платформы и paste):
-    /// диапазон `None` — текущее выделение; композиция сбрасывается.
-    /// Возвращает, изменился ли текст. Платформу уведомляет вызывающий путь.
+    /// диапазон `None` — живая композиция, без неё — текущее выделение
+    /// (контракт бэкендов GPUI: commit и отмена композиции приходят с `None`
+    /// и обязаны заменить marked, а не вставить рядом с ним); композиция
+    /// сбрасывается. Возвращает, изменился ли текст. Платформу уведомляет
+    /// вызывающий путь.
     fn replace_utf16(&mut self, range: Option<Range<usize>>, text: &str) -> bool {
         let byte_range = match range {
             Some(range) => utf16_range_to_utf8(&self.core.text, range),
-            None => self.core.range(),
+            None => self.core.platform_range(),
         };
         let clean = sanitize_single_line(text);
         let (_, changed) = self.core.replace(byte_range, &clean);
@@ -763,8 +779,13 @@ impl TextInput {
                 "a" => self.core.select_all(),
                 "c" => self.copy_selection(cx),
                 "x" => {
-                    self.copy_selection(cx);
-                    self.core.delete_backward();
+                    // Без выделения вырезать нечего: delete_backward здесь
+                    // удалил бы символ слева, а copy_selection пустым
+                    // выделением буфер не трогает — остаётся полное бездействие.
+                    if !self.core.range().is_empty() {
+                        self.copy_selection(cx);
+                        self.core.delete_backward();
+                    }
                 }
                 "v" => {
                     if let Some(item) = cx.read_from_clipboard()
@@ -1073,7 +1094,10 @@ impl Render for TextInput {
                         let value = value.to_string();
                         if let Some(entity) = weak_replace.upgrade() {
                             entity.update(cx, |this, cx| {
-                                if !this.disabled && this.replace_utf16(None, &value) {
+                                // Явный диапазон выделения: у a11y-действия своя
+                                // семантика, marked-подстановка пути IME здесь не нужна.
+                                let selected = utf8_range_to_utf16(&this.core.text, this.core.range());
+                                if !this.disabled && this.replace_utf16(Some(selected), &value) {
                                     this.after_text_change(window, cx);
                                 }
                             });
@@ -1240,9 +1264,13 @@ impl EntityInputHandler for TextInput {
         if self.disabled {
             return;
         }
+        // `None` — повторное обновление идущей композиции (Windows IMM,
+        // X11 preedit, Wayland set_marked_text зовут именно так): заменить
+        // marked целиком, иначе каждое обновление дописывает композицию
+        // к предыдущей. Без композиции `None` — текущее выделение.
         let byte_range = match range {
             Some(range) => utf16_range_to_utf8(&self.core.text, range),
-            None => self.core.range(),
+            None => self.core.platform_range(),
         };
         let clean = sanitize_single_line(new_text);
         let (inserted, changed) = self.core.replace(byte_range, &clean);
@@ -1623,5 +1651,96 @@ mod tests {
         let plain = shaped_runs(text, &None, font, color);
         assert_eq!(plain.len(), 1);
         assert_eq!(plain[0].len, text.len());
+    }
+
+    // ─── Настоящий путь обработки: клавиши идут через dispatch окна в
+    // `on_key_down`, IME — методами `EntityInputHandler`, которые зовёт
+    // платформа (а не напрямую в `Core`, как тесты выше). ───────────────────
+
+    /// Окно с настоящим полем (фокус поставлен): `simulate_keystrokes`
+    /// проходит тот же путь, что физическая клавиша.
+    fn gpui_input<'a>(
+        cx: &'a mut gpui::TestAppContext,
+        value: &str,
+    ) -> (gpui::Entity<TextInput>, &'a mut gpui::VisualTestContext) {
+        let value = value.to_owned();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            TextInput::new(Palette::new(true, Accent::ALL[0]), "Поле", cx.focus_handle()).value(value)
+        });
+        let handle = cx.update(|_, app| view.read(app).focus_handle());
+        cx.update(|window, cx| {
+            window.focus(&handle, cx);
+            window.activate_window();
+        });
+        (view, cx)
+    }
+
+    fn clipboard_text(cx: &gpui::VisualTestContext) -> Option<String> {
+        cx.read_from_clipboard().and_then(|item| item.text().map(|t| t.to_string()))
+    }
+
+    /// Регрессия: Ctrl+X без выделения удалял символ слева от каретки.
+    /// Текст и буфер обмена обязаны остаться как были (кириллица, каретка в конце).
+    #[gpui::test]
+    fn ctrl_x_without_selection_keeps_text_and_clipboard(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = gpui_input(cx, "проект");
+        cx.write_to_clipboard(ClipboardItem::new_string("исходный буфер".to_owned()));
+        let no_selection = cx.update(|_, app| view.read(app).selection().is_empty());
+        assert!(no_selection, "исходно выделения нет, каретка в конце");
+
+        cx.simulate_keystrokes("ctrl-x");
+
+        let text = cx.update(|_, app| view.read(app).text_value().to_owned());
+        assert_eq!(text, "проект", "Ctrl+X без выделения ничего не вырезает");
+        assert_eq!(clipboard_text(cx).as_deref(), Some("исходный буфер"), "буфер не затёрт пустым");
+    }
+
+    /// Позитивный контроль той же клавиши: с выделением Ctrl+X вырезает
+    /// выделенное в буфер (UTF-16 диапазон ставит платформа).
+    #[gpui::test]
+    fn ctrl_x_with_selection_cuts_cyrillic_to_clipboard(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = gpui_input(cx, "абвгд");
+        view.update_in(cx, |v, window, cx| v.set_selected_text_range(0..2, window, cx));
+
+        cx.simulate_keystrokes("ctrl-x");
+
+        let text = cx.update(|_, app| view.read(app).text_value().to_owned());
+        assert_eq!(text, "вгд");
+        assert_eq!(clipboard_text(cx).as_deref(), Some("аб"));
+    }
+
+    /// Регрессии `None` по контракту бэкендов GPUI (Windows IMM, X11,
+    /// Wayland): повторный `replace_and_mark(None, ..)` заменяет marked,
+    /// commit `replace_text_in_range(None, ..)` заменяет marked без дубля,
+    /// отмена (`None` + "") убирает marked; без композиции `None` — выделение.
+    #[gpui::test]
+    fn ime_repeat_and_commit_with_none_replace_marked(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = gpui_input(cx, "аб");
+        view.update_in(cx, |v, window, cx| {
+            // Без композиции None — как раньше: в точке вставки.
+            v.replace_text_in_range(None, "!", window, cx);
+            assert_eq!(v.text_value(), "аб!");
+
+            // Повторные обновления композиции приходят с None.
+            v.replace_and_mark_text_in_range(None, "при", Some(3..3), window, cx);
+            assert_eq!(v.text_value(), "аб!при");
+            v.replace_and_mark_text_in_range(None, "привет", Some(6..6), window, cx);
+            assert_eq!(v.text_value(), "аб!привет", "повторная композиция заменяет marked, не дописывает");
+            let marked = v.core.marked.clone().expect("композиция активна");
+            assert_eq!(&v.core.text[marked], "привет", "marked — целиком новая композиция");
+
+            // Commit тем же текстом: без дубля, композиция закрыта.
+            v.replace_text_in_range(None, "привет", window, cx);
+            assert_eq!(v.text_value(), "аб!привет", "commit при None заменяет marked, а не вставляет рядом");
+            assert_eq!(v.core.marked, None);
+
+            // Отмена (Windows шлёт replace(None, "") при пустой композиции):
+            // marked уходит, остальной текст цел.
+            v.replace_and_mark_text_in_range(None, "мир", Some(3..3), window, cx);
+            assert_eq!(v.text_value(), "аб!приветмир");
+            v.replace_text_in_range(None, "", window, cx);
+            assert_eq!(v.text_value(), "аб!привет");
+            assert_eq!(v.core.marked, None);
+        });
     }
 }

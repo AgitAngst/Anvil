@@ -21,9 +21,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use anvil_gpui::a11y::{
-    FocusNext, FocusPrev, KitFocus, button_semantics, focus_ring, install_tab_cycle, tab_stop_handle,
-};
+use anvil_gpui::a11y::{FocusNext, FocusPrev, KitFocus, button_semantics, focus_ring, tab_stop_handle};
 use anvil_gpui::buttons::{Button, IconButton};
 use anvil_gpui::choice::{Segmented, SegmentedOption, TabOption, Tabs};
 use anvil_gpui::icons::{Icon, speaker};
@@ -121,6 +119,7 @@ fn filtered(query: &str) -> Vec<&'static str> {
 
 struct GalleryView {
     choice: ThemeChoice,
+    appearance: Option<gpui::Subscription>,
     lang: Lang,
     page: usize, // 0 — компоненты, 1 — движение
     reduced: bool,
@@ -133,6 +132,7 @@ struct GalleryView {
     focus_ring_demo: FocusHandle,
     ring_presses: u32,
     focus_theme_light: FocusHandle,
+    focus_theme_system: FocusHandle,
     focus_theme_dark: FocusHandle,
     focus_ru: FocusHandle,
     focus_en: FocusHandle,
@@ -262,7 +262,7 @@ impl GalleryView {
         weak_slot: WeakSlot,
         counters: Counters,
     ) -> Self {
-        let palette0 = Palette::new(choice.is_dark(false), Accent::default());
+        let palette0 = Palette::new(choice.is_dark_in(cx), Accent::default());
         let taps = |cx: &mut Context<Self>, n: usize| (0..n).map(|_| tab_stop_handle(cx)).collect::<Vec<_>>();
         let item_handles = |cx: &mut Context<Self>, n: usize| (0..n).map(|_| cx.focus_handle()).collect::<Vec<_>>();
 
@@ -374,6 +374,7 @@ impl GalleryView {
 
         GalleryView {
             choice,
+            appearance: None,
             lang,
             page,
             reduced: reduced_flag || cx.reduce_motion(),
@@ -385,6 +386,7 @@ impl GalleryView {
             focus_ring_demo: tab_stop_handle(cx),
             ring_presses: 0,
             focus_theme_light: tab_stop_handle(cx),
+            focus_theme_system: tab_stop_handle(cx),
             focus_theme_dark: tab_stop_handle(cx),
             focus_ru: tab_stop_handle(cx),
             focus_en: tab_stop_handle(cx),
@@ -496,13 +498,13 @@ impl GalleryView {
         }
     }
 
-    fn palette(&self) -> Palette {
-        Palette::new(self.choice.is_dark(false), Accent::default())
+    fn palette(&self, window: &gpui::Window) -> Palette {
+        Palette::new(self.choice.is_dark_in_window(window), Accent::default())
     }
 
     fn set_theme(&mut self, choice: ThemeChoice, cx: &mut Context<Self>) {
         self.choice = choice;
-        let palette = self.palette();
+        let palette = Palette::new(choice.is_dark_in(cx), Accent::default());
         for field in [&self.plain, &self.search, &self.disabled_field, &self.prompt_field] {
             field.update(cx, |field, cx| field.set_palette(palette, cx));
         }
@@ -954,6 +956,108 @@ fn button_name(lang: Lang, index: usize) -> &'static str {
     }
 }
 
+/// Имя кнопки-значка для диктора. Видимая подсказка и строка результата
+/// остаются короткой `button_name`: только шестерёнка получает уточнение,
+/// иначе в дереве три разные кнопки «Настройки» не различить (п.2 аудита).
+fn icon_button_name(lang: Lang, index: usize) -> &'static str {
+    match index {
+        6 => loc(lang, "Настройки — кнопка-значок в разделе «Кнопки»", "Settings — icon button in the Buttons section"),
+        _ => button_name(lang, index),
+    }
+}
+
+/// Пара (имя для диктора, подпись на экране) одной сцены витрины. Подпись
+/// короткая и прежняя; имя уточняет место действия, чтобы одинаковые слова
+/// разных сцен («Обзор» в пяти местах) диктор различал. Проверка 4.3 —
+/// `tools/check_a11y_tree.py` по настоящему дереву плюс тест внизу файла.
+fn pair(
+    lang: Lang,
+    aria_ru: &'static str,
+    aria_en: &'static str,
+    visible_ru: &'static str,
+    visible_en: &'static str,
+) -> (&'static str, &'static str) {
+    (loc(lang, aria_ru, aria_en), loc(lang, visible_ru, visible_en))
+}
+
+/// Вкладки страниц в шапке (`gallery-pages`).
+fn page_tab_pair(lang: Lang, index: usize) -> (&'static str, &'static str) {
+    match index {
+        0 => pair(lang, "Компоненты — вкладка в шапке", "Components — header tab", "Компоненты", "Components"),
+        _ => pair(lang, "Движение — вкладка в шапке", "Motion — header tab", "Движение", "Motion"),
+    }
+}
+
+/// Те же страницы строками боковой панели (`gallery-side-pages`).
+fn side_page_pair(lang: Lang, index: usize) -> (&'static str, &'static str) {
+    match index {
+        0 => pair(
+            lang,
+            "Компоненты — строка в боковой панели",
+            "Components — side-panel row",
+            "Компоненты",
+            "Components",
+        ),
+        _ => pair(lang, "Движение — строка в боковой панели", "Motion — side-panel row", "Движение", "Motion"),
+    }
+}
+
+/// Сегменты «Выбор из трёх» (`gallery-segmented`).
+fn segmented_pair(lang: Lang, index: usize) -> (&'static str, &'static str) {
+    match index {
+        0 => pair(lang, "Обзор — сегмент «Выбор из трёх»", "Overview — choice-of-three segment", "Обзор", "Overview"),
+        1 => pair(lang, "Задачи — сегмент «Выбор из трёх»", "Tasks — choice-of-three segment", "Задачи", "Tasks"),
+        _ => pair(
+            lang,
+            "Ресурсы — сегмент «Выбор из трёх»",
+            "Resources — choice-of-three segment",
+            "Ресурсы",
+            "Resources",
+        ),
+    }
+}
+
+/// Вкладки навигации (`gallery-nav-tabs`, первые три; четвёртая отключена).
+fn nav_tab_pair(lang: Lang, index: usize) -> (&'static str, &'static str) {
+    match index {
+        0 => pair(lang, "Обзор — вкладка навигации", "Overview — navigation tab", "Обзор", "Overview"),
+        1 => pair(lang, "Задачи — вкладка навигации", "Tasks — navigation tab", "Задачи", "Tasks"),
+        _ => pair(lang, "Ресурсы — вкладка навигации", "Resources — navigation tab", "Ресурсы", "Resources"),
+    }
+}
+
+/// Пункты `NavItem` (`gallery-nav-item`).
+fn nav_item_pair(lang: Lang, index: usize) -> (&'static str, &'static str) {
+    match index {
+        0 => pair(lang, "Обзор — пункт навигации", "Overview — navigation item", "Обзор", "Overview"),
+        1 => pair(lang, "Задачи — пункт навигации", "Tasks — navigation item", "Задачи", "Tasks"),
+        _ => pair(lang, "Журнал (недоступен)", "Journal (unavailable)", "Журнал (недоступен)", "Journal (unavailable)"),
+    }
+}
+
+/// Те же пункты в демо-панели (`gallery-panel-item`).
+fn panel_item_pair(lang: Lang, index: usize) -> (&'static str, &'static str) {
+    match index {
+        0 => pair(lang, "Обзор — пункт в панели демо", "Overview — demo-panel item", "Обзор", "Overview"),
+        _ => pair(lang, "Задачи — пункт в панели демо", "Tasks — demo-panel item", "Задачи", "Tasks"),
+    }
+}
+
+/// Строка «Обзор» блока `NavRows` pages.
+fn pages_overview_pair(lang: Lang) -> (&'static str, &'static str) {
+    pair(lang, "Обзор — строка навигации", "Overview — navigation row", "Обзор", "Overview")
+}
+
+/// Кнопка секции «Диалоги», открывающая диалог настроек.
+fn open_settings_name(lang: Lang) -> &'static str {
+    loc(lang, "Настройки — открыть диалог настроек", "Settings — open the settings dialog")
+}
+
+/// Кнопка-значок шестерёнки, открывающая короткое меню.
+fn gear_menu_name(lang: Lang) -> &'static str {
+    loc(lang, "Настройки — открыть короткое меню", "Settings — open the short menu")
+}
+
 fn step_what(lang: Lang, step: &Step) -> &'static str {
     match (lang, step.name) {
         (_, "PRESS") => loc(lang, "нажатие: до 0.97", "press: down to 0.97"),
@@ -1026,6 +1130,9 @@ fn note_text(palette: &Palette, text: impl Into<gpui::SharedString>) -> Div {
 
 impl Render for GalleryView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.appearance.is_none() {
+            self.appearance = Some(anvil_gpui::observe_system_theme(cx, window, |view| view.choice));
+        }
         self.frames += 1;
         let frames = self.frames;
         if let Ok(path) = std::env::var("ANVIL_GPUI_A11Y_DUMP")
@@ -1042,7 +1149,7 @@ impl Render for GalleryView {
                 }
             }));
         }
-        let palette = self.palette();
+        let palette = self.palette(window);
         let lang = self.lang;
 
         // Шапка на настоящем TopBar набора: заголовок в неподвижном leading,
@@ -1065,8 +1172,8 @@ impl Render for GalleryView {
                     "gallery-pages",
                     loc(lang, "Страницы витрины", "Gallery pages"),
                     vec![
-                        TabOption::new(loc(lang, "Компоненты", "Components")),
-                        TabOption::new(loc(lang, "Движение", "Motion")),
+                        TabOption::new(page_tab_pair(lang, 0).0).label(page_tab_pair(lang, 0).1),
+                        TabOption::new(page_tab_pair(lang, 1).0).label(page_tab_pair(lang, 1).1),
                     ],
                     self.page,
                 )
@@ -1089,12 +1196,17 @@ impl Render for GalleryView {
                             "gallery-theme",
                             tr(lang, "Тема"),
                             vec![
+                                SegmentedOption::new(ThemeChoice::System, tr(lang, "Система")),
                                 SegmentedOption::new(ThemeChoice::Light, tr(lang, "Светлая")),
                                 SegmentedOption::new(ThemeChoice::Dark, tr(lang, "Тёмная")),
                             ],
                             self.choice,
                         )
-                        .focus_handles(vec![self.focus_theme_light.clone(), self.focus_theme_dark.clone()])
+                        .focus_handles(vec![
+                            self.focus_theme_system.clone(),
+                            self.focus_theme_light.clone(),
+                            self.focus_theme_dark.clone(),
+                        ])
                         .on_change(cx, |this, choice, _w, cx| this.set_theme(choice, cx)),
                     )
                     .child(
@@ -1137,8 +1249,12 @@ impl Render for GalleryView {
                             palette,
                             "gallery-side-pages",
                             vec![
-                                NavRowOption::new(loc(lang, "Компоненты", "Components")).icon(Icon::Tiles),
-                                NavRowOption::new(loc(lang, "Движение", "Motion")).icon(Icon::Play),
+                                NavRowOption::new(side_page_pair(lang, 0).0)
+                                    .label(side_page_pair(lang, 0).1)
+                                    .icon(Icon::Tiles),
+                                NavRowOption::new(side_page_pair(lang, 1).0)
+                                    .label(side_page_pair(lang, 1).1)
+                                    .icon(Icon::Play),
                             ],
                         )
                         .focus_handles(self.focus_side_pages.clone())
@@ -1405,7 +1521,7 @@ impl Render for GalleryView {
 
 impl GalleryView {
     fn components_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let palette = self.palette();
+        let palette = self.palette(window);
         let lang = self.lang;
         let mut sections: Vec<Div> = Vec::new();
 
@@ -1590,7 +1706,8 @@ impl GalleryView {
             for (index, icon) in icons.iter().enumerate() {
                 let slot = BUTTON_COUNT + index;
                 icon_row = icon_row.child(
-                    IconButton::new(palette, iids[index], *icon, button_name(lang, slot))
+                    IconButton::new(palette, iids[index], *icon, icon_button_name(lang, slot))
+                        .tooltip(button_name(lang, slot))
                         .focus(self.focus_buttons[slot].clone())
                         .disabled(index == ICON_BUTTON_COUNT - 1)
                         .on_click(cx, move |this, _w, cx| this.press_button(slot, cx)),
@@ -1685,9 +1802,11 @@ impl GalleryView {
                 "gallery-segmented",
                 loc(lang, "Выбор из трёх", "Choice of three"),
                 vec![
-                    SegmentedOption::new(0usize, loc(lang, "Обзор", "Overview")),
-                    SegmentedOption::new(1usize, loc(lang, "Задачи", "Tasks")),
-                    SegmentedOption::new(2usize, loc(lang, "Ресурсы", "Resources")).disabled(true),
+                    SegmentedOption::new(0usize, segmented_pair(lang, 0).0).label(segmented_pair(lang, 0).1),
+                    SegmentedOption::new(1usize, segmented_pair(lang, 1).0).label(segmented_pair(lang, 1).1),
+                    SegmentedOption::new(2usize, segmented_pair(lang, 2).0)
+                        .label(segmented_pair(lang, 2).1)
+                        .disabled(true),
                 ],
                 self.segmented_value,
             )
@@ -1739,9 +1858,9 @@ impl GalleryView {
                 "gallery-nav-tabs",
                 tr(lang, "Навигация"),
                 vec![
-                    TabOption::new(tr(lang, "Обзор")),
-                    TabOption::new(tr(lang, "Задачи")),
-                    TabOption::new(tr(lang, "Ресурсы")),
+                    TabOption::new(nav_tab_pair(lang, 0).0).label(nav_tab_pair(lang, 0).1),
+                    TabOption::new(nav_tab_pair(lang, 1).0).label(nav_tab_pair(lang, 1).1),
+                    TabOption::new(nav_tab_pair(lang, 2).0).label(nav_tab_pair(lang, 2).1),
                     TabOption::new(tr(lang, "Журнал")).disabled(true),
                 ],
                 self.nav_tab,
@@ -1805,9 +1924,10 @@ impl GalleryView {
                 let mut item = NavItem::at(
                     palette,
                     ElementId::named_usize("gallery-nav-item", index),
-                    nav_item_names[index],
+                    nav_item_pair(lang, index).0,
                     nav_item_tones[index],
                 )
+                .label(nav_item_names[index])
                 .selected(self.nav_item_selected == index)
                 .disabled(index == 2)
                 .focus(self.focus_nav_items[index].clone());
@@ -1832,7 +1952,7 @@ impl GalleryView {
                         .label(tr(lang, "Настройки"))
                         .icon(Icon::Gear)
                         .value("Ctrl+,"),
-                    NavRowOption::new(tr(lang, "Обзор")).icon(Icon::File),
+                    NavRowOption::new(pages_overview_pair(lang).0).label(pages_overview_pair(lang).1).icon(Icon::File),
                     NavRowOption::new(format!("{} · 3", loc(lang, "Профили", "Profiles")))
                         .label(loc(lang, "Профили", "Profiles"))
                         .icon(Icon::Layers)
@@ -1904,9 +2024,10 @@ impl GalleryView {
                                                 NavItem::at(
                                                     palette,
                                                     ElementId::named_usize("gallery-panel-item", 0),
-                                                    nav_item_names[0],
+                                                    panel_item_pair(lang, 0).0,
                                                     nav_item_tones[0],
                                                 )
+                                                .label(nav_item_names[0])
                                                 .selected(self.panel_selected == 0)
                                                 .focus(self.focus_panel_items[0].clone())
                                                 .on_click(
@@ -1922,9 +2043,10 @@ impl GalleryView {
                                                 NavItem::at(
                                                     palette,
                                                     ElementId::named_usize("gallery-panel-item", 1),
-                                                    nav_item_names[1],
+                                                    panel_item_pair(lang, 1).0,
                                                     nav_item_tones[1],
                                                 )
+                                                .label(nav_item_names[1])
                                                 .trailing("3", Tone::Accent)
                                                 .selected(self.panel_selected == 1)
                                                 .focus(self.focus_panel_items[1].clone())
@@ -2030,7 +2152,8 @@ impl GalleryView {
 
         // ── Диалоги ──
         {
-            let open_settings = Button::secondary(palette, "gallery-open-settings", tr(lang, "Настройки"))
+            let open_settings = Button::secondary(palette, "gallery-open-settings", open_settings_name(lang))
+                .label(tr(lang, "Настройки"))
                 .focus(self.focus_open_settings.clone())
                 .on_click(cx, |this, w, cx| this.open_settings(w, cx));
             let open_delete = Button::danger(palette, "gallery-open-delete", tr(lang, "Удалить проект?"))
@@ -2070,7 +2193,8 @@ impl GalleryView {
         // ── Меню, раздельная кнопка, выбор ──
         {
             let gear = div().on_children_prepainted(self.short.capture()).child(
-                IconButton::new(palette, "gallery-gear-trigger", Icon::Gear, tr(lang, "Настройки"))
+                IconButton::new(palette, "gallery-gear-trigger", Icon::Gear, gear_menu_name(lang))
+                    .tooltip(tr(lang, "Настройки"))
                     .focus(self.focus_gear.clone())
                     .on_click(cx, |this, w, cx| this.toggle_short(w, cx)),
             );
@@ -2380,7 +2504,7 @@ impl GalleryView {
     }
 
     fn motion_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let palette = self.palette();
+        let palette = self.palette(window);
         let lang = self.lang;
 
         let reduced_label = if self.reduced {
@@ -2536,7 +2660,7 @@ impl GalleryView {
 }
 
 fn main() {
-    let mut choice = ThemeChoice::Dark;
+    let mut choice = ThemeChoice::System;
     let mut lang = system_language();
     let mut page = 0usize;
     let mut reduced_flag = false;
@@ -2544,6 +2668,7 @@ fn main() {
         match arg.as_str() {
             "--light" => choice = ThemeChoice::Light,
             "--dark" => choice = ThemeChoice::Dark,
+            "--system" => choice = ThemeChoice::System,
             "--ru" => lang = Lang::Ru,
             "--en" => lang = Lang::En,
             "--motion" => page = 1,
@@ -2552,10 +2677,10 @@ fn main() {
         }
     }
     application().run(move |cx: &mut App| {
-        // Точка входа набора; второй вызов — no-op (общий маркер в `a11y`),
-        // второй регистрации привязок нет.
+        // Каноническая точка входа набора (`docs/GPUI-KIT.md` §3.2): один
+        // вызов. `install_tab_cycle` — тот же механизм за общим маркером
+        // (`a11y`), пара вызовов безопасна, но приложению нужен один вызов.
         KitFocus::install(cx);
-        install_tab_cycle(cx);
         apply_system_motion(cx);
         if reduced_flag {
             cx.set_reduce_motion(true);
@@ -2585,4 +2710,57 @@ fn main() {
         .detach_and_log_err(cx);
         cx.activate(true);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    /// Все пары (имя, подпись) действий страницы компонентов, где одно слово
+    /// показывают несколько сцен. Уникальность проверяет и настоящий дамп
+    /// дерева (`tools/check_a11y_tree.py`, задача 4.3) — этот тест ловит
+    /// регрессию таблиц без окна.
+    fn scene_pairs(lang: Lang) -> Vec<(&'static str, &'static str)> {
+        let mut pairs = vec![
+            page_tab_pair(lang, 0),
+            page_tab_pair(lang, 1),
+            side_page_pair(lang, 0),
+            side_page_pair(lang, 1),
+            pages_overview_pair(lang),
+        ];
+        for index in 0..3 {
+            pairs.push(segmented_pair(lang, index));
+            pairs.push(nav_tab_pair(lang, index));
+            pairs.push(nav_item_pair(lang, index));
+        }
+        for index in 0..2 {
+            pairs.push(panel_item_pair(lang, index));
+        }
+        pairs
+    }
+
+    #[test]
+    fn action_names_are_distinct_per_language_and_start_with_visible_word() {
+        for lang in [Lang::Ru, Lang::En] {
+            let pairs = scene_pairs(lang);
+            let names: HashSet<&str> = pairs.iter().map(|(aria, _visible)| *aria).collect();
+            assert_eq!(names.len(), pairs.len(), "дубли имён действий {lang:?}: {pairs:?}");
+            for (aria, visible) in &pairs {
+                assert!(!aria.is_empty() && !visible.is_empty(), "{lang:?}: пустое имя или подпись");
+                assert!(aria.starts_with(visible), "{lang:?}: имя {aria:?} не начинается с подписи {visible:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn three_settings_buttons_have_three_names() {
+        for lang in [Lang::Ru, Lang::En] {
+            let names = [icon_button_name(lang, 6), open_settings_name(lang), gear_menu_name(lang)];
+            let unique: HashSet<&&str> = names.iter().collect();
+            assert_eq!(unique.len(), 3, "{lang:?}: {names:?}");
+            // Видимая подсказка шестерёнки при этом остаётся короткой.
+            assert_eq!(button_name(lang, 6), loc(lang, "Настройки", "Settings"));
+        }
+    }
 }

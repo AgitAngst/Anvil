@@ -42,6 +42,7 @@ fn col(color: gpui::Rgba) -> gpui::Hsla {
 
 struct FeedbackView {
     choice: ThemeChoice,
+    appearance: Option<gpui::Subscription>,
     lang: Lang,
     toasts: Toasts,
     sticky_toast: Option<ToastId>,
@@ -64,6 +65,7 @@ impl FeedbackView {
     fn with(cx: &mut Context<Self>, choice: ThemeChoice, lang: Lang) -> Self {
         FeedbackView {
             choice,
+            appearance: None,
             lang,
             toasts: Toasts::new(),
             sticky_toast: None,
@@ -157,6 +159,9 @@ macro_rules! choice_button {
 
 impl Render for FeedbackView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.appearance.is_none() {
+            self.appearance = Some(anvil_gpui::observe_system_theme(cx, window, |view| view.choice));
+        }
         self.frames += 1;
         let frames = self.frames;
         // Стендовая проверка дерева: путь задаёт среда, иначе ничего не пишем.
@@ -165,7 +170,7 @@ impl Render for FeedbackView {
         {
             let _ = std::fs::write(&path, json);
         }
-        let dark = self.choice.is_dark(false);
+        let dark = self.choice.is_dark_in_window(window);
         let palette = Palette::new(dark, Accent::default());
         let lang = self.lang;
 
@@ -447,6 +452,7 @@ fn main() {
         match arg.as_str() {
             "--light" => choice = ThemeChoice::Light,
             "--dark" => choice = ThemeChoice::Dark,
+            "--system" => choice = ThemeChoice::System,
             "--ru" => lang = Lang::Ru,
             "--en" => lang = Lang::En,
             "--reduced" => reduced_flag = true,

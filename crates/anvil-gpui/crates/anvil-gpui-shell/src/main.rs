@@ -21,7 +21,7 @@
 //!
 //! `cargo run -p anvil-gpui-shell -- [--light|--dark] [--ru|--en]`
 
-use anvil_gpui::a11y::{FocusNext, FocusPrev, KitFocus, install_tab_cycle, tab_stop_handle};
+use anvil_gpui::a11y::{FocusNext, FocusPrev, KitFocus, tab_stop_handle};
 use anvil_gpui::choice::{Segmented, SegmentedOption};
 use anvil_gpui::icons::Icon;
 use anvil_gpui::motion::apply_system_motion;
@@ -91,10 +91,12 @@ const SECTIONS: usize = 3; // Пульт, Кузница, Настройки
 
 struct ShellView {
     choice: ThemeChoice,
+    appearance: Option<gpui::Subscription>,
     lang: Lang,
     section: usize,
     selected_program: usize,
     focus_theme_light: FocusHandle,
+    focus_theme_system: FocusHandle,
     focus_theme_dark: FocusHandle,
     focus_ru: FocusHandle,
     focus_en: FocusHandle,
@@ -106,10 +108,12 @@ impl ShellView {
     fn with(cx: &mut Context<Self>, choice: ThemeChoice, lang: Lang) -> Self {
         ShellView {
             choice,
+            appearance: None,
             lang,
             section: 0,
             selected_program: 0,
             focus_theme_light: tab_stop_handle(cx),
+            focus_theme_system: tab_stop_handle(cx),
             focus_theme_dark: tab_stop_handle(cx),
             focus_ru: tab_stop_handle(cx),
             focus_en: tab_stop_handle(cx),
@@ -118,9 +122,9 @@ impl ShellView {
         }
     }
 
-    fn palette(&self) -> Palette {
+    fn palette(&self, window: &gpui::Window) -> Palette {
         // Акцент Anvil — фиолетовый, как в egui-версии (`app::ACCENT`).
-        Palette::new(self.choice.is_dark(false), Accent::VIOLET)
+        Palette::new(self.choice.is_dark_in_window(window), Accent::VIOLET)
     }
 
     fn set_theme(&mut self, choice: ThemeChoice, cx: &mut Context<Self>) {
@@ -241,7 +245,10 @@ impl ShellView {
 
 impl Render for ShellView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.palette();
+        if self.appearance.is_none() {
+            self.appearance = Some(anvil_gpui::observe_system_theme(cx, window, |view| view.choice));
+        }
+        let palette = self.palette(window);
         let lang = self.lang;
         let viewport_w = f32::from(window.viewport_size().width);
 
@@ -261,12 +268,17 @@ impl Render for ShellView {
                             "shell-theme",
                             tr(lang, "Тема"),
                             vec![
+                                SegmentedOption::new(ThemeChoice::System, tr(lang, "Система")),
                                 SegmentedOption::new(ThemeChoice::Light, tr(lang, "Светлая")),
                                 SegmentedOption::new(ThemeChoice::Dark, tr(lang, "Тёмная")),
                             ],
                             self.choice,
                         )
-                        .focus_handles(vec![self.focus_theme_light.clone(), self.focus_theme_dark.clone()])
+                        .focus_handles(vec![
+                            self.focus_theme_system.clone(),
+                            self.focus_theme_light.clone(),
+                            self.focus_theme_dark.clone(),
+                        ])
                         .on_change(cx, |this, choice, _w, cx| this.set_theme(choice, cx)),
                     )
                     .child(
@@ -354,12 +366,13 @@ impl Render for ShellView {
 }
 
 fn main() {
-    let mut choice = ThemeChoice::Dark;
+    let mut choice = ThemeChoice::System;
     let mut lang = system_language();
     for arg in std::env::args().skip(1) {
         match arg.as_str() {
             "--light" => choice = ThemeChoice::Light,
             "--dark" => choice = ThemeChoice::Dark,
+            "--system" => choice = ThemeChoice::System,
             "--ru" => lang = Lang::Ru,
             "--en" => lang = Lang::En,
             other => eprintln!("unknown argument: {other}"),
@@ -367,7 +380,6 @@ fn main() {
     }
     application().run(move |cx: &mut App| {
         KitFocus::install(cx);
-        install_tab_cycle(cx);
         apply_system_motion(cx);
         let bounds = gpui::Bounds::centered(None, gpui::size(px(sizes::WINDOW_W), px(sizes::WINDOW_H)), cx);
         cx.open_window(

@@ -70,6 +70,7 @@ fn col(color: gpui::Rgba) -> gpui::Hsla {
 
 struct IconsView {
     choice: ThemeChoice,
+    appearance: Option<gpui::Subscription>,
     lang: Lang,
     focus_light: FocusHandle,
     focus_dark: FocusHandle,
@@ -81,6 +82,7 @@ impl IconsView {
     fn with(cx: &mut Context<Self>, choice: ThemeChoice, lang: Lang) -> Self {
         IconsView {
             choice,
+            appearance: None,
             lang,
             focus_light: tab_stop_handle(cx),
             focus_dark: tab_stop_handle(cx),
@@ -211,12 +213,15 @@ fn speaker_cell(
 
 impl Render for IconsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.appearance.is_none() {
+            self.appearance = Some(anvil_gpui::observe_system_theme(cx, window, |view| view.choice));
+        }
         if let Ok(path) = std::env::var("ANVIL_GPUI_A11Y_DUMP")
             && let Some(json) = window.debug_a11y_tree_json()
         {
             let _ = std::fs::write(&path, json);
         }
-        let dark = self.choice.is_dark(false);
+        let dark = self.choice.is_dark_in_window(window);
         let lang = self.lang;
         let palette = Palette::new(dark, Accent::default());
 
@@ -435,13 +440,14 @@ fn main() {
     // Стартовые тема и язык — для снимков обеих тем × RU/EN: --light/--dark,
     // --ru/--en (по умолчанию тёмная и системный язык). --min-size открывает окно ровно
     // 1040×640 — проверка, что все 58 значков помещаются без прокрутки.
-    let mut choice = ThemeChoice::Dark;
+    let mut choice = ThemeChoice::System;
     let mut lang = system_language();
     let mut min_size = false;
     for arg in std::env::args().skip(1) {
         match arg.as_str() {
             "--light" => choice = ThemeChoice::Light,
             "--dark" => choice = ThemeChoice::Dark,
+            "--system" => choice = ThemeChoice::System,
             "--ru" => lang = Lang::Ru,
             "--en" => lang = Lang::En,
             "--min-size" => min_size = true,

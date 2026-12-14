@@ -137,6 +137,7 @@ fn short_label(lang: Lang, index: usize) -> String {
 /// [`MenuState`], счётчики и последняя активация.
 struct MenusView {
     choice: ThemeChoice,
+    appearance: Option<gpui::Subscription>,
     lang: Lang,
     short: MenuState,
     long: MenuState,
@@ -198,6 +199,7 @@ impl MenusView {
         empty_select_state.bind_trigger_focus(focus_empty_select.clone());
         MenusView {
             choice,
+            appearance: None,
             lang,
             short,
             long,
@@ -592,12 +594,15 @@ fn menu_word(lang: Lang, state: &MenuState) -> &'static str {
 
 impl Render for MenusView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.appearance.is_none() {
+            self.appearance = Some(anvil_gpui::observe_system_theme(cx, window, |view| view.choice));
+        }
         if let Ok(path) = std::env::var("ANVIL_GPUI_A11Y_DUMP")
             && let Some(json) = window.debug_a11y_tree_json()
         {
             let _ = std::fs::write(&path, json);
         }
-        let dark = self.choice.is_dark(false);
+        let dark = self.choice.is_dark_in_window(window);
         let palette = Palette::new(dark, Accent::default());
         let lang = self.lang;
 
@@ -645,8 +650,8 @@ impl Render for MenusView {
                             if dark { tr(lang, "Светлая") } else { tr(lang, "Тёмная") },
                         )
                         .focus(self.focus_theme.clone())
-                        .on_click(cx, |this, _window, cx| {
-                            let dark = this.choice.is_dark(false);
+                        .on_click(cx, |this, window, cx| {
+                            let dark = this.choice.is_dark_in_window(window);
                             this.set_dark(!dark, cx);
                         }),
                     )
@@ -958,13 +963,14 @@ impl Render for MenusView {
 }
 
 fn main() {
-    let mut choice = ThemeChoice::Dark;
+    let mut choice = ThemeChoice::System;
     let mut lang = system_language();
     let mut reduced_flag = false;
     for arg in std::env::args().skip(1) {
         match arg.as_str() {
             "--light" => choice = ThemeChoice::Light,
             "--dark" => choice = ThemeChoice::Dark,
+            "--system" => choice = ThemeChoice::System,
             "--ru" => lang = Lang::Ru,
             "--en" => lang = Lang::En,
             "--reduced" => reduced_flag = true,

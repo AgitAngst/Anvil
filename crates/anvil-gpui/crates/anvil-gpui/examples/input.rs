@@ -61,6 +61,7 @@ struct CountState {
 /// Окно примера ввода: тема, язык, три поля, фильтр и счётчики.
 struct InputView {
     choice: ThemeChoice,
+    appearance: Option<gpui::Subscription>,
     lang: Lang,
     plain: Entity<TextInput>,
     search: Entity<TextInput>,
@@ -76,7 +77,7 @@ struct InputView {
 
 impl InputView {
     fn with(cx: &mut Context<Self>, choice: ThemeChoice, lang: Lang, weak_slot: WeakSlot, counters: Counters) -> Self {
-        let palette = Palette::new(choice.is_dark(false), Accent::default());
+        let palette = Palette::new(choice.is_dark_in(cx), Accent::default());
         // Ручки фокуса полей общие с видом: та же ручка у поля (остановка Tab
         // и track_focus) и у Ctrl+K в виде — иначе фокус ушёл бы в никуда.
         let focus_plain = tab_stop_handle(cx);
@@ -143,6 +144,7 @@ impl InputView {
         };
         InputView {
             choice,
+            appearance: None,
             lang,
             plain,
             search,
@@ -159,7 +161,7 @@ impl InputView {
 
     fn set_theme(&mut self, choice: ThemeChoice, cx: &mut Context<Self>) {
         self.choice = choice;
-        let palette = Palette::new(choice.is_dark(false), Accent::default());
+        let palette = Palette::new(choice.is_dark_in(cx), Accent::default());
         for field in [&self.plain, &self.search, &self.disabled_field] {
             field.update(cx, |field, cx| field.set_palette(palette, cx));
         }
@@ -227,6 +229,9 @@ fn field_label(palette: Palette, text: &str) -> impl IntoElement {
 
 impl Render for InputView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.appearance.is_none() {
+            self.appearance = Some(anvil_gpui::observe_system_theme(cx, window, |view| view.choice));
+        }
         self.frames += 1;
         let frames = self.frames;
         if let Ok(path) = std::env::var("ANVIL_GPUI_A11Y_DUMP")
@@ -234,7 +239,7 @@ impl Render for InputView {
         {
             let _ = std::fs::write(&path, json);
         }
-        let dark = self.choice.is_dark(false);
+        let dark = self.choice.is_dark_in_window(window);
         let palette = Palette::new(dark, Accent::default());
         let lang = self.lang;
         let state = self.counters.borrow();
@@ -440,13 +445,14 @@ impl Render for InputView {
 }
 
 fn main() {
-    let mut choice = ThemeChoice::Dark;
+    let mut choice = ThemeChoice::System;
     let mut lang = system_language();
     let mut reduced_flag = false;
     for arg in std::env::args().skip(1) {
         match arg.as_str() {
             "--light" => choice = ThemeChoice::Light,
             "--dark" => choice = ThemeChoice::Dark,
+            "--system" => choice = ThemeChoice::System,
             "--ru" => lang = Lang::Ru,
             "--en" => lang = Lang::En,
             "--reduced" => reduced_flag = true,

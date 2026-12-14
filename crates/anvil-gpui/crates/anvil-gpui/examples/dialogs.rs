@@ -63,6 +63,7 @@ fn notify_parent(slot: &WeakSlot, cx: &mut App) {
 
 struct DialogsView {
     choice: ThemeChoice,
+    appearance: Option<gpui::Subscription>,
     lang: Lang,
     show_settings: bool,
     settings_state: DialogState,
@@ -108,7 +109,7 @@ struct DialogsView {
 
 impl DialogsView {
     fn with(cx: &mut Context<Self>, choice: ThemeChoice, lang: Lang, weak_slot: WeakSlot) -> Self {
-        let palette = Palette::new(choice.is_dark(false), Accent::default());
+        let palette = Palette::new(choice.is_dark_in(cx), Accent::default());
         // Поле prompt — сущность TextInput набора: создаётся один раз, живёт
         // в виде. `on_submit` полю НЕ вешают: путь Enter один — диалог
         // (PromptDialog), иначе подтверждение сработало бы дважды.
@@ -138,6 +139,7 @@ impl DialogsView {
         let guard_prompt = install_key_guard(prompt_state.clone(), cx);
         DialogsView {
             choice,
+            appearance: None,
             lang,
             show_settings: false,
             settings_state,
@@ -305,6 +307,9 @@ macro_rules! choice_button {
 
 impl Render for DialogsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.appearance.is_none() {
+            self.appearance = Some(anvil_gpui::observe_system_theme(cx, window, |view| view.choice));
+        }
         self.frames += 1;
         let frames = self.frames;
         // Стендовая проверка дерева: путь задаёт среда, иначе ничего не пишем.
@@ -313,7 +318,7 @@ impl Render for DialogsView {
         {
             let _ = std::fs::write(&path, json);
         }
-        let dark = self.choice.is_dark(false);
+        let dark = self.choice.is_dark_in_window(window);
         let palette = Palette::new(dark, Accent::default());
         let lang = self.lang;
 
@@ -597,6 +602,7 @@ fn main() {
         match arg.as_str() {
             "--light" => choice = ThemeChoice::Light,
             "--dark" => choice = ThemeChoice::Dark,
+            "--system" => choice = ThemeChoice::System,
             "--ru" => lang = Lang::Ru,
             "--en" => lang = Lang::En,
             "--reduced" => reduced_flag = true,

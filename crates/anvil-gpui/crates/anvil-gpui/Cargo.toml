@@ -10,6 +10,9 @@ description = "Набор компонентов для GPUI: палитра, т
 gpui.workspace = true
 
 [dev-dependencies]
+# Тест-харнесс GPUI (TestAppContext) виден downstream только с этой фичей;
+# в обычных сборках она выключена.
+gpui = { workspace = true, features = ["test-support"] }
 gpui_platform.workspace = true
 
 [target.'cfg(windows)'.dependencies]

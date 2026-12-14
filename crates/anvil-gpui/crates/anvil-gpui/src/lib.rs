@@ -48,4 +48,4 @@ pub use split_button::{SplitActivation, SplitButton};
 pub use switch::{Switch, Toggle};
 pub use text::{Badge, CardTitle, Dot, Mono, Note, SectionLabel, Title};
 pub use toast::{ToastId, ToastLayer, Toasts};
-pub use types::{Kind, ThemeChoice, Tone};
+pub use types::{Kind, ThemeChoice, Tone, appearance_is_dark, observe_system_theme, system_dark};

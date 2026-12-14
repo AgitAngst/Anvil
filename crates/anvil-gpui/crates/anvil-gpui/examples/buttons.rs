@@ -37,6 +37,7 @@ const SLOTS: usize = BUTTONS + ICON_BUTTONS;
 /// Окно примера: тема, язык, счётчики нажатий и ручки фокуса в состоянии вида.
 struct ButtonsView {
     choice: ThemeChoice,
+    appearance: Option<gpui::Subscription>,
     lang: Lang,
     /// Счётчик активаций по кнопкам: мышь, Enter, Space и Invoke пишут сюда.
     counts: [u32; SLOTS],
@@ -53,6 +54,7 @@ impl ButtonsView {
     fn with(cx: &mut Context<Self>, choice: ThemeChoice, lang: Lang) -> Self {
         ButtonsView {
             choice,
+            appearance: None,
             lang,
             counts: [0; SLOTS],
             last: None,
@@ -163,12 +165,15 @@ fn button_id(index: usize) -> &'static str {
 
 impl Render for ButtonsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.appearance.is_none() {
+            self.appearance = Some(anvil_gpui::observe_system_theme(cx, window, |view| view.choice));
+        }
         if let Ok(path) = std::env::var("ANVIL_GPUI_A11Y_DUMP")
             && let Some(json) = window.debug_a11y_tree_json()
         {
             let _ = std::fs::write(&path, json);
         }
-        let dark = self.choice.is_dark(false);
+        let dark = self.choice.is_dark_in_window(window);
         let palette = Palette::new(dark, Accent::default());
         let lang = self.lang;
         let counts = self.counts;
@@ -391,13 +396,14 @@ impl Render for ButtonsView {
 
 fn main() {
     // Стартовые тема и язык для снимков и ручных прогонов: --light/--dark, --ru/--en, --reduced.
-    let mut choice = ThemeChoice::Dark;
+    let mut choice = ThemeChoice::System;
     let mut lang = system_language();
     let mut reduced_flag = false;
     for arg in std::env::args().skip(1) {
         match arg.as_str() {
             "--light" => choice = ThemeChoice::Light,
             "--dark" => choice = ThemeChoice::Dark,
+            "--system" => choice = ThemeChoice::System,
             "--ru" => lang = Lang::Ru,
             "--en" => lang = Lang::En,
             "--reduced" => reduced_flag = true,

@@ -33,6 +33,7 @@ fn col(color: gpui::Rgba) -> gpui::Hsla {
 
 struct IndicatorsView {
     choice: ThemeChoice,
+    appearance: Option<gpui::Subscription>,
     lang: Lang,
     reduced: bool,
     fraction: f32,
@@ -52,6 +53,7 @@ impl IndicatorsView {
     fn with(cx: &mut Context<Self>, choice: ThemeChoice, lang: Lang, reduced_flag: bool) -> Self {
         IndicatorsView {
             choice,
+            appearance: None,
             lang,
             // Флаг старта старше системного чтения; дальше движением владеет кнопка.
             reduced: reduced_flag || cx.reduce_motion(),
@@ -143,6 +145,9 @@ fn row(label: &str, content: impl IntoElement, palette: &Palette) -> Div {
 
 impl Render for IndicatorsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.appearance.is_none() {
+            self.appearance = Some(anvil_gpui::observe_system_theme(cx, window, |view| view.choice));
+        }
         self.frames += 1;
         let frames = self.frames;
         // Стендовая проверка дерева: путь задаёт среда, иначе ничего не пишем.
@@ -151,10 +156,9 @@ impl Render for IndicatorsView {
         {
             let _ = std::fs::write(&path, json);
         }
-        // GPUI 0.3 тему системы приложению не сообщает: системное значение задаёт
-        // программа. Здесь оно светлое; флаги --light/--dark старше него.
-        // Запасной тёмной темы нет и не подразумевается.
-        let dark = self.choice.is_dark(false);
+        // GPUI 0.3 сообщает системную тему (`WindowAppearance`): вариант System
+        // следует системе, явные --light/--dark старше системного значения.
+        let dark = self.choice.is_dark_in_window(window);
         let palette = Palette::new(dark, Accent::default());
         let lang = self.lang;
         let fraction = self.fraction;
@@ -426,6 +430,7 @@ fn main() {
         match arg.as_str() {
             "--light" => choice = ThemeChoice::Light,
             "--dark" => choice = ThemeChoice::Dark,
+            "--system" => choice = ThemeChoice::System,
             "--ru" => lang = Lang::Ru,
             "--en" => lang = Lang::En,
             "--reduced" => reduced_flag = true,
