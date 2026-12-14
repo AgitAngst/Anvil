@@ -348,6 +348,7 @@
 | `machine` | Данные: `Login`, `Seen`, `Machine` (+ `address/target/upsert/remove/other_ports`), `SSH_PORT` | `crates/anvil/src/servers.rs` (без `tone()` — возвращает egui-`Tone` набора; и без `Seen::from_status` — нужна `anvil-servers::status`) |
 | `marks` | Чистые данные: `Icon` (58 имён), `AccentKind` (6 акцентов), `Mark`, таблица `family` (`MARKS/mark_of/neutral`) | `anvil-ui::icons::Icon` (имена) + `family.rs` + акценты `theme.rs`; рисование (`paint/shapes`, `Palette`) остаётся в `anvil-ui` |
 | `deck` | Модель Пульта: `Role`, `Group`, `Item`, `Profile`, `profiles/chosen/key/order/numbered/icon_named`, сборка предметов из входов `items_from_inputs` (+`BinInput`/`ProjectInput`, `role_of`, имена, `ordered_items`, подписи групп) | `crates/anvil/src/deck.rs` (в egui остался только адаптер `worker::Project` → входы ядра; чтение проектов — `source`/`meta` ядра, egui `registry`/`engines` — фасады) |
+| `deck_state` | Вид строки и «Недавно»: `look/state_text/header_line/running_chips/recent` по снимкам входа (`Copy/Tracked/InstalledState/EngineState/RecentRun`), `live=false` — честное «неизвестно» вместо спокойных веток | `crates/anvil/src/ui/deck.rs` (`look/rust_look/recent/chips`); egui-UI остался тонким адаптером снимка |
 | `sections` | `Section {Deck,Forge,Settings}`, названия через словарь ядра | новое, для каркаса обеих оболочек |
 | `meta` | Сведения Rust-проекта: `cargo metadata --offline --no-deps`, `Meta/Bin/BinHint`, `summarize`, `releases_repo`, gui по исходнику | `crates/anvil/src/registry.rs` (в egui остался фасад; свой `run` — маленький приватный помощник ядра) |
 | `source` | Локальный источник Пульта: `scan(roots,kinds)`, `same_dir`, версии Godot/Unity с диска, `project_inputs(config)` (hidden вырезан, `no_git` — по `.git`) | `registry::scan/same_dir` + парсинг версий из `engines.rs` (egui-`engines` делегирует парсинг) |
@@ -395,8 +396,12 @@ egui `visible()` предупорядочивает проекты по врем
 Настройки оболочки живут
 в одном месте — `config.common` (переключатели правят его же; отдельного клона нет).
 Дубли ключей предметов `ordered_items` не схлопывает — как стабильная сортировка
-экземпляров в egui. Look (состояние/главное действие), «Недавно», сохранение и запуск
-GPUI пока не повторяют — это следующие этапы.
+экземпляров в egui. Look (состояние/главное действие) и «Недавно» с этого шага повторяет
+оболочка через `deck_state` на снимках входа: в демо снимок вымышленный и живой, в реальном
+`--config` снимка нет (`live=false`) — строки показывают «неизвестно» и шапка не считает
+работающих, отсутствие снимка не превращается в «не установлено». Сохранение и запуск
+GPUI по-прежнему не повторяют; живой источник снимков (процессы, установки, история,
+сборки, выпуски, экспорт Godot) остаётся за будущим фоновым источником оболочки.
 
 ## Журнал
 
@@ -422,3 +427,7 @@ GPUI пока не повторяют — это следующие этапы.
   кодом, что egui (`scan`+`cargo metadata` без сети+версии движков); демо остаётся
   режимом по умолчанию. T13 исправлен по ревью: на демо-этапе был доказан только
   загрузчик ядра, живое чтение доказано теперь (ошибка в окне + контрольный валидный файл).
+- 14.12.2026 — T10/T11 (`deck_state`): вид строк и «Недавно» переехали в ядро дословно по
+  egui-эталону (`reports/deck-state-parity.md`), egui-`look`/`recent`/`chips` — адаптеры;
+  GPUI показывает их на вымышленном демо-снимке, в `--config` без снимка — «неизвестно»
+  вместо ложных спокойных состояний; запуск/`seen`/сохранение по-прежнему только egui.

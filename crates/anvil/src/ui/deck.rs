@@ -58,24 +58,18 @@ pub struct Look {
     pub(super) profile: Option<String>,
 }
 
-impl Look {
-    /// Строка без особенностей: заготовка для движков и самого Anvil.
-    fn quiet() -> Look {
-        Look {
-            chip: (String::new(), None),
-            running: None,
-            this: false,
-            state: String::new(),
-            main: Main::Nothing,
-            icon: Icon::Play,
-            hint: String::new(),
-            install_dir: None,
-            port: None,
-            badge: None,
-            own: false,
-            profile: None,
-        }
-    }
+/// Egui-вид строки → вид ядра (нужны только поля чипов/шапки; полный вид строит ядро в `look`).
+fn core_looks(looks: &[Look]) -> Vec<anvil_core::deck_state::Look> {
+    looks
+        .iter()
+        .map(|l| anvil_core::deck_state::Look {
+            running: l.running,
+            this: l.this,
+            port: l.port,
+            badge: l.badge.clone(),
+            ..anvil_core::deck_state::Look::quiet()
+        })
+        .collect()
 }
 
 /// Пульт на этот кадр: предметы в порядке строк и как они выглядят. Считается один раз и нужен
@@ -100,21 +94,9 @@ impl Frame {
     }
 
     /// Чипы «Запущено»: знак, имя, время работы, ключ. Порядок — как на Пульте.
+    /// Строит общее ядро; здесь только вид egui-строк приводится к ядру.
     pub fn chips(&self) -> Vec<(Mark, String, String, String)> {
-        self.items
-            .iter()
-            .zip(&self.looks)
-            .filter(|(i, l)| !i.is_self() && !l.this)
-            .filter_map(|(i, l)| {
-                let (_, started) = l.running?;
-                // У службы с портом — порт, у остальных — сколько работает.
-                let tail = match l.port {
-                    Some(port) => format!(":{port}"),
-                    None => started.map(|s| i18n::uptime_short(i18n::now() - s)).unwrap_or_default(),
-                };
-                Some((i.mark, i.name.clone(), tail, i.key.clone()))
-            })
-            .collect()
+        anvil_core::deck_state::running_chips(&self.items, &core_looks(&self.looks), i18n::now())
     }
 }
 
@@ -144,14 +126,7 @@ pub fn show(app: &mut App, ui: &mut Ui, frame: &Frame) {
     let p = Palette::of(ui);
 
     ui.label(RichText::new(t("Пульт")).font(semibold(24.0)).color(p.text));
-    let running = looks.iter().filter(|l| l.running.is_some() && !l.this).count();
-    let crashed = looks.iter().filter(|l| l.badge.is_some()).count();
-    let mut parts = vec![i18n::count(running, ["работает", "работают", "работают"], ["running", "running"])];
-    if crashed > 0 {
-        parts.push(i18n::count(crashed, ["упал", "упали", "упали"], ["crashed", "crashed"]));
-    }
-    parts.push(i18n::count(items.len(), ["в списке", "в списке", "в списке"], ["item", "items"]));
-    let subtitle = parts.join(" · ");
+    let subtitle = anvil_core::deck_state::header_line(&core_looks(looks), items.len());
     w::note(ui, subtitle);
     ui.add_space(18.0);
 
@@ -495,188 +470,106 @@ fn menu(app: &App, more: &egui::Response, item: &Item, look: &Look, actions: &mu
     });
 }
 
-/// Что сейчас с предметом и что сделает Enter. Без обращений к диску: всё уже прочитано фоновым
-/// потоком или закешировано в `App`.
+/// Вид строки по снимку `App` — тонкий адаптер: снимок собирается здесь (процессы,
+/// история, установки, сборки, релизы уже прочитаны фоном), а решает общее ядро
+/// (`anvil_core::deck_state`), то же, что у GPUI-оболочки.
 pub(super) fn look(app: &App, item: &Item, godot_found: bool) -> Look {
-    let project = app.projects.iter().find(|p| p.path == item.project);
-    match item.kind {
-        ProjectKind::Godot => {
-            let engine = project.and_then(|p| p.engine.as_ref());
-            let export = engine.and_then(|e| e.export.clone());
-            let built = engine.and_then(|e| e.exported_at);
-            let running = export.as_ref().and_then(|exe| {
-                let stem = exe.file_stem()?.to_string_lossy().into_owned();
-                app.running(&stem)
-                    .iter()
-                    .find(|r| r.path.as_deref().is_some_and(|p| crate::registry::same_dir(p, exe)))
-                    .map(|r| (r.pid, r.started))
-            });
-            let chip = match built {
-                Some(at) => (t("экспорт").to_owned(), Some(i18n::date(at))),
-                None => (t("без сборки").to_owned(), None),
-            };
-            let (main, icon, hint) = if let Some((pid, _)) = running {
-                (Main::Focus(pid), Icon::Window, t("К окну").to_owned())
-            } else if built.is_some() {
-                (Main::Launch, Icon::Play, t("Играть").to_owned())
-            } else if godot_found {
-                (Main::Editor, Icon::Pencil, t("Открыть в Godot").to_owned())
-            } else {
-                (Main::Nothing, Icon::Play, t("Нет сборки, и Godot не найден").to_owned())
-            };
-            Look { chip, state: state(running, t("не запущена")), running, main, icon, hint, ..Look::quiet() }
-        }
-        ProjectKind::Unity => {
-            let engine = project.and_then(|p| p.engine.as_ref());
-            let version = engine.and_then(|e| e.version.clone()).unwrap_or_default();
-            let open = engine.is_some_and(|e| e.open);
-            let (main, hint) = if open {
-                (Main::Nothing, t("Проект уже открыт в Unity").to_owned())
-            } else if engine.is_some_and(|e| e.editor.is_some()) {
-                (Main::Editor, format!("{} {version}", t("Открыть в Unity")))
-            } else {
-                (Main::Nothing, format!("Unity {version} {}", t("не найден в Unity Hub")))
-            };
-            let state = if open { t("открыт в Unity") } else { t("не открыт") }.to_owned();
-            Look {
-                chip: (t("без сборки").to_owned(), None), state, main, icon: Icon::Pencil, hint, ..Look::quiet()
-            }
-        }
-        ProjectKind::Rust | ProjectKind::Git => rust_look(app, item),
-    }
-}
-
-fn rust_look(app: &App, item: &Item) -> Look {
+    use anvil_core::deck_state as ds;
     let bin = item.bin.as_deref().unwrap_or_default();
-    let installed = app.installs.get(bin).and_then(Option::as_ref);
-    let root = installs::root(bin);
-    let install_dir = installed.map(|_| root.clone());
-    let target =
-        app.projects.iter().find(|p| p.path == item.project).and_then(|p| p.meta()).map(|m| m.target_dir.clone());
-    let service = item.group == Group::Services;
-
-    if item.is_self() {
-        let exe = std::env::current_exe().ok();
-        let from_install = exe.as_deref().is_some_and(|e| installs::inside(e, &root));
-        let chip = if from_install {
-            (t("установлена").to_owned(), installed.and_then(|i| i.current.clone()))
-        } else {
-            (t("портативная").to_owned(), Some(env!("CARGO_PKG_VERSION").to_owned()))
-        };
-        return Look {
-            chip,
-            running: Some((std::process::id(), None)),
-            this: true,
-            state: t("это окно").to_owned(),
-            main: Main::Nothing,
-            icon: Icon::Play,
-            hint: t("Это окно").to_owned(),
-            install_dir,
-            ..Look::quiet()
-        };
-    }
-
-    let profile = app.profile_of(item);
-    let custom = (!profile.name.is_empty()).then(|| profile.label());
+    let project = app.projects.iter().find(|p| p.path == item.project);
+    let installed_owned = app
+        .installs
+        .get(bin)
+        .and_then(Option::as_ref)
+        .map(|i| ds::InstalledState { current: i.current.clone(), root: installs::root(bin) });
+    let target_dir = project.and_then(|p| p.meta()).map(|m| m.target_dir.clone());
     // Сборка из кода: хеш коммита, если собирал Anvil, иначе дата файла.
-    let release_exe = target.as_deref().map(|t| crate::launch::exe_path(t, true, bin));
-    // Хеш — только если exe с тех пор не пересобирали без Anvil (время файла не позже записи).
-    let built = app.builds.get(bin).copied().flatten().map(|at| {
+    let release_exe = target_dir.as_deref().map(|t| crate::launch::exe_path(t, true, bin));
+    let built_label = app.builds.get(bin).copied().flatten().map(|at| {
         let hash = release_exe.as_ref().and_then(|e| app.build_info.get(&crate::builds::key(e)));
         hash.filter(|b| b.at + 5 >= at).map_or_else(|| i18n::date(at), crate::builds::label)
     });
-    // Из запущенных копий — сначала своя сборка из кода, потом любая, запущенная из Anvil.
-    let copies = app.running(bin);
-    let tracked = |r: &crate::procs::Running| app.runs.iter().rev().find(|x| x.pid == r.pid && x.running());
-    let instance = copies
+    let copies: Vec<ds::Copy> =
+        app.running(bin).iter().map(|r| ds::Copy { pid: r.pid, path: r.path.clone(), started: r.started }).collect();
+    let tracked: Vec<ds::Tracked> = app
+        .runs
         .iter()
-        .find(|r| tracked(r).is_some_and(|x| x.from_code))
-        .or_else(|| copies.iter().find(|r| tracked(r).is_some()))
-        .or_else(|| copies.first())
-        .cloned();
-    let run = instance.as_ref().and_then(tracked);
-    let running = instance.as_ref().map(|r| (r.pid, r.started));
-    let remote = app.remotes.get(&item.project);
-    let release = super::install::release_for(remote, bin, app.config.common.prerelease);
-    let offered = release.as_ref().map(|(_, v)| format!("v{v}")).filter(|_| installed.is_none() && custom.is_none());
-    let from_install = profile.source == crate::config::Source::Installed && installed.is_some();
-
-    // Чип говорит о том, что запущено сейчас, а в покое — о том, что запустит Enter.
-    let chip = match (&instance, run) {
-        (Some(_), Some(run)) => match run.source.split_once(' ') {
-            Some((word, rest)) => (i18n::source_word(word), Some(rest.to_owned())),
-            None => (i18n::source_word(&run.source), None),
-        },
-        (Some(r), None) if r.path.as_deref().is_some_and(|p| installs::inside(p, &root)) => {
-            (t("установлена").to_owned(), installed.and_then(|i| i.current.clone()))
-        }
-        (Some(r), None) if r.path.as_deref().zip(target.as_deref()).is_some_and(|(p, t)| installs::inside(p, t)) => {
-            (t("сборка").to_owned(), built.clone())
-        }
-        (Some(_), None) => (t("не из Anvil").to_owned(), None),
-        (None, _) if from_install => (t("установлена").to_owned(), installed.and_then(|i| i.current.clone())),
-        // Enter поставит выпуск с GitHub, а не запустит здешнюю сборку.
-        (None, _) if offered.is_some() => (t("не установлена").to_owned(), None),
-        (None, _) => match &built {
-            Some(label) => (t("сборка").to_owned(), Some(label.clone())),
-            None if service => (t("не собран").to_owned(), None),
-            None => (t("не установлена").to_owned(), None),
-        },
+        .map(|r| ds::Tracked {
+            pid: r.pid,
+            profile: r.profile.clone(),
+            source: r.source.clone(),
+            from_code: r.from_code,
+            running: r.running(),
+        })
+        .collect();
+    let release_version =
+        super::install::release_for(app.remotes.get(&item.project), bin, app.config.common.prerelease)
+            .map(|(_, v)| v.to_string());
+    let engine = project.and_then(|p| p.engine.as_ref());
+    let engine_state = engine.map_or_else(ds::EngineState::default, |e| ds::EngineState {
+        present: true,
+        export: e.export.clone(),
+        exported_at: e.exported_at,
+        version: e.version.clone().unwrap_or_default(),
+        open: e.open,
+        editor: e.editor.is_some(),
+    });
+    let godot_copies: Vec<ds::Copy> = engine_state
+        .export
+        .as_deref()
+        .and_then(|exe| exe.file_stem())
+        .map(|stem| {
+            let stem = stem.to_string_lossy().into_owned();
+            app.running(&stem)
+                .iter()
+                .map(|r| ds::Copy { pid: r.pid, path: r.path.clone(), started: r.started })
+                .collect()
+        })
+        .unwrap_or_default();
+    let presets = app.config.project(&item.project).presets;
+    let input = ds::LookInput {
+        item,
+        presets: &presets,
+        chosen_name: app.config.deck.profile.get(&item.key).map(String::as_str),
+        installed: installed_owned.as_ref(),
+        install_root: installs::root(bin),
+        target_dir: target_dir.clone(),
+        built_label,
+        copies: &copies,
+        tracked: &tracked,
+        release_version,
+        godot_found,
+        engine: engine_state,
+        godot_copies: &godot_copies,
+        crash_profile: app.unseen_crash(&item.key).map(|r| r.profile.clone()),
+        self_exe: std::env::current_exe().ok(),
+        self_pid: std::process::id(),
+        self_version: env!("CARGO_PKG_VERSION").to_owned(),
+        now: i18n::now(),
+        live: true,
     };
-    let with = |text: &str| match &custom {
-        Some(label) => format!("{text} · {label}"),
-        None => text.to_owned(),
-    };
-    let (main, icon, hint) = match (&instance, service) {
-        (Some(r), false) => (Main::Focus(r.pid), Icon::Window, t("К окну").to_owned()),
-        (Some(_), true) => (Main::Journal, Icon::Terminal, t("Журнал").to_owned()),
-        (None, _) if from_install => (Main::Launch, Icon::Play, with(t("Запустить"))),
-        (None, _) if offered.is_some() => {
-            let v = offered.clone().unwrap_or_default();
-            (Main::Install, Icon::Download, format!("{} {v} {}", t("Поставить"), t("и запустить")))
-        }
-        (None, _) => (Main::FromCode, Icon::Play, with(t("Собрать и запустить"))),
-    };
-    let idle = match &offered {
-        Some(v) if instance.is_none() => i18n::on_github(v),
-        _ => t("не запущен").to_owned(),
-    };
-    // Упал и страницу ещё не открывали — бейдж «test упал».
-    let badge = app.unseen_crash(&item.key).map(|r| i18n::crashed(&r.profile));
-    // Порт — у профиля, который действительно запущен, а не у выбранного.
-    let port = match run {
-        Some(run) => {
-            let presets = app.config.project(&item.project).presets;
-            crate::deck::profiles(item, &presets, installed.is_some())
-                .into_iter()
-                .find(|p| p.name == run.profile)
-                .and_then(|p| p.port)
-        }
-        None if instance.is_none() => profile.port,
-        None => None,
-    };
+    let core = ds::look(&input);
     Look {
-        chip,
-        state: state(running, &idle),
-        running,
-        this: false,
-        main,
-        icon,
-        hint,
-        install_dir,
-        port: port.filter(|_| service),
-        badge,
-        own: run.is_some_and(|r| r.from_code),
-        profile: custom,
-    }
-}
-
-/// «работает · 2 ч 14 мин» или то, что сказано для покоя.
-pub(super) fn state(running: Option<(u32, Option<i64>)>, idle: &str) -> String {
-    match running {
-        Some((_, Some(started))) => format!("{} · {}", t("работает"), i18n::uptime(i18n::now() - started)),
-        Some((_, None)) => t("работает").to_owned(),
-        None => idle.to_owned(),
+        chip: core.chip,
+        running: core.running,
+        this: core.this,
+        state: core.state,
+        main: match core.main {
+            ds::MainAction::Launch => Main::Launch,
+            ds::MainAction::FromCode => Main::FromCode,
+            ds::MainAction::Focus(pid) => Main::Focus(pid),
+            ds::MainAction::Journal => Main::Journal,
+            ds::MainAction::Install => Main::Install,
+            ds::MainAction::Editor => Main::Editor,
+            ds::MainAction::Nothing => Main::Nothing,
+        },
+        icon: crate::adapter::icon_ui(core.icon),
+        hint: core.hint,
+        install_dir: core.install_dir,
+        port: core.port,
+        badge: core.badge,
+        own: core.own,
+        profile: core.profile,
     }
 }
 
@@ -788,34 +681,41 @@ struct Recent {
     tone: Option<Tone>,
 }
 
-/// Последние четыре запуска — новые сверху.
+/// Последние четыре запуска — новые сверху. Решает общее ядро; здесь только
+/// снимок runs и перевод тона в egui-`Tone` на рисовании.
 fn recent(app: &App, items: &[Item]) -> Vec<Recent> {
-    // По времени события: долгий запуск, только что закончившийся, — наверху.
-    let mut runs: Vec<&crate::runs::Run> = app.runs.iter().collect();
-    runs.sort_by_key(|r| std::cmp::Reverse(r.ended.unwrap_or(r.started)));
-    runs.into_iter()
-        .take(4)
-        .map(|run| {
-            let mark = items
-                .iter()
-                .find(|i| i.key == run.key)
-                .map_or(anvil_core::marks::family::neutral(anvil_core::marks::Icon::Window), |i| i.mark);
-            let who =
-                if run.profile.is_empty() { run.name.clone() } else { format!("{} · {}", run.name, run.profile) };
-            let took = run.ended.unwrap_or(run.started) - run.started;
-            let code = run.code.map(crate::runs::code_text).unwrap_or_default();
-            let (what, tone) = match run.end {
-                crate::runs::End::Running => (i18n::started(&run.source), Some(Tone::Success)),
-                crate::runs::End::Closed => {
-                    (format!("{} {} · {} {code}", t("закрыт через"), i18n::span(took), t("код")), None)
-                }
-                crate::runs::End::Crashed => {
-                    (format!("{} {} · {} {code}", t("упал через"), i18n::span(took), t("код")), Some(Tone::Danger))
-                }
-                crate::runs::End::Stopped => (format!("{} {}", t("остановлен через"), i18n::span(took)), None),
-                crate::runs::End::Lost => (t("закрылся").to_owned(), None),
-            };
-            Recent { when: i18n::when(run.ended.unwrap_or(run.started)), mark, who, what, tone }
+    use anvil_core::deck_state::{RecentEnd, RecentRun, RecentTone};
+    let runs: Vec<RecentRun> = app
+        .runs
+        .iter()
+        .map(|r| RecentRun {
+            key: r.key.clone(),
+            name: r.name.clone(),
+            profile: r.profile.clone(),
+            source: r.source.clone(),
+            started: r.started,
+            ended: r.ended,
+            code_text: r.code.map(crate::runs::code_text),
+            end: match r.end {
+                crate::runs::End::Running => RecentEnd::Running,
+                crate::runs::End::Closed => RecentEnd::Closed,
+                crate::runs::End::Crashed => RecentEnd::Crashed,
+                crate::runs::End::Stopped => RecentEnd::Stopped,
+                crate::runs::End::Lost => RecentEnd::Lost,
+            },
+        })
+        .collect();
+    anvil_core::deck_state::recent(&runs, items)
+        .into_iter()
+        .map(|r| Recent {
+            when: r.when,
+            mark: r.mark,
+            who: r.who,
+            what: r.what,
+            tone: r.tone.map(|t| match t {
+                RecentTone::Success => Tone::Success,
+                RecentTone::Danger => Tone::Danger,
+            }),
         })
         .collect()
 }

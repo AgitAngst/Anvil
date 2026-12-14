@@ -5,6 +5,7 @@
 
 pub mod config;
 pub mod deck;
+pub mod deck_state;
 pub mod fleet;
 pub mod i18n;
 pub mod lang;

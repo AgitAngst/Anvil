@@ -25,13 +25,14 @@
 //!
 //! `cargo run -p anvil-gpui-shell -- [--system|--light|--dark] [--ru|--en] [--demo|--demo-empty] [--config <path>]`
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use anvil_core::config::{Config, DeckSettings, Preset, ProjectSettings};
 use anvil_core::deck::{
     BinInput, Group, Item, Kind, ProjectInput, chosen, items_from_inputs, key, ordered_items, profiles,
 };
+use anvil_core::deck_state as ds;
 use anvil_core::sections::Section;
 use anvil_gpui::a11y::{FocusNext, FocusPrev, KitFocus, tab_stop_handle};
 use anvil_gpui::choice::{Segmented, SegmentedOption};
@@ -105,6 +106,83 @@ fn deck_items(config: &Config, inputs: &[ProjectInput]) -> Vec<Item> {
     let visible: Vec<&ProjectInput> =
         inputs.iter().filter(|p| !config.hidden.iter().any(|h| same_path(h, &p.path))).collect();
     ordered_items(&items_from_inputs(visible), &config.deck)
+}
+
+/// Значок ядра → значок набора (только граница виджетов, B2: знак «Недавно»).
+fn icon_gpui(icon: anvil_core::marks::Icon) -> Icon {
+    use anvil_core::marks::Icon as I;
+    match icon {
+        I::ArrowDown => Icon::ArrowDown,
+        I::ArrowLeft => Icon::ArrowLeft,
+        I::ArrowRight => Icon::ArrowRight,
+        I::ArrowUp => Icon::ArrowUp,
+        I::Bot => Icon::Bot,
+        I::Branch => Icon::Branch,
+        I::Broadcast => Icon::Broadcast,
+        I::Chat => Icon::Chat,
+        I::Check => Icon::Check,
+        I::ChevronUp => Icon::ChevronUp,
+        I::Clock => Icon::Clock,
+        I::Close => Icon::Close,
+        I::Code => Icon::Code,
+        I::Copy => Icon::Copy,
+        I::Cube => Icon::Cube,
+        I::Dice => Icon::Dice,
+        I::Download => Icon::Download,
+        I::Expand => Icon::Expand,
+        I::External => Icon::External,
+        I::File => Icon::File,
+        I::Film => Icon::Film,
+        I::Folder => Icon::Folder,
+        I::Gamepad => Icon::Gamepad,
+        I::Gear => Icon::Gear,
+        I::Hammer => Icon::Hammer,
+        I::Hive => Icon::Hive,
+        I::Image => Icon::Image,
+        I::Info => Icon::Info,
+        I::Keyboard => Icon::Keyboard,
+        I::Layers => Icon::Layers,
+        I::Lock => Icon::Lock,
+        I::Minus => Icon::Minus,
+        I::Moon => Icon::Moon,
+        I::More => Icon::More,
+        I::Monitor => Icon::Monitor,
+        I::Package => Icon::Package,
+        I::Pause => Icon::Pause,
+        I::Pencil => Icon::Pencil,
+        I::Pin => Icon::Pin,
+        I::Play => Icon::Play,
+        I::Plus => Icon::Plus,
+        I::Redo => Icon::Redo,
+        I::Refresh => Icon::Refresh,
+        I::Rocket => Icon::Rocket,
+        I::Save => Icon::Save,
+        I::Search => Icon::Search,
+        I::Server => Icon::Server,
+        I::Speaker => Icon::Speaker,
+        I::SpeakerMuted => Icon::SpeakerMuted,
+        I::Stop => Icon::Stop,
+        I::Sun => Icon::Sun,
+        I::Target => Icon::Target,
+        I::Terminal => Icon::Terminal,
+        I::Tiles => Icon::Tiles,
+        I::Trash => Icon::Trash,
+        I::Undo => Icon::Undo,
+        I::Warning => Icon::Warning,
+        I::Window => Icon::Window,
+    }
+}
+
+/// Акцент ядра → акцент набора (граница виджетов).
+fn accent_gpui(accent: anvil_core::marks::AccentKind) -> Accent {
+    match accent {
+        anvil_core::marks::AccentKind::Violet => Accent::VIOLET,
+        anvil_core::marks::AccentKind::Amber => Accent::AMBER,
+        anvil_core::marks::AccentKind::Teal => Accent::TEAL,
+        anvil_core::marks::AccentKind::Rose => Accent::ROSE,
+        anvil_core::marks::AccentKind::Blue => Accent::BLUE,
+        anvil_core::marks::AccentKind::Plum => Accent::PLUM,
+    }
 }
 
 fn bin(name: &str, gui: bool) -> BinInput {
@@ -195,6 +273,197 @@ fn demo_populated() -> (Config, Vec<ProjectInput>) {
     (config, inputs)
 }
 
+/// Снимок для вида строк и «Недавно»: процессы/установки/история одним входом ядра.
+/// Реальный режим (`--config`) снимка не имеет (`live = false`): оболочка ничего из
+/// живого не читает, поэтому ядро честно показывает «неизвестно», а не «не установлено».
+#[derive(Clone, Default)]
+struct DeckSnapshot {
+    live: bool,
+    installed: HashMap<String, ds::InstalledState>,
+    copies: HashMap<String, Vec<ds::Copy>>,
+    tracked: Vec<ds::Tracked>,
+    built: HashMap<String, String>,
+    targets: HashMap<PathBuf, PathBuf>,
+    engines: HashMap<PathBuf, ds::EngineState>,
+    godot_copies: Vec<ds::Copy>,
+    recent_runs: Vec<ds::RecentRun>,
+}
+
+/// Вымышленный живой снимок демо (T10/T11 на вымышленных данных): установленная
+/// lantern-desktop, но запущена своя копия из кода (чужую первую в снимке ядро
+/// отодвигает); у mirage время запуска неизвестно; убранный lantern-bot живёт
+/// только в «Недавно» именем из запуска.
+fn demo_snapshot() -> DeckSnapshot {
+    let now = anvil_core::i18n::now();
+    let lantern = PathBuf::from(r"E:\demo\lantern");
+    let mirage = PathBuf::from(r"E:\demo\mirage");
+    let iqube = PathBuf::from(r"E:\demo\iqube");
+    let sandbox = PathBuf::from(r"E:\demo\sandbox");
+    let bot_key = key(&lantern, "lantern-bot");
+    DeckSnapshot {
+        live: true,
+        installed: HashMap::from([
+            (
+                "lantern-desktop".into(),
+                ds::InstalledState {
+                    current: Some("0.2.0".into()),
+                    root: PathBuf::from(r"E:\Programs\lantern-desktop"),
+                },
+            ),
+            (
+                "mirage".into(),
+                ds::InstalledState { current: Some("1.0.0".into()), root: PathBuf::from(r"E:\Programs\mirage") },
+            ),
+        ]),
+        copies: HashMap::from([
+            (
+                "lantern-desktop".into(),
+                vec![
+                    ds::Copy {
+                        pid: 111,
+                        path: Some(PathBuf::from(r"E:\elsewhere\lantern-desktop.exe")),
+                        started: Some(now - 7200),
+                    },
+                    ds::Copy {
+                        pid: 222,
+                        path: Some(lantern.join(r"target\release\lantern-desktop.exe")),
+                        started: Some(now - 3600),
+                    },
+                ],
+            ),
+            (
+                "mirage".into(),
+                vec![ds::Copy {
+                    pid: 333,
+                    path: Some(PathBuf::from(r"E:\Programs\mirage\current\mirage.exe")),
+                    started: None,
+                }],
+            ),
+        ]),
+        tracked: vec![ds::Tracked {
+            pid: 222,
+            profile: "test".into(),
+            source: "сборка deadbeef".into(),
+            from_code: true,
+            running: true,
+        }],
+        built: HashMap::from([("lantern-desktop".into(), "deadbeef".into())]),
+        targets: HashMap::from([(lantern.clone(), lantern.join("target"))]),
+        engines: HashMap::from([
+            (
+                iqube.clone(),
+                ds::EngineState {
+                    present: true,
+                    export: Some(iqube.join("iqube.exe")),
+                    exported_at: Some(now - 86_400),
+                    version: "4.7".into(),
+                    open: false,
+                    editor: false,
+                },
+            ),
+            (sandbox.clone(), ds::EngineState { present: true, version: String::new(), ..ds::EngineState::default() }),
+        ]),
+        godot_copies: Vec::new(),
+        recent_runs: vec![
+            ds::RecentRun {
+                key: key(&lantern, "lantern-desktop"),
+                name: "Lantern".into(),
+                profile: "test".into(),
+                source: "сборка deadbeef".into(),
+                started: now - 3600,
+                ended: None,
+                code_text: None,
+                end: ds::RecentEnd::Running,
+            },
+            ds::RecentRun {
+                key: bot_key,
+                name: "Lantern Bot".into(),
+                profile: String::new(),
+                source: "установлена 0.2.0".into(),
+                started: now - 20_000,
+                ended: Some(now - 10_000),
+                code_text: Some("0".into()),
+                end: ds::RecentEnd::Closed,
+            },
+            ds::RecentRun {
+                key: key(&mirage, "mirage"),
+                name: "Mirage".into(),
+                profile: String::new(),
+                source: "установлена 1.0.0".into(),
+                started: now - 50_000,
+                ended: Some(now - 40_000),
+                code_text: Some("101 (паника Rust)".into()),
+                end: ds::RecentEnd::Crashed,
+            },
+            ds::RecentRun {
+                key: key(&lantern, "lantern-server"),
+                name: "lantern-server".into(),
+                profile: String::new(),
+                source: "сборка deadbeef".into(),
+                started: now - 90_000,
+                ended: Some(now - 80_000),
+                code_text: None,
+                end: ds::RecentEnd::Stopped,
+            },
+        ],
+    }
+}
+
+/// Вид каждой строки по снимку — общее ядро (`deck_state`), как у egui.
+fn deck_looks(config: &Config, items: &[Item], snapshot: &DeckSnapshot, now: i64) -> Vec<ds::Look> {
+    items
+        .iter()
+        .map(|item| {
+            let bin = item.bin.as_deref().unwrap_or_default();
+            let presets = config.project(&item.project).presets;
+            let godot_copies: Vec<ds::Copy> = snapshot
+                .engines
+                .get(&item.project)
+                .and_then(|e| e.export.as_deref())
+                .and_then(|exe| exe.file_stem())
+                .map(|stem| {
+                    let stem = stem.to_string_lossy().to_lowercase();
+                    snapshot
+                        .godot_copies
+                        .iter()
+                        .filter(|c| {
+                            c.path
+                                .as_deref()
+                                .and_then(|p| p.file_stem())
+                                .is_some_and(|s| s.to_string_lossy().to_lowercase() == stem)
+                        })
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
+            ds::look(&ds::LookInput {
+                item,
+                presets: &presets,
+                chosen_name: config.deck.profile.get(&item.key).map(String::as_str),
+                installed: snapshot.installed.get(bin),
+                install_root: snapshot
+                    .installed
+                    .get(bin)
+                    .map_or_else(|| PathBuf::from("Programs").join(bin), |i| i.root.clone()),
+                target_dir: snapshot.targets.get(&item.project).cloned(),
+                built_label: snapshot.built.get(bin).cloned(),
+                copies: snapshot.copies.get(bin).map_or(&[], Vec::as_slice),
+                tracked: &snapshot.tracked,
+                release_version: None,
+                godot_found: false,
+                engine: snapshot.engines.get(&item.project).cloned().unwrap_or_default(),
+                godot_copies: &godot_copies,
+                crash_profile: None,
+                self_exe: None,
+                self_pid: 0,
+                self_version: env!("CARGO_PKG_VERSION").to_owned(),
+                now,
+                live: snapshot.live,
+            })
+        })
+        .collect()
+}
+
 /// Разбор аргументов оболочки (чистый, для тестов): путь реального конфига,
 /// переопределения темы/языка на сессию и демо-флаги.
 struct Cli {
@@ -263,6 +532,9 @@ struct ShellView {
     // темы/языка правят его же, второго клона-настроек в оболочке нет.
     config: Config,
     items: Vec<Item>,
+    looks: Vec<ds::Look>,
+    recent: Vec<ds::Recent>,
+    live: bool,
     load_error: Option<String>,
     appearance: Option<gpui::Subscription>,
     section: usize,
@@ -274,17 +546,32 @@ struct ShellView {
     focus_en: FocusHandle,
     focus_sections: Vec<FocusHandle>,
     focus_programs: Vec<FocusHandle>,
+    focus_recent: Vec<FocusHandle>,
 }
 
 impl ShellView {
-    fn with(cx: &mut Context<Self>, config: Config, inputs: Vec<ProjectInput>, load_error: Option<String>) -> Self {
+    fn with(
+        cx: &mut Context<Self>,
+        config: Config,
+        inputs: Vec<ProjectInput>,
+        load_error: Option<String>,
+        snapshot: DeckSnapshot,
+    ) -> Self {
         anvil_core::i18n::set(config.common.language);
         let items = deck_items(&config, &inputs);
+        let looks = deck_looks(&config, &items, &snapshot, anvil_core::i18n::now());
+        // Пустой Пульт в egui «Недавно» не показывает (empty раньше recent) — так же здесь.
+        let recent = if items.is_empty() { Vec::new() } else { ds::recent(&snapshot.recent_runs, &items) };
+        let live = snapshot.live;
         let selected_program = if items.is_empty() { None } else { Some(0) };
         let focus_programs = items.iter().map(|_| tab_stop_handle(cx)).collect();
+        let focus_recent = recent.iter().map(|_| tab_stop_handle(cx)).collect();
         ShellView {
             config,
             items,
+            looks,
+            recent,
+            live,
             load_error,
             appearance: None,
             section: 0,
@@ -296,6 +583,7 @@ impl ShellView {
             focus_en: tab_stop_handle(cx),
             focus_sections: (0..SECTIONS).map(|_| tab_stop_handle(cx)).collect(),
             focus_programs,
+            focus_recent,
         }
     }
 
@@ -402,11 +690,17 @@ impl ShellView {
                         ),
                     ))
                 } else {
-                    let subtitle = anvil_core::i18n::count(
-                        self.items.len(),
-                        ["в списке", "в списке", "в списке"],
-                        ["item", "items"],
-                    );
+                    // Шапка-счётчики — из ядра только при живом снимке: без него
+                    // «0 работает» было бы выдумкой, остаётся только размер списка.
+                    let subtitle = if self.live {
+                        ds::header_line(&self.looks, self.items.len())
+                    } else {
+                        anvil_core::i18n::count(
+                            self.items.len(),
+                            ["в списке", "в списке", "в списке"],
+                            ["item", "items"],
+                        )
+                    };
                     let mut list = div().flex().flex_col().gap(px(sizes::GAP_Y));
                     for group in Group::ALL {
                         let rows: Vec<usize> =
@@ -421,14 +715,28 @@ impl ShellView {
                         ));
                         for index in rows {
                             let item = &self.items[index];
+                            let look = &self.looks[index];
+                            let mut secondary = self.secondary(item);
+                            if !look.state.is_empty() {
+                                secondary.push_str(&format!(" · {}", look.state));
+                            }
+                            if let Some(badge) = &look.badge {
+                                secondary.push_str(&format!(" · {badge}"));
+                            }
+                            // Имя для диктора включает чип (B4): иначе источник виден только цветом.
+                            let chip_text = match &look.chip.1 {
+                                Some(mono) if !look.chip.0.is_empty() => format!("{} {mono}", look.chip.0),
+                                _ => look.chip.0.clone(),
+                            };
+                            let spoken = if chip_text.is_empty() {
+                                format!("{}, {}", item.name, secondary)
+                            } else {
+                                format!("{}, {}, {}", item.name, chip_text, secondary)
+                            };
                             list = list.child(
-                                ListRow::at(
-                                    palette,
-                                    ElementId::named_usize("shell-program", index),
-                                    format!("{}, {}", item.name, self.secondary(item)),
-                                )
+                                ListRow::at(palette, ElementId::named_usize("shell-program", index), spoken)
                                 .label(item.name.clone())
-                                .secondary(self.secondary(item))
+                                .secondary(secondary)
                                 .selected(self.selected_program == Some(index))
                                 .focus(self.focus_programs[index].clone())
                                 .on_click(cx, move |this, _window, cx| {
@@ -440,11 +748,17 @@ impl ShellView {
                     }
                     page = page.child(Note::decorative(palette, subtitle)).child(list);
                     if let Some(item) = self.selected_item() {
+                        let look = self.selected_program.and_then(|i| self.looks.get(i));
+                        let chip = look.map_or_else(String::new, |l| match &l.chip.1 {
+                            Some(mono) if !l.chip.0.is_empty() => format!("{} {mono}", l.chip.0),
+                            _ => l.chip.0.clone(),
+                        });
                         let detail = format!(
-                            "{} · {} · {}",
+                            "{} · {} · {} · {}",
                             anvil_core::deck::group_label(item.group),
                             item.bin.as_deref().unwrap_or(item.kind.label()),
-                            self.chosen_profile_label(item)
+                            self.chosen_profile_label(item),
+                            chip
                         );
                         page = page
                             .child(
@@ -453,16 +767,27 @@ impl ShellView {
                                     .flex_row()
                                     .items_center()
                                     .gap(px(sizes::GAP_X))
-                                    .child(Title::decorative(palette, item.name.clone()))
-                                    .child(Badge::decorative(palette, Tone::Neutral, detail.clone()))
+                                    .child(Title::at(
+                                        palette,
+                                        ElementId::from("shell-selected-title"),
+                                        item.name.clone(),
+                                    ))
+                                    .child(Badge::at(
+                                        palette,
+                                        ElementId::from("shell-selected-detail"),
+                                        detail.clone(),
+                                        Tone::Neutral,
+                                    ))
                                     .child(Mono::decorative(palette, self.secondary(item))),
                             )
-                            .child(Note::decorative(
+                            .child(Note::at(
                                 palette,
+                                ElementId::from("shell-selected-note"),
                                 format!(
-                                    "{}: {}. {}",
+                                    "{}: {}. {} {}",
                                     loc(lang, "Профиль", "Profile"),
                                     self.chosen_profile_label(item),
+                                    look.map_or_else(String::new, |l| format!("{}: {}.", l.state, l.hint)),
                                     loc(
                                         lang,
                                         "данные только для чтения: запуск и сохранение отключены",
@@ -470,6 +795,50 @@ impl ShellView {
                                     )
                                 ),
                             ));
+                    }
+                    if !self.recent.is_empty() {
+                        let mut card = div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(sizes::GAP_Y))
+                            .child(SectionLabel::new(palette, "shell-recent-title", anvil_core::i18n::t("Недавно")));
+                        for (n, row) in self.recent.iter().enumerate() {
+                            // Строка — ListRow: GPUI AccessKit экспонирует интерактивные строки,
+                            // а статичные Label-узлы (Note) в UIA-дерево не попадают (живой дамп).
+                            // Полный текст (когда · кто — что) — имя для диктора (B4).
+                            let spoken = format!("{} · {} — {}", row.when, row.who, row.what);
+                            let mark_color = match row.mark.accent {
+                                Some(accent) => accent_gpui(accent).swatch(palette.dark).text,
+                                None => palette.weak,
+                            };
+                            let tone_word = match row.tone {
+                                Some(ds::RecentTone::Success) => loc(lang, "запущено", "running"),
+                                Some(ds::RecentTone::Danger) => loc(lang, "упал", "crashed"),
+                                None => "",
+                            };
+                            let spoken = if tone_word.is_empty() {
+                                spoken
+                            } else {
+                                format!("{spoken} · {tone_word}")
+                            };
+                            let line = div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(sizes::GAP_X))
+                                .child(Mono::decorative(palette, row.when.clone()))
+                                .child(icon_gpui(row.mark.icon).element(px(16.0), col(mark_color)))
+                                .child(
+                                    div().flex_1().min_w(px(0.0)).child(
+                                        ListRow::at(palette, ElementId::named_usize("shell-recent", n), spoken)
+                                            .label(format!("{} — {}", row.who, row.what))
+                                            .selected(false)
+                                            .focus(self.focus_recent[n].clone()),
+                                    ),
+                                );
+                            card = card.child(line);
+                        }
+                        page = page.child(card);
                     }
                     page
                 }
@@ -628,6 +997,9 @@ fn main() {
     // Реальный режим — только при явном `--config <path>`: конфиг грузит ядро,
     // проекты читает общий локальный источник. Без него — демо в памяти, как раньше.
     // Флаги темы/языка переопределяют файл только на эту сессию и никуда не пишутся.
+    // Живой снимок — только вымышленный демо; реальный режим снимка не имеет
+    // (`live = false`): процессы/установки/историю оболочка не читает и не выдумывает.
+    let snapshot = if cli.config_path.is_some() { DeckSnapshot::default() } else { demo_snapshot() };
     let (mut config, inputs, load_error) = match &cli.config_path {
         Some(path) => {
             let (config, error) = load_real_config(path);
@@ -662,7 +1034,7 @@ fn main() {
                 window_min_size: Some(gpui::size(px(sizes::WINDOW_MIN_W), px(sizes::WINDOW_MIN_H))),
                 ..Default::default()
             },
-            move |_window, cx| cx.new(|cx| ShellView::with(cx, config, inputs, load_error)),
+            move |_window, cx| cx.new(|cx| ShellView::with(cx, config, inputs, load_error, snapshot)),
         )
         .detach_and_log_err(cx);
         cx.activate(true);
@@ -818,5 +1190,40 @@ mod tests {
         let picked = chosen(&list, config.deck.profile.get(&lantern.key).map(String::as_str));
         assert_eq!(picked.args, "--profile test");
         assert_eq!(picked.port, Some(18731));
+    }
+
+    #[test]
+    fn demo_snapshot_drives_core_look_and_recent_t10_t11() {
+        let (config, inputs) = demo_populated();
+        let items = deck_items(&config, &inputs);
+        let snapshot = demo_snapshot();
+        let now = anvil_core::i18n::now();
+        let looks = deck_looks(&config, &items, &snapshot, now);
+        let lantern = looks.iter().zip(&items).find(|(_, i)| i.bin.as_deref() == Some("lantern-desktop")).unwrap().0;
+        // T10-A: своя копия из кода (222) бьёт чужую (111) и установленную builtin.
+        assert_eq!(lantern.chip, ("сборка".into(), Some("deadbeef".into())));
+        assert_eq!(lantern.main, ds::MainAction::Focus(222));
+        assert!(lantern.own);
+        assert!(lantern.state.starts_with("работает"), "{}", lantern.state);
+        let mirage = looks.iter().zip(&items).find(|(_, i)| i.bin.as_deref() == Some("mirage")).unwrap().0;
+        assert_eq!(mirage.chip.0, "установлена");
+        assert_eq!(mirage.state, "работает", "время старта неизвестно — без длительности");
+        // T11: убранный бот — в «Недавно» нейтральным знаком и именем из запуска.
+        let recent = ds::recent(&snapshot.recent_runs, &items);
+        assert_eq!(recent.len(), 4);
+        assert_eq!(recent[0].who, "Lantern · test");
+        assert_eq!(recent[0].tone, Some(ds::RecentTone::Success));
+        let bot = recent.iter().find(|r| r.who == "Lantern Bot").expect("сирота в недавних");
+        assert_eq!(bot.mark, anvil_core::marks::family::neutral(anvil_core::marks::Icon::Window));
+        assert_eq!(bot.tone, None);
+    }
+
+    #[test]
+    fn real_mode_without_snapshot_is_unknown_not_not_installed() {
+        let (config, inputs) = demo_populated();
+        let items = deck_items(&config, &inputs);
+        let looks = deck_looks(&config, &items, &DeckSnapshot::default(), anvil_core::i18n::now());
+        assert!(looks.iter().all(|l| l.chip.0 == "неизвестно" && l.main == ds::MainAction::Nothing));
+        assert!(looks.iter().all(|l| l.state == "Состояние неизвестно"));
     }
 }

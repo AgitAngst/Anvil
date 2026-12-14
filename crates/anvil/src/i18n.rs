@@ -4,8 +4,8 @@
 
 pub use anvil_core::i18n::{
     after_launch, ago, already_running, ask_before_force, at, clock, close_then_force, count, crashed, crashed_at,
-    crashed_short, date, date_at, force_question, from_project, is_english, more_in_forge, not_closed_in, now,
-    on_github, since, source_word, span, started, stop_line, t, uptime, uptime_short, when,
+    crashed_short, date, date_at, force_question, from_project, is_english, more_in_forge, not_closed_in, now, since,
+    source_word, span, stop_line, t, uptime, when,
 };
 
 /// Сменить язык Anvil и набора.

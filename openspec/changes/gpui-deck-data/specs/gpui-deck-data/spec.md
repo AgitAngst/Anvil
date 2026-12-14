@@ -43,6 +43,21 @@ With an explicit `--config <path>` the GPUI shell SHALL read that file once and 
 - **WHEN** the real-mode config path explicitly given does not exist
 - **THEN** roots are empty and the deck is empty — no `guess_root` behaviour and no scan of neighbouring directories (a typo in the path must not become a scan of other projects); no load error is shown and the file is not created. The egui app's first-run guessing in the shared core loader is unchanged.
 
+### Requirement: Shared deck row look and recent runs (T10/T11)
+Both shells SHALL compute the row look (`chip/state/main/port/badge/own`, copy priority own-from-code → tracked → first, chip by the running copy, main action by the instance) and the "Recent" list (top 4 by `ended.unwrap_or(started)`, no filtering by current items, name/profile from the run, neutral Window mark for a missing item) through `anvil_core::deck_state`, fed by shell-collected snapshots. A missing snapshot entirely (`live = false`) SHALL render "unknown" — it SHALL NOT be shown as "not installed" or "not running". Actions themselves (launch, seen, profile save) stay in the egui shell; the core decides nothing executable.
+
+#### Scenario: Own code copy vs installed builtin
+- **WHEN** an installed item has a tracked from-code copy running and another untracked copy present
+- **THEN** the look picks the from-code copy: chip from its run source, main Focus/Journal, port (service only) from the run's profile
+
+#### Scenario: Recent run whose item is gone
+- **WHEN** a run's key is not among the visible items (removed/hidden/missing project)
+- **THEN** the run still appears in Recent with the neutral Window mark and name/profile from the run itself
+
+#### Scenario: No snapshot in GPUI real mode
+- **WHEN** the GPUI shell runs with `--config` (no process/install/history snapshot is read)
+- **THEN** rows show the unknown state with no main action offered, and the header shows no running counters
+
 ### Requirement: Theme, language and focus preserved in the shell
 The shell SHALL keep the core `CommonSettings` semantics: `System` follows the GPUI window appearance, explicit `Light`/`Dark` wins, RU/EN switch immediately (core dictionary at the shell boundary), and Tab stops and their cycle are unchanged from before this step.
 
