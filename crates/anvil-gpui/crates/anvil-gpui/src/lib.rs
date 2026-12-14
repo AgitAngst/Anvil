@@ -10,21 +10,25 @@
 
 pub mod a11y;
 pub mod buttons;
+pub mod choice;
 pub mod icons;
 pub mod kbd;
 pub mod lang;
 pub mod motion;
 pub mod palette;
 pub mod progress;
+pub mod rows;
 pub mod sizes;
 pub mod switch;
 pub mod types;
 pub mod typography;
 
-pub use buttons::Button;
+pub use buttons::{Button, IconButton};
+pub use choice::{Segmented, SegmentedOption, TabOption, Tabs};
 pub use icons::Icon;
 pub use kbd::{Kbd, KbdCombo};
 pub use lang::{Lang, system_language, tr};
 pub use progress::{Progress, Spinner};
+pub use rows::ListRow;
 pub use switch::Switch;
 pub use types::{Kind, ThemeChoice, Tone};

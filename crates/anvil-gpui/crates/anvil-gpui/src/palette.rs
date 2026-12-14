@@ -210,6 +210,21 @@ impl Palette {
             | (mix(soft(color.g), chan(self.card.g) as f32) << 8)
             | mix(soft(color.b), chan(self.card.b) as f32))
     }
+
+    /// Тень всплывающего слоя — та же, что `popup_shadow()` в `anvil-ui` и в
+    /// `docs/STYLE.md`: сдвиг вниз 8, размытие 24, распространения нет, чёрный
+    /// с прозрачностью 200/255 в тёмной теме и 70/255 в светлой. Производная
+    /// от флага темы, нового токена не вводит.
+    pub fn popup_shadow(&self) -> gpui::BoxShadow {
+        let alpha = if self.dark { 200.0 } else { 70.0 } / 255.0;
+        gpui::BoxShadow {
+            color: Rgba { r: 0.0, g: 0.0, b: 0.0, a: alpha }.into(),
+            offset: gpui::point(gpui::px(0.0), gpui::px(8.0)),
+            blur_radius: gpui::px(24.0),
+            spread_radius: gpui::px(0.0),
+            inset: false,
+        }
+    }
 }
 
 /// Полупрозрачное `top` поверх непрозрачного `under` — каким его видит глаз.
@@ -332,6 +347,24 @@ mod tests {
             assert!(gap(p.border_strong, p.popup) > gap(p.border, p.popup), "dark {dark}: разделитель");
             assert!(gap(p.popup_hover, p.popup) > gap(p.hover, p.popup), "dark {dark}: подсветка");
             assert!(gap(p.popup_hover, p.popup) >= 24, "dark {dark}: подсветка слабее 24 из 765");
+        }
+    }
+
+    /// Тень всплывающего — числа `docs/STYLE.md` и `anvil-ui::popup_shadow()`:
+    /// сдвиг (0, 8), размытие 24, без распространения, чёрный 200/70.
+    #[test]
+    fn popup_shadow_matches_style() {
+        for (dark, alpha) in [(true, 200.0 / 255.0), (false, 70.0 / 255.0)] {
+            let shadow = Palette::new(dark, Accent::BLUE).popup_shadow();
+            assert_eq!(shadow.offset.x, gpui::px(0.0), "dark {dark}");
+            assert_eq!(shadow.offset.y, gpui::px(8.0), "dark {dark}");
+            assert_eq!(shadow.blur_radius, gpui::px(24.0), "dark {dark}");
+            assert_eq!(shadow.spread_radius, gpui::px(0.0), "dark {dark}");
+            assert!(!shadow.inset, "dark {dark}");
+            assert!((shadow.color.a - alpha).abs() < 1e-6, "dark {dark}: альфа тени");
+            assert_eq!(shadow.color.h, 0.0, "dark {dark}: чёрный");
+            assert_eq!(shadow.color.s, 0.0, "dark {dark}");
+            assert_eq!(shadow.color.l, 0.0, "dark {dark}");
         }
     }
 

@@ -42,11 +42,13 @@
 ## 3. Компоненты первого этапа (порядок — `docs/GPUI-KIT.md` §6)
 
 - [ ] 3.1 Текст: `title`, `card_title`, `section_label`, `note`, `mono`, `badge`, `dot`, `kbd` (готов `kbd`)
-- [ ] 3.2 Кнопки: `button`, `button_sized`, `icon_button` — четыре вида, недоступная, имя у кнопки-значка
-  (текстовые кнопки готовы и проверены живым стендом; `icon_button` — следующей партией)
+- [x] 3.2 Кнопки: `button`, `button_sized`, `icon_button` — четыре вида, недоступная, имя у кнопки-значка
+  (текстовые кнопки и кнопка-значок готовы и проверены живым стендом; у значка имя — оно же подсказка)
 - [ ] 3.3 Выбор: `switch` (готов), `toggle`, `segmented`, `segmented_full`; состояния в дереве доступности
+  (готовы `switch`, `segmented`, `segmented_full` столбиком по `.available_width(..)`;
+  отдельной `toggle` нет — её роль закрывает `switch`)
 - [ ] 3.4 Навигация: `tabs`, `list_row`, `nav_item`, `nav_rows`, `chrome::side_panel` (260), `chrome::status_bar`
-  (38); выбор виден и без цвета
+  (38); выбор виден и без цвета (готовы `tabs` и `list_row`; `nav_item`, `nav_rows` и каркас `chrome` — нет)
 - [ ] 3.5 Поля: `search_field`, `search_field_with_id`, поле ввода на `EntityInputHandler` (IME, вставка,
   выделение, фокус по имени)
 - [ ] 3.6 Слой попапа и меню: позиционирование (правый край по кнопке, вниз или вверх, в пределах окна),

@@ -6,7 +6,8 @@
 //! (`crates/anvil-ui/src/widgets.rs`) и в `docs/STYLE.md`: высота 30
 //! ([`sizes::CONTROL_H`]), радиус 6 ([`sizes::RADIUS_CONTROL`]), отступы по
 //! бокам 12, рамка фокуса 2 px `accent_text`, текст 14 (у главной кнопки —
-//! полужирным). Значок в кнопке и `split_button` — следующий шаг, их здесь нет.
+//! полужирным). Кнопка-значок — [`IconButton`]; значок внутри текстовой
+//! кнопки и `split_button` — следующий шаг, их здесь нет.
 //!
 //! Семантика — по построению, как требует `docs/GPUI-KIT.md` §3.1 и
 //! [`crate::a11y`]: конструкторы [`Button::primary`] и им подобные принимают
@@ -65,9 +66,12 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui::prelude::*;
-use gpui::{AccessibleAction, App, ClickEvent, Context, ElementId, FocusHandle, Rgba, Role, SharedString, Window, div};
+use gpui::{
+    AccessibleAction, AnyView, App, ClickEvent, Context, ElementId, FocusHandle, Rgba, Role, SharedString, Window, div,
+};
 
 use crate::a11y::{Semantics, button_semantics};
+use crate::icons::Icon;
 use crate::palette::Palette;
 use crate::sizes;
 use crate::types::Kind;
@@ -83,6 +87,20 @@ const PAD_X: f32 = 12.0;
 /// иначе одно нажатие срабатывало бы дважды (проверено живым стендом).
 /// Invoke из дерева доступности зовёт то же ядро напрямую.
 type CoreHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+fn identity_id(identity: &Identity) -> ElementId {
+    match identity {
+        Identity::Static(semantics) => ElementId::from(semantics.id().unwrap_or_default()),
+        Identity::Owned { id, .. } => id.clone(),
+    }
+}
+
+fn identity_name(identity: &Identity) -> SharedString {
+    match identity {
+        Identity::Static(semantics) => SharedString::from(semantics.name().unwrap_or_default()),
+        Identity::Owned { name, .. } => name.clone(),
+    }
+}
 
 /// Личность кнопки: статическая пара ([`Semantics`]) или списочная —
 /// составной стабильный [`ElementId`] и владеющее имя. Оба пути дальше идут
@@ -137,19 +155,13 @@ impl Button {
 
     /// Узел кнопки: статический `id` как есть, списочный — составной.
     fn element_id(&self) -> ElementId {
-        match &self.identity {
-            Identity::Static(semantics) => ElementId::from(semantics.id().unwrap_or_default()),
-            Identity::Owned { id, .. } => id.clone(),
-        }
+        identity_id(&self.identity)
     }
 
     /// Имя для диктора: статическое или владеющее — вызывающему безразлично,
     /// рендер передаёт его в `button_semantics` как `&str`.
     fn accessible_name(&self) -> SharedString {
-        match &self.identity {
-            Identity::Static(semantics) => SharedString::from(semantics.name().unwrap_or_default()),
-            Identity::Owned { name, .. } => name.clone(),
-        }
+        identity_name(&self.identity)
     }
 
     /// Главная кнопка экрана (одна на экран), заливка акцентом, полужирная.
@@ -437,6 +449,236 @@ impl RenderOnce for Button {
     }
 }
 
+/// Подсказка кнопки-значка: имя для диктора — её же подсказка по умолчанию
+/// (`docs/STYLE.md`: «только с подсказкой (`hint`): она же имя для диктора»),
+/// переопределяется `.tooltip(...)`. Вид маленький и глупый: всплывающий слой
+/// (`popup` + `border_strong`, радиус карточки), палитру несёт с собой.
+struct HintView {
+    text: SharedString,
+    palette: Palette,
+}
+
+impl Render for HintView {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .bg(col(self.palette.popup))
+            .shadow(vec![self.palette.popup_shadow()])
+            .border_1()
+            .border_color(col(self.palette.border_strong))
+            .rounded(sizes::px(sizes::RADIUS_CARD))
+            .px(sizes::px(sizes::GAP_X))
+            .py(sizes::px(sizes::GAP_Y))
+            .font(crate::typography::BODY.font())
+            .text_size(crate::typography::BODY.size_px())
+            .text_color(col(self.palette.text))
+            .child(self.text.clone())
+    }
+}
+
+/// Цвета значка кнопки-значка: обычный и (только у включённой) под курсором.
+/// Под курсором значок в `anvil-ui` светлеет до `text`, а у нас значок —
+/// canvas с запечённым цветом, поэтому hover-цвет рисуется вторым слоем,
+/// проявляемым `group_hover` поopacity (см. рендер): без слушателей,
+/// без состояния и без перерисовки от приложения — только стиль GPUI.
+fn icon_colors(palette: &Palette, enabled: bool) -> (Rgba, Option<Rgba>) {
+    let normal = resolve(Kind::Ghost, palette, State::Normal, enabled).fg;
+    let hover = if enabled { Some(resolve(Kind::Ghost, palette, State::Hover, true).fg) } else { None };
+    (normal, hover)
+}
+
+/// Группа hover-слоя значка: имя выводится из `id` кнопки, поэтому слои
+/// разных кнопок не подсвечиваются чужим наведением, а одна и та же кнопка
+/// между кадрами сохраняет группу (идентичность `id` стабильна по построению).
+fn icon_group_name(id: &ElementId) -> SharedString {
+    SharedString::from(format!("icon-button-{id}"))
+}
+
+/// Квадратная кнопка-значок 30×30: только с именем-подсказкой, значок 17
+/// ([`sizes::ICON_BUTTON`]) по центру. Вид — как тихая текстовая кнопка
+/// ([`Kind::Ghost`]): без фона до наведения, значок `weak`; отключённая —
+/// плоская, значок `faint`, без фокуса и обработчиков. Активация — та же,
+/// что у [`Button`]: клик GPUI (мышь и синтезированная клавиатура одним
+/// путём) и Invoke, собственного обработчика клавиш нет.
+#[derive(gpui::IntoElement)]
+pub struct IconButton {
+    identity: Identity,
+    icon: Icon,
+    palette: Palette,
+    hint: Option<SharedString>,
+    disabled: bool,
+    focus: Option<FocusHandle>,
+    handler: Option<CoreHandler>,
+}
+
+impl IconButton {
+    /// Кнопка-значок с обязательными палитрой, `id` и именем; имя — оно же
+    /// подсказка по умолчанию.
+    pub fn new(palette: Palette, id: &'static str, icon: Icon, name: &'static str) -> IconButton {
+        IconButton::from_identity(Identity::Static(Semantics::interactive(id, name)), icon, palette)
+    }
+
+    /// Списочная кнопка-значок: составной стабильный `id`
+    /// ([`ElementId::named_usize`] или строковый ключ) и владеющее имя —
+    /// как у [`Button::at`], без утечек.
+    pub fn at(palette: Palette, id: ElementId, icon: Icon, name: impl Into<SharedString>) -> IconButton {
+        IconButton::from_identity(Identity::Owned { id, name: name.into() }, icon, palette)
+    }
+
+    fn from_identity(identity: Identity, icon: Icon, palette: Palette) -> IconButton {
+        IconButton { identity, icon, palette, hint: None, disabled: false, focus: None, handler: None }
+    }
+
+    fn element_id(&self) -> ElementId {
+        identity_id(&self.identity)
+    }
+
+    fn accessible_name(&self) -> SharedString {
+        identity_name(&self.identity)
+    }
+
+    /// Подсказка при наведении. Без вызова подсказкой служит имя для диктора;
+    /// имя при этом не меняется — подсказка отдельна, имя обязательно.
+    pub fn tooltip(mut self, hint: impl Into<SharedString>) -> IconButton {
+        self.hint = Some(hint.into());
+        self
+    }
+
+    /// Текст подсказки сейчас: переопределение или имя для диктора.
+    fn hint_text(&self) -> SharedString {
+        self.hint.clone().unwrap_or_else(|| self.accessible_name())
+    }
+
+    /// Отключённая: без фокуса, без Tab, без курсора-руки и без обработчиков;
+    /// подсказка при наведении остаётся, узел с ролью и именем — тоже.
+    pub fn disabled(mut self, disabled: bool) -> IconButton {
+        self.disabled = disabled;
+        self
+    }
+
+    /// Ручка фокуса с остановкой Tab из состояния вида — как у [`Button::focus`].
+    pub fn focus(mut self, focus: FocusHandle) -> IconButton {
+        self.focus = Some(focus);
+        self
+    }
+
+    /// Тот же обработчик, что у [`Button::on_click`]: одно ядро на клик,
+    /// синтезированную клавиатуру GPUI и Invoke.
+    pub fn on_click<V>(
+        mut self,
+        cx: &Context<V>,
+        handler: impl FnMut(&mut V, &mut Window, &mut Context<V>) + 'static,
+    ) -> IconButton
+    where
+        V: 'static,
+    {
+        let handler = Rc::new(RefCell::new(handler));
+        let core = cx.listener(move |view, _event, window, cx| {
+            handler.borrow_mut()(view, window, cx);
+        });
+        self.handler = Some(Rc::new(core));
+        self
+    }
+}
+
+impl RenderOnce for IconButton {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        debug_assert!(
+            self.disabled || self.focus.is_some(),
+            "кнопка-значок {} без ручки фокуса: фокус хранится в состоянии вида, передайте .focus(tab_stop_handle(cx))",
+            self.element_id()
+        );
+        let palette = self.palette;
+        let enabled = !self.disabled;
+        let base = resolve(Kind::Ghost, &palette, State::Normal, enabled);
+
+        let id = self.element_id();
+        let name = self.accessible_name();
+        debug_assert!(!name.is_empty(), "кнопка-значок без имени для диктора");
+        let mut element = div().id(id.clone());
+        element = match (&self.focus, enabled) {
+            (Some(focus), true) => button_semantics(element, &name, focus),
+            _ => element.role(Role::Button).aria_label(name),
+        };
+
+        // Значок: обычный слой всегда; hover-слой (цвет `text`) поверх — только
+        // у включённой кнопки и только пока её группа под курсором. Никаких
+        // слушателей и состояния: проявлений — стиль GPUI, как подложка hover.
+        let (icon_fg, icon_hover_fg) = icon_colors(&palette, enabled);
+        let mut icon_stack = div()
+            .relative()
+            .w(sizes::px(sizes::ICON_BUTTON))
+            .h(sizes::px(sizes::ICON_BUTTON))
+            .child(self.icon.element(sizes::px(sizes::ICON_BUTTON), col(icon_fg)));
+        if let Some(hover_fg) = icon_hover_fg {
+            icon_stack = icon_stack.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .opacity(0.0)
+                    .group_hover(icon_group_name(&id), |style| style.opacity(1.0))
+                    .child(self.icon.element(sizes::px(sizes::ICON_BUTTON), col(hover_fg))),
+            );
+        }
+
+        element = element
+            .w(sizes::px(sizes::CONTROL_H))
+            .h(sizes::px(sizes::CONTROL_H))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(sizes::px(sizes::RADIUS_CONTROL))
+            .border_1()
+            .border_color(col(base.border.unwrap_or(TRANSPARENT)))
+            .child(icon_stack);
+        if let Some(fill) = base.fill {
+            element = element.bg(col(fill));
+        }
+
+        if enabled {
+            let hovered = resolve(Kind::Ghost, &palette, State::Hover, true);
+            let pressed = resolve(Kind::Ghost, &palette, State::Pressed, true);
+            // Группа hover-слоя значка — по этой кнопке, не общая по окну.
+            element = element.group(icon_group_name(&self.element_id()));
+            element = element
+                .cursor_pointer()
+                .hover(move |style| {
+                    let style = match hovered.fill {
+                        Some(fill) => style.bg(col(fill)),
+                        None => style,
+                    };
+                    style.border_color(col(hovered.border.unwrap_or(TRANSPARENT)))
+                })
+                .active(move |style| {
+                    let style = match pressed.fill {
+                        Some(fill) => style.bg(col(fill)),
+                        None => style,
+                    };
+                    style.border_color(col(pressed.border.unwrap_or(TRANSPARENT)))
+                })
+                .focus_visible(move |style| style.border_2().border_color(col(palette.accent_text)));
+        }
+
+        // Подсказка — всегда (имя для диктора — её же текст по умолчанию): у
+        // отключённой подсказка объясняет действие не хуже включённой.
+        let hint = self.hint_text();
+        element =
+            element.tooltip(move |_window, cx| AnyView::from(cx.new(|_cx| HintView { text: hint.clone(), palette })));
+
+        if fires(enabled, self.handler.is_some()) {
+            // `fires` гарантирует обработчик; клавишного обработчика здесь нет:
+            // Enter/Space синтезирует тот же клик сам GPUI, Invoke зовёт ядро.
+            let handler = self.handler.clone().expect("fires без обработчика не срабатывает");
+            let on_click = Rc::clone(&handler);
+            element = element.on_click(move |event, window, cx| on_click(event, window, cx));
+            element = element.on_a11y_action(AccessibleAction::Click, move |_data, window, cx| {
+                handler(&ClickEvent::default(), window, cx);
+            });
+        }
+
+        element
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -613,5 +855,78 @@ mod tests {
             Button::primary_at(p, ElementId::named_usize("row", 3), format!("Запуск {n}", n = 3)).label("Запуск");
         assert_eq!(&*relabeled.accessible_name(), "Запуск 3", "имя не выводится из подписи");
         assert_eq!(&*relabeled.label, "Запуск");
+    }
+
+    #[test]
+    fn icon_button_name_is_the_hint_by_default() {
+        let p = Palette::new(false, Accent::default());
+        let button = IconButton::new(p, "refresh", Icon::Refresh, "Обновить");
+        assert_eq!(&*button.accessible_name(), "Обновить");
+        assert_eq!(&*button.hint_text(), "Обновить", "подсказка по умолчанию — имя для диктора");
+        assert_eq!(button.element_id(), ElementId::from("refresh"));
+        assert_eq!(button.icon, Icon::Refresh);
+        let with_hint = IconButton::new(p, "gear", Icon::Gear, "Настройки").tooltip("Настройки · Ctrl+,");
+        assert_eq!(&*with_hint.accessible_name(), "Настройки", "имя не меняется от подсказки");
+        assert_eq!(&*with_hint.hint_text(), "Настройки · Ctrl+,");
+    }
+
+    #[test]
+    fn icon_button_list_rows_and_disabled() {
+        let p = Palette::new(true, Accent::default());
+        let first = IconButton::at(p, ElementId::named_usize("row-tools", 0), Icon::Search, "Поиск");
+        let second = IconButton::at(
+            p,
+            ElementId::named_usize("row-tools", 1),
+            Icon::Search,
+            format!("Поиск {name}", name = "по проекту"),
+        );
+        assert_ne!(first.element_id(), second.element_id());
+        assert_eq!(
+            first.element_id(),
+            IconButton::at(p, ElementId::named_usize("row-tools", 0), Icon::Gear, "Ещё").element_id(),
+            "id строки стабилен между кадрами"
+        );
+        assert_eq!(&*second.hint_text(), "Поиск по проекту", "владельческое имя без утечек — оно же подсказка");
+
+        // Отключённая кнопка-значок: тихая подложка, значок faint, активации нет
+        // (тот же предикат fires, что у текстовых кнопок).
+        let disabled = IconButton::new(p, "search-off", Icon::Search, "Поиск").disabled(true);
+        assert!(disabled.disabled);
+        assert!(!fires(!disabled.disabled, true));
+        for dark in [true, false] {
+            let palette = Palette::new(dark, Accent::default());
+            let style = resolve(Kind::Ghost, &palette, State::Normal, false);
+            assert_eq!(style.fill, None);
+            assert_eq!(style.fg, palette.faint);
+            let normal = resolve(Kind::Ghost, &palette, State::Normal, true);
+            assert_eq!(normal.fg, palette.weak, "включённый значок — weak, как в anvil-ui");
+        }
+        // Размер по STYLE: кнопка 30, значок 17.
+        assert_eq!(sizes::CONTROL_H, 30.0);
+        assert_eq!(sizes::ICON_BUTTON, 17.0);
+    }
+
+    #[test]
+    fn icon_hover_layer_colors_and_group() {
+        // Включённая: обычный значок weak, hover-слой — text (как icon_button
+        // в anvil-ui: под курсором и нажатый значок светлеет до text).
+        // Отключённая: единственный слой faint, hover-слоя нет вовсе.
+        for dark in [true, false] {
+            let p = Palette::new(dark, Accent::default());
+            assert_eq!(icon_colors(&p, true), (p.weak, Some(p.text)), "dark {dark}");
+            assert_eq!(icon_colors(&p, false), (p.faint, None), "dark {dark}");
+            assert_eq!(
+                resolve(Kind::Ghost, &p, State::Pressed, true).fg,
+                p.text,
+                "dark {dark}: нажатый значок не темнее hover"
+            );
+        }
+        // Группа hover-слоя — по id кнопки: чужая кнопка слой не проявит,
+        // та же кнопка между кадрами группу сохраняет.
+        let first = ElementId::named_usize("row-tools", 0);
+        let second = ElementId::named_usize("row-tools", 1);
+        assert_ne!(icon_group_name(&first), icon_group_name(&second));
+        assert_eq!(icon_group_name(&first), icon_group_name(&first.clone()));
+        assert_ne!(icon_group_name(&first), icon_group_name(&ElementId::from("row-tools")));
     }
 }

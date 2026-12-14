@@ -13,7 +13,8 @@
 //! `cargo run --example buttons -- --dark --en`
 
 use anvil_gpui::a11y::{FocusNext, FocusPrev, Semantics, button_semantics, install_tab_cycle, tab_stop_handle};
-use anvil_gpui::buttons::Button;
+use anvil_gpui::buttons::{Button, IconButton};
+use anvil_gpui::icons::Icon;
 use anvil_gpui::motion::apply_system_motion;
 use anvil_gpui::palette::{Accent, Palette};
 use anvil_gpui::types::Kind;
@@ -26,22 +27,26 @@ fn col(color: gpui::Rgba) -> gpui::Hsla {
     color.into()
 }
 
-/// Сколько кнопок-демо: четыре вида и отключённая.
+/// Сколько текстовых кнопок-демо: четыре вида и отключённая.
 const BUTTONS: usize = 5;
+/// Сколько кнопок-значков-демо: обычная, с подсказкой и отключённая.
+const ICON_BUTTONS: usize = 3;
+/// Все слоты счётчиков: текстовые кнопки, затем значковые.
+const SLOTS: usize = BUTTONS + ICON_BUTTONS;
 
 /// Окно примера: тема, язык, счётчики нажатий и ручки фокуса в состоянии вида.
 struct ButtonsView {
     choice: ThemeChoice,
     lang: Lang,
     /// Счётчик активаций по кнопкам: мышь, Enter, Space и Invoke пишут сюда.
-    counts: [u32; BUTTONS],
+    counts: [u32; SLOTS],
     /// Какая кнопка нажалась последней (индекс в `counts`).
     last: Option<usize>,
     focus_light: FocusHandle,
     focus_dark: FocusHandle,
     focus_ru: FocusHandle,
     focus_en: FocusHandle,
-    focus_buttons: [FocusHandle; BUTTONS],
+    focus_buttons: [FocusHandle; SLOTS],
 }
 
 impl ButtonsView {
@@ -49,7 +54,7 @@ impl ButtonsView {
         ButtonsView {
             choice,
             lang,
-            counts: [0; BUTTONS],
+            counts: [0; SLOTS],
             last: None,
             focus_light: tab_stop_handle(cx),
             focus_dark: tab_stop_handle(cx),
@@ -121,7 +126,18 @@ fn button_name(lang: Lang, index: usize) -> &'static str {
         1 => tr(lang, "Отмена"),
         2 => tr(lang, "Подробнее"),
         3 => tr(lang, "Удалить"),
-        _ => tr(lang, "Недоступна"),
+        4 => tr(lang, "Недоступна"),
+        5 => tr(lang, "Обновить"),
+        6 => tr(lang, "Настройки"),
+        _ => tr(lang, "Поиск"),
+    }
+}
+
+fn icon_button_id(index: usize) -> &'static str {
+    match index {
+        0 => "icon-refresh",
+        1 => "icon-gear",
+        _ => "icon-search-disabled",
     }
 }
 
@@ -247,7 +263,7 @@ impl Render for ButtonsView {
             );
 
         let mut row = div().flex().flex_row().items_center().flex_wrap().gap(px(sizes::GAP_X));
-        for (index, count) in counts.iter().enumerate() {
+        for (index, count) in counts.iter().take(BUTTONS).enumerate() {
             let name = button_name(lang, index);
             // Динамическая подпись со счётчиком: владеющая строка из format!,
             // имя для диктора остаётся статическим ключом словаря.
@@ -258,6 +274,20 @@ impl Render for ButtonsView {
                 .disabled(index == BUTTONS - 1)
                 .on_click(cx, move |this, _window, cx| this.press(index, cx));
             row = row.child(button);
+        }
+
+        // Кнопки-значки: имя — оно же подсказка при наведении; счётчики общие
+        // с текстовыми (слоты BUTTONS..SLOTS), отключённая не нажимается.
+        let mut icon_row = div().flex().flex_row().items_center().flex_wrap().gap(px(sizes::GAP_X));
+        let icons = [Icon::Refresh, Icon::Gear, Icon::Search];
+        for (index, icon) in icons.iter().enumerate() {
+            let slot = BUTTONS + index;
+            let name = button_name(lang, slot);
+            let button = IconButton::new(palette, icon_button_id(index), *icon, name)
+                .focus(self.focus_buttons[slot].clone())
+                .disabled(index == ICON_BUTTONS - 1)
+                .on_click(cx, move |this, _window, cx| this.press(slot, cx));
+            icon_row = icon_row.child(button);
         }
 
         let last_now = match self.last {
@@ -282,6 +312,14 @@ impl Render for ButtonsView {
             .gap(px(sizes::GAP_CARDS))
             .bg(col(palette.bg))
             .child(row)
+            .child(
+                div()
+                    .font(typography::NOTE.font())
+                    .text_size(typography::NOTE.size_px())
+                    .text_color(col(palette.weak))
+                    .child(tr(lang, "Кнопки-значки").to_owned()),
+            )
+            .child(icon_row)
             .child(
                 div()
                     .flex()
@@ -352,21 +390,26 @@ impl Render for ButtonsView {
 }
 
 fn main() {
-    // Стартовые тема и язык для снимков и ручных прогонов: --light/--dark, --ru/--en.
+    // Стартовые тема и язык для снимков и ручных прогонов: --light/--dark, --ru/--en, --reduced.
     let mut choice = ThemeChoice::Dark;
     let mut lang = system_language();
+    let mut reduced_flag = false;
     for arg in std::env::args().skip(1) {
         match arg.as_str() {
             "--light" => choice = ThemeChoice::Light,
             "--dark" => choice = ThemeChoice::Dark,
             "--ru" => lang = Lang::Ru,
             "--en" => lang = Lang::En,
+            "--reduced" => reduced_flag = true,
             other => eprintln!("unknown argument: {other}"),
         }
     }
     application().run(move |cx: &mut App| {
         install_tab_cycle(cx);
         apply_system_motion(cx);
+        if reduced_flag {
+            cx.set_reduce_motion(true);
+        }
 
         let bounds = gpui::Bounds::centered(None, gpui::size(px(sizes::WINDOW_W), px(sizes::WINDOW_H)), cx);
         cx.open_window(
