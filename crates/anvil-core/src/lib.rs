@@ -1,5 +1,6 @@
 //! Общее ядро Anvil без egui: им пользуются egui-приложение (`crates/anvil`)
-//! и GPUI-оболочка. Здесь только данные, язык, настройки и модель Пульта;
+//! и GPUI-оболочка. Здесь данные, язык, настройки, модель Пульта и общий
+//! локальный источник проектов/метаданных (`source`/`meta`, только чтение);
 //! рисование, окно и фоновые потоки остаются в оболочках.
 
 pub mod config;
@@ -9,7 +10,9 @@ pub mod i18n;
 pub mod lang;
 pub mod machine;
 pub mod marks;
+pub mod meta;
 pub mod sections;
+pub mod source;
 pub mod theme;
 pub mod wake;
 

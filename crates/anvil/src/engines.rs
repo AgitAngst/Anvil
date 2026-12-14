@@ -67,21 +67,16 @@ fn godot(dir: &Path) -> Info {
 
 fn unity(dir: &Path) -> Info {
     let text = std::fs::read_to_string(dir.join("ProjectSettings").join("ProjectVersion.txt")).unwrap_or_default();
-    let version = text
-        .lines()
-        .find_map(|l| l.trim().strip_prefix("m_EditorVersion:"))
-        .map(|v| v.trim().to_owned())
-        .filter(|v| !v.is_empty());
+    let version = anvil_core::source::unity_version(&text);
     let open = dir.join("Temp").join("UnityLockfile").exists();
     let editor = version.as_deref().and_then(unity_editor);
     Info { engine: Engine::Unity, version, export: None, exported_at: None, open, editor, render: None, size: None }
 }
 
 /// Версия Godot из `config/features=PackedStringArray("4.7", "Forward Plus")` — первый элемент,
-/// похожий на номер версии.
+/// похожий на номер версии. Парсинг общий с ядром (`anvil_core::source`).
 fn godot_version(project: &str) -> Option<String> {
-    let line = project.lines().find(|l| l.trim_start().starts_with("config/features="))?;
-    line.split('"').skip(1).step_by(2).find(|v| v.chars().next().is_some_and(|c| c.is_ascii_digit())).map(str::to_owned)
+    anvil_core::source::godot_version(project)
 }
 
 /// `export_path` первого пресета под Windows (`platform="Windows Desktop"`), путь относительно проекта.

@@ -10,21 +10,24 @@
 //! набора `anvil-gpui` они переводятся только на виджетах, рядом с рендером.
 //!
 //! Список Пульта строится общим источником обеих оболочек
-//! (`anvil_core::deck::items_from_inputs` + `ordered_items`): egui-оболочка
-//! подаёт в него уже прочитанные находки `worker`/`registry`, а здесь —
-//! только вымышленные демо-входы и демо-`Config` в памяти. Оболочка ничего
-//! не читает с диска (реальный `anvil.toml` не открывается), не сохраняет и
-//! ничего не запускает — только показывает. Настоящие данные придут, когда
-//! живой источник проектов переедет в ядро отдельными этапами.
+//! (`anvil_core::deck::items_from_inputs` + `ordered_items`).
+//!
+//! Режимы: по умолчанию — демо (вымышленные входы и `Config` в памяти,
+//! `--demo-empty` — пустой Пульт). `--config <path>` — реальный read-only режим:
+//! настройки грузит общий загрузчик ядра, проекты и сведения читает общий
+//! локальный источник (`anvil_core::source`: скан папок, `cargo metadata`
+//! без сети, версии движков с диска). Оболочка не сохраняет настройки и ничего
+//! не запускает; битый файл показывает ошибку и стартует с defaults ядра,
+//! отсутствующий — с defaults (как egui при первом запуске).
 //!
 //! Только опубликованные компоненты набора `anvil-gpui`: виджеты не копируются.
 //!
-//! `cargo run -p anvil-gpui-shell -- [--system|--light|--dark] [--ru|--en] [--demo|--demo-empty]`
+//! `cargo run -p anvil-gpui-shell -- [--system|--light|--dark] [--ru|--en] [--demo|--demo-empty] [--config <path>]`
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use anvil_core::config::{CommonSettings, Config, DeckSettings, Preset, ProjectSettings};
+use anvil_core::config::{Config, DeckSettings, Preset, ProjectSettings};
 use anvil_core::deck::{
     BinInput, Group, Item, Kind, ProjectInput, chosen, items_from_inputs, key, ordered_items, profiles,
 };
@@ -94,9 +97,10 @@ fn same_path(a: &Path, b: &Path) -> bool {
     norm(a) == norm(b)
 }
 
-/// Предметы демо: скрытые проекты вырезаны (как `App::visible` в egui),
-/// дальше — общий источник ядра и порядок по `DeckSettings` демо-конфига.
-fn demo_items(config: &Config, inputs: &[ProjectInput]) -> Vec<Item> {
+/// Предметы Пульта: скрытые проекты вырезаны (как `App::visible` в egui;
+/// реальный источник ядра уже сделал это — повторно безвредно),
+/// дальше — общий источник ядра и порядок по `DeckSettings` конфига.
+fn deck_items(config: &Config, inputs: &[ProjectInput]) -> Vec<Item> {
     let visible: Vec<&ProjectInput> =
         inputs.iter().filter(|p| !config.hidden.iter().any(|h| same_path(h, &p.path))).collect();
     ordered_items(&items_from_inputs(visible), &config.deck)
@@ -190,12 +194,62 @@ fn demo_populated() -> (Config, Vec<ProjectInput>) {
     (config, inputs)
 }
 
+/// Разбор аргументов оболочки (чистый, для тестов): путь реального конфига,
+/// переопределения темы/языка на сессию и демо-флаги.
+struct Cli {
+    config_path: Option<PathBuf>,
+    theme: Option<anvil_core::ThemeChoice>,
+    language: Option<anvil_core::Lang>,
+    demo_empty: bool,
+    unknown: Vec<String>,
+}
+
+fn parse_cli(args: &[String]) -> Cli {
+    let mut cli = Cli { config_path: None, theme: None, language: None, demo_empty: false, unknown: Vec::new() };
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--config" => {
+                cli.config_path = args.get(i + 1).filter(|v| !v.starts_with("--")).map(PathBuf::from);
+                if cli.config_path.is_some() {
+                    i += 1;
+                }
+            }
+            s if s.starts_with("--config=") => {
+                let value = &s["--config=".len()..];
+                if !value.is_empty() {
+                    cli.config_path = Some(PathBuf::from(value));
+                }
+            }
+            "--light" => cli.theme = Some(anvil_core::ThemeChoice::Light),
+            "--dark" => cli.theme = Some(anvil_core::ThemeChoice::Dark),
+            "--system" => cli.theme = Some(anvil_core::ThemeChoice::System),
+            "--ru" => cli.language = Some(anvil_core::Lang::Ru),
+            "--en" => cli.language = Some(anvil_core::Lang::En),
+            "--demo" => {}
+            "--demo-empty" => cli.demo_empty = true,
+            other => cli.unknown.push(other.to_owned()),
+        }
+        i += 1;
+    }
+    cli
+}
+
+/// Реальный конфиг с диска: общий загрузчик ядра. Файл не пишется никогда;
+/// битый — default + текст ошибки, отсутствующий — default без ошибки.
+fn load_real_config(path: &Path) -> (Config, Option<String>) {
+    let (config, error, _migrated) = anvil_core::config::load(path);
+    (config, error)
+}
+
 const SECTIONS: usize = Section::ALL.len();
 
 struct ShellView {
+    // Единственный источник настроек — `config.common` (L1 ревью): переключения
+    // темы/языка правят его же, второго клона-настроек в оболочке нет.
     config: Config,
-    settings: CommonSettings,
     items: Vec<Item>,
+    load_error: Option<String>,
     appearance: Option<gpui::Subscription>,
     section: usize,
     selected_program: Option<usize>,
@@ -209,15 +263,15 @@ struct ShellView {
 }
 
 impl ShellView {
-    fn with(cx: &mut Context<Self>, config: Config, inputs: Vec<ProjectInput>) -> Self {
+    fn with(cx: &mut Context<Self>, config: Config, inputs: Vec<ProjectInput>, load_error: Option<String>) -> Self {
         anvil_core::i18n::set(config.common.language);
-        let items = demo_items(&config, &inputs);
+        let items = deck_items(&config, &inputs);
         let selected_program = if items.is_empty() { None } else { Some(0) };
         let focus_programs = items.iter().map(|_| tab_stop_handle(cx)).collect();
         ShellView {
-            settings: config.common.clone(),
             config,
             items,
+            load_error,
             appearance: None,
             section: 0,
             selected_program,
@@ -233,22 +287,22 @@ impl ShellView {
 
     /// Язык для виджетов набора и локальных строк оболочки.
     fn lang(&self) -> GpuiLang {
-        lang_gpui(self.settings.language)
+        lang_gpui(self.config.common.language)
     }
 
     fn palette(&self, window: &gpui::Window) -> Palette {
         // Акцент Anvil — фиолетовый, как в egui-версии (`app::ACCENT`).
         // Тема ядра: System следует теме окна, явный выбор всегда старше системного.
-        Palette::new(theme_gpui(self.settings.theme).is_dark_in_window(window), Accent::VIOLET)
+        Palette::new(theme_gpui(self.config.common.theme).is_dark_in_window(window), Accent::VIOLET)
     }
 
     fn set_theme(&mut self, theme: anvil_core::ThemeChoice, cx: &mut Context<Self>) {
-        self.settings.theme = theme;
+        self.config.common.theme = theme;
         cx.notify();
     }
 
     fn set_lang(&mut self, lang: anvil_core::Lang, window: &mut Window, cx: &mut Context<Self>) {
-        self.settings.language = lang;
+        self.config.common.language = lang;
         anvil_core::i18n::set(lang);
         window.set_window_title(loc(lang_gpui(lang), "Anvil — оболочка GPUI", "Anvil — GPUI shell"));
         cx.notify();
@@ -307,6 +361,17 @@ impl ShellView {
         page = match self.section {
             0 => {
                 page = page.child(Title::decorative(palette, anvil_core::i18n::t("Пульт")));
+                if let Some(error) = &self.load_error {
+                    let first_line = error.lines().next().unwrap_or(error.as_str());
+                    page = page.child(Badge::decorative(
+                        palette,
+                        Tone::Danger,
+                        format!(
+                            "{}: {first_line}",
+                            loc(lang, "Не удалось прочитать настройки", "Could not read settings")
+                        ),
+                    ));
+                }
                 if self.items.is_empty() {
                     page.child(Note::decorative(
                         palette,
@@ -386,8 +451,8 @@ impl ShellView {
                                     self.chosen_profile_label(item),
                                     loc(
                                         lang,
-                                        "демо-данные только для чтения: запуск и сохранение отключены",
-                                        "read-only demo data: launching and saving are off"
+                                        "данные только для чтения: запуск и сохранение отключены",
+                                        "read-only data: launching and saving are off"
                                     )
                                 ),
                             ));
@@ -424,7 +489,7 @@ impl Render for ShellView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.appearance.is_none() {
             self.appearance =
-                Some(anvil_gpui::observe_system_theme(cx, window, |view| theme_gpui(view.settings.theme)));
+                Some(anvil_gpui::observe_system_theme(cx, window, |view| theme_gpui(view.config.common.theme)));
         }
         let palette = self.palette(window);
         let lang = self.lang();
@@ -450,7 +515,7 @@ impl Render for ShellView {
                                 SegmentedOption::new(GpuiTheme::Light, tr(lang, "Светлая")),
                                 SegmentedOption::new(GpuiTheme::Dark, tr(lang, "Тёмная")),
                             ],
-                            theme_gpui(self.settings.theme),
+                            theme_gpui(self.config.common.theme),
                         )
                         .focus_handles(vec![
                             self.focus_theme_system.clone(),
@@ -501,8 +566,8 @@ impl Render for ShellView {
                         palette,
                         loc(
                             lang,
-                            "Оболочка GPUI: каркас и Пульт на демо-данных ядра — только чтение, экраны разделов — заглушки.",
-                            "GPUI shell: the frame and the Deck on core demo data — read-only, section screens are stubs.",
+                            "Оболочка GPUI: каркас и Пульт на данных ядра — только чтение, экраны разделов — заглушки.",
+                            "GPUI shell: the frame and the Deck on core data — read-only, section screens are stubs.",
                         ),
                     )),
             );
@@ -522,7 +587,7 @@ impl Render for ShellView {
         };
         let status = StatusBar::new(palette, "shell-status-bar", loc(lang, "Строка состояния", "Status bar"))
             .leading(Note::decorative(palette, status_text))
-            .trailing(Mono::decorative(palette, loc(lang, "демо-данные · только чтение", "demo data · read-only")))
+            .trailing(Mono::decorative(palette, loc(lang, "только чтение · без сохранения", "read-only · no saving")))
             .available_width(viewport_w);
 
         div()
@@ -542,23 +607,30 @@ impl Render for ShellView {
 }
 
 fn main() {
-    // Демо-конфиг в памяти: темы/языка по умолчанию — как в системе (`CommonSettings::default()`),
-    // флаги их только переопределяют. Реальный `anvil.toml` оболочка не читает и не пишет.
-    let (mut config, inputs) = demo_populated();
-    let mut empty = false;
-    for arg in std::env::args().skip(1) {
-        match arg.as_str() {
-            "--light" => config.common.theme = anvil_core::ThemeChoice::Light,
-            "--dark" => config.common.theme = anvil_core::ThemeChoice::Dark,
-            "--system" => config.common.theme = anvil_core::ThemeChoice::System,
-            "--ru" => config.common.language = anvil_core::Lang::Ru,
-            "--en" => config.common.language = anvil_core::Lang::En,
-            "--demo" => {}
-            "--demo-empty" => empty = true,
-            other => eprintln!("unknown argument: {other}"),
-        }
+    let cli = parse_cli(&std::env::args().skip(1).collect::<Vec<_>>());
+    for other in &cli.unknown {
+        eprintln!("unknown argument: {other}");
     }
-    let inputs = if empty { Vec::new() } else { inputs };
+    // Реальный режим — только при явном `--config <path>`: конфиг грузит ядро,
+    // проекты читает общий локальный источник. Без него — демо в памяти, как раньше.
+    // Флаги темы/языка переопределяют файл только на эту сессию и никуда не пишутся.
+    let (mut config, inputs, load_error) = match &cli.config_path {
+        Some(path) => {
+            let (config, error) = load_real_config(path);
+            let inputs = anvil_core::source::project_inputs(&config);
+            (config, inputs, error)
+        }
+        None => {
+            let (config, inputs) = demo_populated();
+            (config, if cli.demo_empty { Vec::new() } else { inputs }, None)
+        }
+    };
+    if let Some(theme) = cli.theme {
+        config.common.theme = theme;
+    }
+    if let Some(language) = cli.language {
+        config.common.language = language;
+    }
     anvil_core::i18n::set(config.common.language);
     let lang = config.common.language;
     application().run(move |cx: &mut App| {
@@ -576,7 +648,7 @@ fn main() {
                 window_min_size: Some(gpui::size(px(sizes::WINDOW_MIN_W), px(sizes::WINDOW_MIN_H))),
                 ..Default::default()
             },
-            move |_window, cx| cx.new(|cx| ShellView::with(cx, config, inputs)),
+            move |_window, cx| cx.new(|cx| ShellView::with(cx, config, inputs, load_error)),
         )
         .detach_and_log_err(cx);
         cx.activate(true);
@@ -591,7 +663,7 @@ mod tests {
     #[test]
     fn demo_populated_matches_core_semantics() {
         let (config, inputs) = demo_populated();
-        let items = demo_items(&config, &inputs);
+        let items = deck_items(&config, &inputs);
         let names: Vec<&str> = items.iter().map(|i| i.name.as_str()).collect();
         // Порядок: закреплённая Mirage — первая среди программ, потом Lantern (launched),
         // служба, игры. Убранный бот, скрытый и инструментальный бинари отсутствуют (T1,H2,H3).
@@ -609,8 +681,8 @@ mod tests {
     fn demo_empty_has_no_items() {
         let (config, _inputs) = demo_populated();
         let empty_config = Config { deck: DeckSettings::default(), ..config };
-        assert!(demo_items(&empty_config, &[]).is_empty());
-        assert!(demo_items(&Config::default(), &[]).is_empty());
+        assert!(deck_items(&empty_config, &[]).is_empty());
+        assert!(deck_items(&Config::default(), &[]).is_empty());
     }
 
     #[test]
@@ -619,16 +691,84 @@ mod tests {
         // пин по ней не переносится в numbered. Строки настроек «не на Пульте» — отдельный экран.
         let (config, inputs) = demo_populated();
         let config = Config { hidden: vec![PathBuf::from("e:/DEMO/Lantern/")], ..config };
-        let items = demo_items(&config, &inputs);
+        let items = deck_items(&config, &inputs);
         assert!(items.iter().all(|i| !i.project.ends_with("lantern")));
         assert!(numbered(&items, &config.deck).iter().all(|i| i.name != "Lantern"));
         assert!(!items.is_empty(), "остальные проекты на месте");
     }
 
     #[test]
+    fn cli_parses_config_path_both_forms() {
+        let a = parse_cli(&["--config".into(), "a.toml".into(), "--ru".into()]);
+        assert_eq!(a.config_path, Some(PathBuf::from("a.toml")));
+        assert_eq!(a.language, Some(anvil_core::Lang::Ru));
+        let b = parse_cli(&["--config=b.toml".into(), "--demo-empty".into()]);
+        assert_eq!(b.config_path, Some(PathBuf::from("b.toml")));
+        assert!(b.demo_empty);
+        let c = parse_cli(&["--bogus".into()]);
+        assert_eq!(c.config_path, None);
+        assert_eq!(c.unknown, ["--bogus"]);
+    }
+
+    fn write_file(path: &Path, text: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    #[test]
+    fn real_config_file_drives_deck_order_and_hidden() {
+        // Вымышленные каталоги на диске: две игры, имена папок — обратный алфавит.
+        let root = std::env::temp_dir().join(format!("anvil-shell-real-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        write_file(&root.join("zeta").join("project.godot"), "config/features=PackedStringArray(\"4.7\")\n");
+        write_file(&root.join("alpha").join("project.godot"), "config/features=PackedStringArray(\"4.2\")\n");
+        let root_toml = root.to_string_lossy().replace('\\', "/");
+        let cfg = root.join("cfg.toml");
+        let names = |config: &Config| -> Vec<String> {
+            deck_items(config, &anvil_core::source::project_inputs(config)).iter().map(|i| i.name.clone()).collect()
+        };
+        // A: без пинов — по имени (Alpha раньше Zeta, хотя скан идёт zeta→alpha по путям наоборот нельзя:
+        // сортировка Пульта по имени); B: пин Zeta меняет порядок; C: hidden прячет Alpha.
+        write_file(&cfg, &format!("roots = ['{root_toml}']\n"));
+        let (config_a, err) = load_real_config(&cfg);
+        assert!(err.is_none());
+        assert_eq!(names(&config_a), ["Alpha", "Zeta"]);
+
+        let inputs = anvil_core::source::project_inputs(&config_a);
+        let zeta = inputs.iter().find(|i| i.path.ends_with("zeta")).unwrap();
+        let zeta_key = anvil_core::deck::key(&zeta.path, "engine");
+        write_file(&cfg, &format!("roots = ['{root_toml}']\n[deck]\npinned = ['{zeta_key}']\n"));
+        let (config_b, _) = load_real_config(&cfg);
+        assert_eq!(names(&config_b), ["Zeta", "Alpha"], "пин в файле меняет порядок");
+
+        let hidden = format!("{}/{}/", root_toml, "alpha");
+        write_file(&cfg, &format!("roots = ['{root_toml}']\nhidden = ['{hidden}']\n[deck]\npinned = ['{zeta_key}']\n"));
+        let (config_c, _) = load_real_config(&cfg);
+        assert_eq!(names(&config_c), ["Zeta"], "hidden в файле меняет состав");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn broken_and_missing_config_load_without_touching_files() {
+        let dir = std::env::temp_dir().join(format!("anvil-shell-cfg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let broken = dir.join("broken.toml");
+        std::fs::write(&broken, "roots = [oops\n").unwrap();
+        let before = std::fs::read(&broken).unwrap();
+        let (_config, error) = load_real_config(&broken);
+        assert!(error.is_some());
+        assert_eq!(std::fs::read(&broken).unwrap(), before, "файл не тронут");
+        let missing = dir.join("absent.toml");
+        let (_config, error) = load_real_config(&missing);
+        assert!(error.is_none());
+        assert!(!missing.exists(), "загрузка не создаёт файл");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn chosen_profile_comes_from_demo_config_t9() {
         let (config, inputs) = demo_populated();
-        let items = demo_items(&config, &inputs);
+        let items = deck_items(&config, &inputs);
         let lantern = items.iter().find(|i| i.bin.as_deref() == Some("lantern-desktop")).unwrap();
         let presets = config.project(&lantern.project).presets;
         let list = profiles(lantern, &presets, false);

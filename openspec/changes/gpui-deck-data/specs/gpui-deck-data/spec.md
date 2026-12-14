@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: One deck item source for both shells
-Both shells SHALL build Deck items through `anvil_core::deck::items_from_inputs` and order them through `anvil_core::deck::ordered_items`, so keys, roles, names, captions, marks, groups and row order are identical for the same inputs and settings. The egui app SHALL keep its existing API (`deck::items`, `deck::role`) as adapters; `anvil.toml` format SHALL NOT change.
+Both shells SHALL build Deck items through `anvil_core::deck::items_from_inputs` and order them through `anvil_core::deck::ordered_items`, so keys, roles, names, captions, marks, groups and row order are identical for the same inputs and settings. One documented exception: the egui screen caches row order while the Deck is shown (S7 in deck-parity.md); the GPUI shell recomputes order when it (re)loads — it has no live screen cache. Duplicate item keys SHALL NOT be collapsed by `ordered_items` (each instance keeps its own position, matching egui's stable sort of instances). The egui app SHALL keep its existing API (`deck::items`, `deck::role`) as adapters; `anvil.toml` format SHALL NOT change.
 
 #### Scenario: Same fictional inputs in both shells
 - **WHEN** the egui adapter and the GPUI demo feed equivalent project inputs with the same `DeckSettings`
@@ -26,12 +26,26 @@ The GPUI shell SHALL show the Deck built from fictional in-memory inputs and a d
 Hidden projects, `hidden = true` binaries and `Tool` role binaries SHALL produce no Deck item; projects whose metadata or engine info is not read yet and plain `Git` projects SHALL produce no item and no error. Orphaned `pinned`/`removed`/`launched`/`aliases`/`profile` entries for missing items SHALL survive a config round-trip unchanged (duplicates included).
 
 #### Scenario: Broken config file stays untouched
-- **WHEN** config text is broken TOML and loaded through the core
-- **THEN** loading returns default config plus an error, and the file bytes are unchanged by loading or by running the read-only shell
+- **WHEN** config text is broken TOML and loaded through the core (`config::load`)
+- **THEN** loading returns default config plus an error, and the file bytes are unchanged by loading
+- **AND** in the GPUI shell's real mode (next requirement) the load error is shown in the window; in demo mode the shell does not open the file at all (proved only by the core test, not by a shell run)
+
+### Requirement: Real read-only config source in the GPUI shell
+With an explicit `--config <path>` the GPUI shell SHALL load that file through the core loader and build its Deck from the shared local source (`anvil_core::source`: scan of `roots`, `cargo metadata` offline, engine versions from disk, `hidden` applied). Without `--config` it SHALL keep showing demo data. The shell SHALL NOT save the config, launch projects, or use the network in either mode. The single source of shell settings SHALL be `config.common` (theme/language switches mutate it directly; no cloned settings copy).
+
+#### Scenario: Config content drives the deck on reopen
+- **WHEN** the shell is reopened with a config file whose deck settings (pinned/removed/hidden) or roots differ
+- **THEN** deck composition and order change accordingly, identically to the egui deck for the same inputs
+
+#### Scenario: Broken and missing config in real mode
+- **WHEN** the real-mode config is broken TOML
+- **THEN** the window shows the load error and starts from core defaults; the file bytes are unchanged after the run
+- **WHEN** the real-mode config path does not exist
+- **THEN** the shell starts from core defaults (empty deck for an isolated path), shows no load error, and does not create the file
 
 ### Requirement: Theme, language and focus preserved in the shell
 The shell SHALL keep the core `CommonSettings` semantics: `System` follows the GPUI window appearance, explicit `Light`/`Dark` wins, RU/EN switch immediately (core dictionary at the shell boundary), and Tab stops and their cycle are unchanged from before this step.
 
 #### Scenario: Language and theme switches
-- **WHEN** the user switches language or theme in the shell header
-- **THEN** the deck titles and palette update at once, row order and selection stay the same, and nothing is written to disk
+- **WHEN** the user clicks theme or language in the shell header (live window)
+- **THEN** the deck titles and palette update at once, row order and selection stay the same, and nothing is written to disk; Tab/Shift+Tab cycle continues through header segments, sections and deck rows

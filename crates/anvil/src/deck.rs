@@ -55,10 +55,11 @@ mod tests {
 
     use anvil_core::deck::ordered_items;
     use anvil_core::marks::{Icon, family};
+    use anvil_core::meta::BinHint;
 
     use super::*;
     use crate::config::{DeckSettings, Preset, Source};
-    use crate::registry::{BinHint, Kind, Meta};
+    use crate::registry::{Kind, Meta};
 
     fn bin(name: &str, gui: bool) -> Bin {
         Bin { name: name.into(), package: name.into(), gui, hint: BinHint::default() }
@@ -159,6 +160,57 @@ mod tests {
         assert_eq!(chosen(&list, Some("test")).args, "--profile test");
         assert_eq!(chosen(&list, Some("gone")).name, "");
         assert_eq!(profiles(&item, &[], false)[0].source, Source::Code);
+    }
+
+    #[test]
+    fn real_disk_source_matches_egui_adapter() {
+        // Паритет на настоящем (вымышленном) диске: egui-путь (scan+meta+engines+items)
+        // и общий источник ядра с того же дерева дают одинаковые упорядоченные предметы.
+        fn w(path: &Path, text: &str) {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let root = std::env::temp_dir().join(format!("anvil-deck-parity-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let lantern = root.join("lantern");
+        w(
+            &lantern.join("Cargo.toml"),
+            "[package]\nname = \"lantern\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+             [package.metadata.anvil]\nname = \"Demo App\"\n\n\
+             [[bin]]\nname = \"demoapp-desktop\"\npath = \"src/main.rs\"\n\n\
+             [[bin]]\nname = \"demoapp-server\"\npath = \"src/bin/server.rs\"\n",
+        );
+        w(
+            &lantern.join("src/main.rs"),
+            "#![cfg_attr(not(debug_assertions), windows_subsystem = \"windows\")]\nfn main() {}\n",
+        );
+        w(&lantern.join("src/bin/server.rs"), "fn main() {}\n");
+        w(&root.join("iqube").join("project.godot"), "config/features=PackedStringArray(\"4.7\")\n");
+
+        let config = anvil_core::config::Config { roots: vec![root.clone()], ..Default::default() };
+        let mut deck = DeckSettings::default();
+        deck.pinned.push(key(&root.join("iqube"), "engine"));
+
+        let core_items =
+            ordered_items(&anvil_core::deck::items_from_inputs(&anvil_core::source::project_inputs(&config)), &deck);
+
+        let found = crate::registry::scan(&config.roots, &config.kinds);
+        let projects: Vec<Project> = found
+            .iter()
+            .map(|(path, kind)| Project {
+                path: path.clone(),
+                kind: *kind,
+                meta: (*kind == Kind::Rust).then(|| crate::registry::meta(path)),
+                git: Ok(crate::git::read(path).unwrap_or_else(|e| panic!("git read {path:?}: {e}"))),
+                notes: Vec::new(),
+                engine: crate::engines::read(path, *kind),
+            })
+            .collect();
+        let egui_items = ordered_items(&items(&projects, |p| config.project(p).icon), &deck);
+        assert_eq!(egui_items, core_items);
+        let names: Vec<&str> = egui_items.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(names, ["Demo App", "Demo App", "Iqube"]); // hint-имя пакета — у обоих бинарей
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]

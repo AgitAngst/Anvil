@@ -322,8 +322,16 @@ pub fn group_label(group: Group) -> &'static str {
 /// (он держит порядок, пока Пульт на экране; здесь порядок пересчитывается — для
 /// демо GPUI и тестов паритета этого достаточно, семантика та же).
 pub fn ordered_items(items: &[Item], deck: &DeckSettings) -> Vec<Item> {
+    // Дубли ключей предметов не схлопываются (L8 паритета): каждый экземпляр идёт
+    // на свою позицию порядка, как стабильная сортировка самих предметов в egui.
     let keys = order(items, deck);
-    keys.iter().filter_map(|k| items.iter().find(|i| &i.key == k).cloned()).collect()
+    let mut indexed: Vec<(usize, usize, Item)> = items
+        .iter()
+        .enumerate()
+        .filter_map(|(index, item)| keys.iter().position(|k| *k == item.key).map(|pos| (pos, index, item.clone())))
+        .collect();
+    indexed.sort_by_key(|(pos, index, _)| (*pos, *index));
+    indexed.into_iter().map(|(_, _, item)| item).collect()
 }
 
 /// Порядок строк: по группам; внутри — закреплённые в порядке закрепления, потом недавно
@@ -518,6 +526,17 @@ mod tests {
         assert_eq!(list.len(), 2);
         assert_eq!(chosen(&list, Some("test")).args, "A");
         assert_eq!(chosen(&list, Some("gone")).name, "", "неизвестное имя — встроенный (H10)");
+    }
+
+    #[test]
+    fn duplicate_item_keys_are_kept_separately() {
+        // L2/L8: два предмета с одним ключом не схлопываются и не множатся.
+        let dup = item("/dev/x", "same", "Same", Group::Programs);
+        let other = item("/dev/x", "other", "Other", Group::Programs);
+        let items = vec![dup.clone(), other, dup];
+        let ordered = ordered_items(&items, &DeckSettings::default());
+        assert_eq!(ordered.len(), 3);
+        assert_eq!(ordered.iter().filter(|i| i.key == key(Path::new("/dev/x"), "same")).count(), 2);
     }
 
     #[test]
