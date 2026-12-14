@@ -176,6 +176,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "anvil-gpui-shell"
+version = "0.1.0"
+dependencies = [
+ "anvil-gpui",
+ "gpui",
+ "gpui_platform",
+]
+
+[[package]]
 name = "anyhow"
 version = "1.0.105"
 source = "registry+https://github.com/rust-lang/crates.io-index"

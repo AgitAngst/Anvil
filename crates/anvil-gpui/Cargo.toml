@@ -4,6 +4,7 @@ members = [
     "crates/anvil-gpui",
     "crates/window-example",
     "crates/gpui-kit-gallery",
+    "crates/anvil-gpui-shell",
 ]
 
 [workspace.package]

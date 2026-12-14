@@ -1,0 +1,12 @@
+[package]
+name = "anvil-gpui-shell"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Минимальная оболочка командного центра Anvil на GPUI: каркас окна и список программ, экраны — заглушки"
+
+[dependencies]
+anvil-gpui.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
