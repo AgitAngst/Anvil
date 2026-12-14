@@ -236,17 +236,18 @@ fn parse_cli(args: &[String]) -> Cli {
     cli
 }
 
-/// Реальный конфиг с диска: общий загрузчик ядра. Файл не пишется никогда.
-/// Явный режим сильнее общих defaults загрузчика (P1): отсутствующий файл —
-/// `Config::default()` с пустыми roots и без ошибки; нечитаемый/битый —
-/// пустые roots плюс текст ошибки. Угаданный корень загрузчика (`guess_root`,
-/// поведение egui при первом запуске) здесь не используется никогда.
+/// Реальный конфиг с диска: одно чтение явного файла и общий парсинг/миграция
+/// ядра из уже прочитанного текста (`config::parse` — вторая половина `load`
+/// без второго чтения: файл не может исчезнуть между чтениями и увести
+/// в угадывание корней). Файл не пишется никогда. Явный режим сильнее общих
+/// defaults (P1): отсутствующий — пустые roots без ошибки; нечитаемый/битый —
+/// пустые roots плюс текст ошибки. `guess_root` здесь не используется никогда.
 fn load_real_config(path: &Path) -> (Config, Option<String>) {
     match std::fs::read_to_string(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Config::default(), None),
         Err(e) => (Config::default(), Some(e.to_string())),
-        Ok(_) => {
-            let (mut config, error, _migrated) = anvil_core::config::load(path);
+        Ok(text) => {
+            let (mut config, error, _migrated) = anvil_core::config::parse(&text);
             if error.is_some() {
                 config.roots.clear();
             }

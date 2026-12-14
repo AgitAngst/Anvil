@@ -99,10 +99,23 @@ fn command(program: &str, dir: &Path) -> Command {
 
 /// Сведения о проекте. Без сети: `--no-deps --offline`, cargo не лезет в реестр.
 pub fn meta(dir: &Path) -> Result<Meta, String> {
-    let out = command("cargo", dir)
-        .args(["metadata", "--no-deps", "--offline", "--format-version", "1"])
-        .output()
-        .map_err(|e| format!("cargo: {e}"))?;
+    meta_inner(dir, false)
+}
+
+/// То же, но с `--locked`: cargo не создаёт и не обновляет `Cargo.lock` ни при
+/// каких обстоятельствах. Это путь GPUI-оболочки (явный read-only режим);
+/// egui-оболочка по-прежнему зовёт обычный [`meta`] — её поведение не меняется.
+pub fn meta_locked(dir: &Path) -> Result<Meta, String> {
+    meta_inner(dir, true)
+}
+
+fn meta_inner(dir: &Path, locked: bool) -> Result<Meta, String> {
+    let mut cmd = command("cargo", dir);
+    cmd.args(["metadata", "--no-deps", "--offline"]);
+    if locked {
+        cmd.arg("--locked");
+    }
+    let out = cmd.arg("--format-version").arg("1").output().map_err(|e| format!("cargo: {e}"))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         return Err(err.lines().find(|l| !l.trim().is_empty()).unwrap_or("error").trim().to_owned());

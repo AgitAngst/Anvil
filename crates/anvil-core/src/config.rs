@@ -322,14 +322,22 @@ pub const VERSION: u32 = 1;
 /// Второе в ответе — старый файл дополнен и его стоит сохранить.
 pub fn load(path: &Path) -> (Config, Option<String>, bool) {
     match std::fs::read_to_string(path) {
-        Ok(text) => match toml::from_str::<Config>(text.trim_start_matches('\u{feff}')) {
-            Ok(mut config) => {
-                let migrated = migrate(&mut config);
-                (config, None, migrated)
-            }
-            Err(e) => (Config::default(), Some(e.to_string()), false),
-        },
+        Ok(text) => parse(&text),
         Err(_) => (Config { roots: guess_root().into_iter().collect(), ..Config::default() }, None, false),
+    }
+}
+
+/// Вторая половина [`load`]: разбор уже прочитанного текста с миграцией.
+/// Нужна вызывающим, которые прочитали явный файл сами один раз: повторное
+/// чтение здесь недопустимо (файл может исчезнуть между чтениями и увести
+/// в ветку отсутствующего файла).
+pub fn parse(text: &str) -> (Config, Option<String>, bool) {
+    match toml::from_str::<Config>(text.trim_start_matches('\u{feff}')) {
+        Ok(mut config) => {
+            let migrated = migrate(&mut config);
+            (config, None, migrated)
+        }
+        Err(e) => (Config::default(), Some(e.to_string()), false),
     }
 }
 
@@ -489,6 +497,18 @@ kinds = ['rust']",
         assert_eq!(back, config);
         assert_eq!(back.deck.pinned.len(), 2);
         assert_eq!(back.deck.removed.len(), 2);
+    }
+
+    #[test]
+    fn parse_is_load_second_half_without_rereading() {
+        // Один проход текста: валидный — с миграцией, битый — default+ошибка, roots пусты.
+        let (config, error, migrated) = parse("roots = ['C:/src']\nkinds = ['rust']\n");
+        assert!(error.is_none() && migrated);
+        assert_eq!(config.roots, vec![PathBuf::from("C:/src")]);
+        assert_eq!(config.kinds, ["rust", "godot", "unity"]);
+        let (config, error, _) = parse("roots = [oops\n");
+        assert!(error.is_some());
+        assert!(config.roots.is_empty());
     }
 
     #[test]
