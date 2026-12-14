@@ -99,16 +99,22 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    AccessibleAction, AnyView, App, ClickEvent, Context, ElementId, FocusHandle, KeyDownEvent, Rgba, Role,
-    SharedString, Window, div,
+    AccessibleAction, AnyView, App, ClickEvent, Context, ElementId, FocusHandle, KeyDownEvent, MouseButton,
+    MouseUpEvent, ObjectFit, Rgba, Role, SharedString, Window, div,
 };
 
 use crate::a11y::Semantics;
 use crate::icons::Icon;
 use crate::palette::Palette;
+use crate::rows_ext::{
+    CHEVRON_GLYPH, DETAIL_GAP, DETAIL_H, DETAIL_MONO_GAP, DETAIL_MONO_MAX_W, DigitMark, ExpandMark, ICON_PAD_X,
+    ICON_TEXT_GAP, MASK_GLYPH, MaskKind, MaskSpec, RAIL_ACTION_W, RAIL_DIGIT_W, RAIL_EXPAND_W, RAIL_GAP,
+    RAIL_RIGHT_RESERVE, RAIL_TEXT_GAP, RasterIcon, RowDensity, RowVariant, chevron_icon, detail_color, mask_colors,
+    mask_element, surface_spec, tile_fill,
+};
 use crate::sizes;
 use crate::types::Tone;
-use crate::typography::{BODY, NOTE, Role as TextRole};
+use crate::typography::{BODY, MONO, NOTE, Role as TextRole};
 
 /// Боковой отступ содержимого строки, px (в `anvil-ui` знак строки стоит
 /// через 12 от левого края, текст имени — ещё через знак и отступ).
@@ -185,6 +191,109 @@ enum RowKind {
 /// рендер — через [`RenderOnce`], как принято в GPUI 0.3. Компонент
 /// контролируемый: выбранную строку и доступность хранит вид программы,
 /// строка только просит активировать её через [`ListRow::on_click`].
+/// Зональный обработчик расширенной строки (маска, шеврон, вторичный клик по
+/// значку): без события ввода — решение «что нажать» уже принято зоной.
+type ZoneHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// Состояние расширения строки из [`crate::rows_ext`] (ведущий слот, вторая
+/// строка, рельс, вариант поверхности). Все поля по умолчанию выключены:
+/// строка без единого вызова расширения неотличима от прежней.
+#[derive(Clone)]
+struct ExtRowState {
+    /// Растровый значок в слоте (exe/favicon/аватар).
+    leading: Option<RasterIcon>,
+    /// Резервировать слот-плитку, даже когда растра нет (инициал имени).
+    leading_slot: bool,
+    /// Сторона слота, px (плотность или явный `.icon_slot(...)`).
+    icon_slot: f32,
+    /// Бокс картинки в слоте, px.
+    icon_box: f32,
+    /// Плотность строк (пресет высот и размеров); явная высота старше её.
+    density: Option<RowDensity>,
+    /// Размер подписи, px; по умолчанию [`BODY`] (14).
+    name_size: Option<f32>,
+    /// Подпись полужирным от плотности (у выбранной — всегда так).
+    name_semibold: bool,
+    /// Вариант поверхности.
+    variant: RowVariant,
+    /// Явный inset заливки поверх варианта (групповые строки — 1).
+    surface_inset: Option<f32>,
+    /// Вторая строка: (текст, тон) по порядку слева направо.
+    detail: Vec<(SharedString, Tone)>,
+    /// Моноширинный хвост второй строки справа.
+    detail_mono: Option<SharedString>,
+    /// Цифра рельса.
+    digit: Option<DigitMark>,
+    /// Маска рельса.
+    mask: Option<MaskSpec>,
+    /// Шеврон рельса.
+    expand: Option<ExpandMark>,
+    /// Зона значка со вторичным кликом: имя для диктора (аргумент сеттера
+    /// обработчика) — обязательно вместе с ним.
+    icon_secondary_name: Option<SharedString>,
+    /// Вторичный клик по слоту значка.
+    icon_secondary: Option<ZoneHandler>,
+    /// Обработчик маски.
+    mask_handler: Option<ZoneHandler>,
+    /// Обработчик шеврона.
+    expand_handler: Option<ZoneHandler>,
+}
+
+impl Default for ExtRowState {
+    fn default() -> ExtRowState {
+        ExtRowState {
+            leading: None,
+            leading_slot: false,
+            icon_slot: RowDensity::COMPACT.icon_slot,
+            icon_box: RowDensity::COMPACT.icon_box,
+            density: None,
+            name_size: None,
+            name_semibold: false,
+            variant: RowVariant::Plain,
+            surface_inset: None,
+            detail: Vec::new(),
+            detail_mono: None,
+            digit: None,
+            mask: None,
+            expand: None,
+            icon_secondary_name: None,
+            icon_secondary: None,
+            mask_handler: None,
+            expand_handler: None,
+        }
+    }
+}
+
+impl ExtRowState {
+    /// Использовано ли хоть одно расширение: иначе строка идёт прежним путём.
+    fn active(&self) -> bool {
+        self.leading.is_some()
+            || self.leading_slot
+            || self.density.is_some()
+            || self.name_size.is_some()
+            || self.variant != RowVariant::Plain
+            || self.surface_inset.is_some()
+            || !self.detail.is_empty()
+            || self.detail_mono.is_some()
+            || self.digit.is_some()
+            || self.mask.is_some()
+            || self.expand.is_some()
+            || self.icon_secondary.is_some()
+    }
+
+    /// Собирать ли правый рельс (хоть одна из трёх зон задана). Слоты при
+    /// этом резервируются все три — x текста и маски не «прыгают» от того,
+    /// что у соседней строки цифра или шеврон есть, а здесь нет.
+    fn rail_present(&self) -> bool {
+        self.digit.is_some() || self.mask.is_some() || self.expand.is_some()
+    }
+
+    /// Вторая строка (статусы или монохвост) задана.
+    fn has_detail(&self) -> bool {
+        !self.detail.is_empty() || self.detail_mono.as_ref().is_some_and(|t| !t.is_empty())
+    }
+}
+
 #[derive(gpui::IntoElement)]
 pub struct ListRow {
     identity: Identity,
@@ -198,6 +307,7 @@ pub struct ListRow {
     hint: Option<SharedString>,
     handler: Option<CoreHandler>,
     kind: RowKind,
+    ext: ExtRowState,
 }
 
 impl ListRow {
@@ -231,6 +341,7 @@ impl ListRow {
             hint: None,
             handler: None,
             kind: RowKind::List,
+            ext: ExtRowState::default(),
         }
     }
 
@@ -319,6 +430,17 @@ impl ListRow {
         if let Some(hint) = &self.hint {
             return if hint.is_empty() { None } else { Some(hint.clone()) };
         }
+        // Расширенная строка: вторая строка в подсказке целиком (на экране
+        // она может обрезаться), как вторичный текст у обычной.
+        if self.ext.has_detail() && !self.label.is_empty() {
+            let mut parts: Vec<String> = vec![self.label.to_string()];
+            parts.extend(self.ext.detail.iter().map(|(text, _)| text.to_string()));
+            if let Some(mono) = self.ext.detail_mono.as_ref().filter(|t| !t.is_empty()) {
+                parts.push(mono.to_string());
+            }
+            let text = SharedString::from(parts.join(" · "));
+            return if text.is_empty() { None } else { Some(text) };
+        }
         let text = match &self.secondary {
             Some(secondary) if !secondary.is_empty() && !self.label.is_empty() => {
                 SharedString::from(format!("{} · {}", self.label, secondary))
@@ -349,6 +471,196 @@ impl ListRow {
         self.handler = Some(Rc::new(core));
         self
     }
+
+    // ─── Расширение из `rows_ext` (см. модуль crate::rows_ext) ─────────────
+    //
+    // Все методы ниже — надстройка: без них строка рисуется прежним путём.
+    // Общие для всех зон правила: зона не берёт фокус и остановку Tab (клик
+    // по ней фокус строки не сдвигает), клик по зоне не активирует саму
+    // строку, а действие доступно диктору по имени зоны через Invoke.
+    // Работают только у обычной строки: у NavItem поля расширения не
+    // применяются (вид пункта свой).
+
+    /// Высота строки сейчас: явная (`.height(...)`) старше плотности, та —
+    /// старше высоты второй строки (компактная плотность 52), дальше обычная.
+    fn resolved_height(&self) -> f32 {
+        if let Some(height) = self.height {
+            return height;
+        }
+        if let Some(density) = self.ext.density {
+            return density.browser_h;
+        }
+        if self.ext.has_detail() {
+            return RowDensity::COMPACT.browser_h;
+        }
+        row_height(None)
+    }
+
+    /// Плотность строк (`RowDensity::COMPACT`/`LARGE`): высота, слот и бокс
+    /// значка, размер и начертание имени — одним пресетом. Явная
+    /// `.height(...)` старше плотности в любом порядке вызовов; явный
+    /// `.icon_slot(...)` — только после плотности (плотность его перезапишет).
+    pub fn density(mut self, density: RowDensity) -> ListRow {
+        self.ext.density = Some(density);
+        self.ext.icon_slot = density.icon_slot;
+        self.ext.icon_box = density.icon_box;
+        self.ext.name_size = Some(density.browser_name_size);
+        self.ext.name_semibold = true;
+        self
+    }
+
+    /// Вариант поверхности: обычная, групповая (inset 1) или отдельная
+    /// карточка (заливка и кромка всегда) — см. [`RowVariant`].
+    pub fn variant(mut self, variant: RowVariant) -> ListRow {
+        self.ext.variant = variant;
+        self
+    }
+
+    /// Явный inset заливки поверх варианта, px (у групповой строки — 1).
+    pub fn surface_inset(mut self, px: f32) -> ListRow {
+        self.ext.surface_inset = Some(px);
+        self
+    }
+
+    /// Ведущий растровый значок в фиксированный слот: картинка вписывается в
+    /// бокс плотности с сохранением пропорций, слот-плитка держит место,
+    /// даже пока картинка не доехала. Без растра в слоте — инициал подписи.
+    pub fn icon(mut self, icon: RasterIcon) -> ListRow {
+        self.ext.leading = Some(icon);
+        self.ext.leading_slot = true;
+        self
+    }
+
+    /// Слот значка явного размера без картинки: плитка и инициал подписи
+    /// (путь «значок ещё не загрузился» у favicon/аватара).
+    pub fn icon_slot(mut self, slot: f32, bx: f32) -> ListRow {
+        self.ext.leading_slot = true;
+        self.ext.icon_slot = slot;
+        self.ext.icon_box = bx;
+        self
+    }
+
+    /// Элемент второй строки: статус слева направо, каждый — точка тоном и
+    /// подпись 12,5 тем же тоном (цвет не единственный носитель — текст
+    /// рядом). Несколько вызовов — несколько статусов; пустые пропускаются.
+    /// Имя для диктора при этом не меняется: составляйте его через
+    /// [`crate::rows_ext::row_accessible_name`]. Заданная вторая строка
+    /// старше вторичного текста [`.secondary(...)`](ListRow::secondary):
+    /// оба сразу ставить нельзя (в релизе вторичный текст не рисуется —
+    /// только debug_assert в рендере).
+    pub fn detail(mut self, text: impl Into<SharedString>, tone: Tone) -> ListRow {
+        let text: SharedString = text.into();
+        if !text.is_empty() {
+            self.ext.detail.push((text, tone));
+        }
+        self
+    }
+
+    /// Моноширинный хвост второй строки справа (время, размер) — не шире
+    /// 150 px и с зазором 12 от статусов, как `mono` в egui-`two_line_text`.
+    pub fn detail_mono(mut self, text: impl Into<SharedString>) -> ListRow {
+        let text: SharedString = text.into();
+        self.ext.detail_mono = if text.is_empty() { None } else { Some(text) };
+        self
+    }
+
+    /// Цифра рельса 1–9: на экране только цифра, подпись целиком — в
+    /// подсказке зоны и (через [`crate::rows_ext::row_accessible_name`]) в
+    /// имени строки. Текст подписи собирает вызывающий. Диапазон 1–9 —
+    /// `debug_assert` конструктора: вне его в релизе цифра просто не влезет
+    /// в колонку 20 px.
+    pub fn digit(mut self, value: usize, label: impl Into<SharedString>) -> ListRow {
+        self.ext.digit = Some(DigitMark::new(value, label));
+        self
+    }
+
+    /// Маска приватного запуска: состояние, имя и подсказка — в [`MaskSpec`].
+    /// Обработчик — [`ListRow::on_mask_click`]; без него (а также у
+    /// выключенной маски и на отключённой строке) зона — только глиф с
+    /// подсказкой и роль `Button` в дереве не получает (см. модуль
+    /// [`crate::rows_ext`]).
+    pub fn mask(mut self, mask: MaskSpec) -> ListRow {
+        self.ext.mask = Some(mask);
+        self
+    }
+
+    /// Шеврон раскрытия: раскрытое состояние и подпись для диктора.
+    /// Обработчик — [`ListRow::on_expand_click`]; без него шеврон — только
+    /// глиф без роли кнопки в дереве (как маска выше).
+    pub fn expand(mut self, expanded: bool, label: impl Into<SharedString>) -> ListRow {
+        self.ext.expand = Some(ExpandMark::new(expanded, label));
+        self
+    }
+
+    /// Вторичный клик по слоту значка (в окне выбора — папка программы):
+    /// имя зоны для диктора обязательно аргументом, обработчик —
+    /// [`ListRow::on_icon_secondary_click`]. Зона получает его только вместе
+    /// с обработчиком и только когда слот виден.
+    pub fn icon_secondary_name(mut self, name: impl Into<SharedString>) -> ListRow {
+        self.ext.icon_secondary_name = Some(name.into());
+        self
+    }
+
+    /// Обработчик вторичного клика по слоту значка: срабатывает от правого
+    /// клика мышью по слоту и Invoke из дерева — ровно раз на нажатие, выбор
+    /// строки при этом не меняется.
+    pub fn on_icon_secondary_click<V>(
+        mut self,
+        cx: &Context<V>,
+        handler: impl FnMut(&mut V, &mut Window, &mut Context<V>) + 'static,
+    ) -> ListRow
+    where
+        V: 'static,
+    {
+        self.ext.icon_secondary = Some(zone_core(cx, handler));
+        self
+    }
+
+    /// Обработчик маски рельса: клик мыши по зоне или Invoke по её имени —
+    /// ровно раз на нажатие; строку при этом не активирует и фокуса не берёт.
+    pub fn on_mask_click<V>(
+        mut self,
+        cx: &Context<V>,
+        handler: impl FnMut(&mut V, &mut Window, &mut Context<V>) + 'static,
+    ) -> ListRow
+    where
+        V: 'static,
+    {
+        self.ext.mask_handler = Some(zone_core(cx, handler));
+        self
+    }
+
+    /// Обработчик шеврона рельса: клик мыши по зоне — ровно раз на нажатие;
+    /// строку при этом не активирует и фокуса не берёт. Диктору зона видна
+    /// с состоянием `expanded` (на Windows — ExpandCollapsePattern);
+    /// Expand/Collapse и Click из дерева зовут этот же обработчик (диктор
+    /// шлёт Expand свёрнутому, Collapse — раскрытому).
+    pub fn on_expand_click<V>(
+        mut self,
+        cx: &Context<V>,
+        handler: impl FnMut(&mut V, &mut Window, &mut Context<V>) + 'static,
+    ) -> ListRow
+    where
+        V: 'static,
+    {
+        self.ext.expand_handler = Some(zone_core(cx, handler));
+        self
+    }
+}
+
+/// Общее ядро зонального обработчика: вид вызывающего через слабую ссылку
+/// (тот же приём, что блок [`NavRows::on_activate`]), событие ввода не
+/// передаётся — «мышиное» и дикторское нажатия для программы одинаковы.
+fn zone_core<V>(cx: &Context<V>, handler: impl FnMut(&mut V, &mut Window, &mut Context<V>) + 'static) -> ZoneHandler
+where
+    V: 'static,
+{
+    let handler = Rc::new(RefCell::new(handler));
+    let view = cx.entity().downgrade();
+    Rc::new(move |window, cx| {
+        let handler = Rc::clone(&handler);
+        let _ = view.update(cx, |view, cx| handler.borrow_mut()(view, window, cx));
+    })
 }
 
 /// Пункт боковой навигации (`nav_item` в `anvil-ui`): точка тоном слева, имя,
@@ -993,8 +1305,13 @@ impl RenderOnce for ListRow {
         );
         let palette = self.palette;
         let enabled = !self.disabled;
-        let height = row_height(self.height);
+        let height = self.resolved_height();
         debug_assert!(height > 0.0, "строка {}: высота должна быть больше нуля", self.element_id());
+        debug_assert!(
+            !(self.ext.has_detail() && self.secondary.is_some()),
+            "строка {}: вторая строка (.detail) и вторичный текст (.secondary) взаимоисключающи — обычный текст справа не рисуется при двух строках",
+            self.element_id()
+        );
 
         let id = self.element_id();
         let name = self.accessible_name();
@@ -1023,6 +1340,22 @@ impl RenderOnce for ListRow {
         };
         let label_role: TextRole = if base.semibold { TextRole::semibold(BODY.size) } else { BODY };
 
+        // Расширение (rows_ext) активно только у обычной строки и только
+        // когда задано хоть что-то: иначе путь ниже — прежний, байт в байт.
+        let ext_active = self.ext.active() && !self.is_nav();
+        let surface = if ext_active {
+            surface_spec(self.ext.variant, &palette, selected, enabled)
+        } else {
+            surface_spec(RowVariant::Plain, &palette, selected, enabled)
+        };
+        let inset = if ext_active { self.ext.surface_inset.unwrap_or(surface.inset) } else { 0.0 };
+        let corner = if ext_active { surface.corner } else { sizes::RADIUS_CONTROL };
+        let fill_rest = if ext_active { surface.fill } else { base.fill };
+        let stroke_rest = if ext_active { surface.stroke } else { None };
+        // Под курсором: выбранная не меняется; карточка и остальные — hover.
+        let hover_fill_ext: Option<Rgba> = if selected { fill_rest } else { Some(palette.hover) };
+        let rail_present = ext_active && self.ext.rail_present();
+
         // Подпись обрежется многоточием, а не перенесётся и не раздвинёт
         // строку: `min_w(0)` даёт колонкам сжиматься, подпись уступает первой.
         let mut content = div()
@@ -1033,9 +1366,29 @@ impl RenderOnce for ListRow {
             .items_center()
             // У навигации зазоры свои (точка→подпись 9, подпись→пилюля от
             // правого поля 10): общий gap 8 отключён, расстояния задаёт ml ниже.
-            .gap(sizes::px(if self.is_nav() { 0.0 } else { sizes::GAP_X }))
-            .pl(sizes::px(if self.is_nav() { NAV_DOT_CENTER_X - NAV_DOT_BOX / 2.0 - BAR_W } else { PAD_X }))
-            .pr(sizes::px(if self.is_nav() && base.trailing.is_some() { 10.0 } else { PAD_X }));
+            // У расширенной строки зазоры тоже свои (слот→текст 8, зоны рельса).
+            .gap(sizes::px(if self.is_nav() || ext_active { 0.0 } else { sizes::GAP_X }))
+            .pl(sizes::px(if self.is_nav() {
+                NAV_DOT_CENTER_X - NAV_DOT_BOX / 2.0 - BAR_W
+            } else if ext_active {
+                // Слот/текст от левого края поверхности, как `rect.left() + 12`
+                // в egui: полоска у расширенной строки — поверх, не в потоке.
+                ICON_PAD_X
+            } else {
+                PAD_X
+            }))
+            .pr(sizes::px(if self.is_nav() && base.trailing.is_some() {
+                10.0
+            } else if rail_present {
+                RAIL_RIGHT_RESERVE
+            } else {
+                PAD_X
+            }));
+        if ext_active {
+            // Контейнер на всю высоту строки: цифра и зоны рельса центрируются
+            // по строке (как `rect.center()` в egui), а не по текстовому блоку.
+            content = content.h_full();
+        }
         if self.is_nav() {
             // Точка тоном: центр в 16 от левого края (полоска 3 + поле 8 +
             // половина коробки 10), подпись — в 30 (коробка + зазор 9).
@@ -1089,6 +1442,329 @@ impl RenderOnce for ListRow {
                         .child(text.clone()),
                 );
             }
+        } else if ext_active {
+            // ─── Расширенная строка: слот, текстовый столбец, рельс ───
+            // Ведущий слот фиксированного размера: плитка всегда, картинка —
+            // в бокс с сохранением пропорций, без картинки — инициал подписи.
+            if self.ext.leading_slot || self.ext.leading.is_some() {
+                let slot = sizes::px(self.ext.icon_slot);
+                let bx = sizes::px(self.ext.icon_box);
+                let tile_fg = if enabled { palette.weak } else { palette.faint };
+                let mut slot_el = div()
+                    .id(ElementId::from(format!("{}-icon", self.element_id())))
+                    .w(slot)
+                    .h(slot)
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(sizes::px(sizes::RADIUS_CONTROL))
+                    .bg(col(tile_fill(&palette)));
+                match self.ext.leading.clone() {
+                    Some(icon) => {
+                        slot_el = slot_el.child(icon.element().w(bx).h(bx).object_fit(ObjectFit::Contain));
+                    }
+                    None => {
+                        let initial: String =
+                            self.label.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
+                        if !initial.is_empty() {
+                            let role = TextRole::semibold(self.ext.icon_box * 0.5);
+                            slot_el = slot_el.child(
+                                div()
+                                    .font(role.font())
+                                    .text_size(role.size_px())
+                                    .text_color(col(tile_fg))
+                                    .child(initial),
+                            );
+                        }
+                    }
+                }
+                // Вторичный клик по слоту — своя зона без фокуса: отпускание
+                // правой кнопки останавливает распространение, строку не
+                // выбирает (см. зоны рельса ниже про тот же приём).
+                if enabled
+                    && let (Some(zone_name), Some(handler)) = (&self.ext.icon_secondary_name, &self.ext.icon_secondary)
+                {
+                    let handler = Rc::clone(handler);
+                    let on_activate = Rc::clone(&handler);
+                    slot_el = slot_el
+                        .role(Role::Button)
+                        .aria_label(zone_name.clone())
+                        .cursor_pointer()
+                        .on_mouse_up(MouseButton::Right, move |_event: &MouseUpEvent, window, cx| {
+                            cx.stop_propagation();
+                            handler(window, cx);
+                        })
+                        .on_a11y_action(AccessibleAction::Click, move |_data, window, cx| {
+                            on_activate(window, cx);
+                        });
+                }
+                content = content.child(slot_el).child(div().w(sizes::px(ICON_TEXT_GAP)).flex_none());
+            }
+
+            // Текстовый столбец: имя сверху, вторая строка (статусы и моно) —
+            // ниже одной метрикой 16 с зазором 2, как `two_line_text` в egui.
+            // Без второй строки имя одно и центрируется рядком.
+            let name_size = self.ext.name_size.unwrap_or(BODY.size);
+            let name_semibold = base.semibold || self.ext.name_semibold;
+            let name_role: TextRole =
+                if name_semibold { TextRole::semibold(name_size) } else { TextRole::new(name_size) };
+            let mut text_col = div()
+                .flex_1()
+                .min_w(sizes::px(0.0))
+                .flex()
+                .flex_col()
+                .justify_center()
+                .gap(sizes::px(if self.ext.has_detail() { DETAIL_GAP } else { 0.0 }));
+            text_col = text_col.child(
+                div()
+                    .min_w(sizes::px(0.0))
+                    .truncate()
+                    .font(name_role.font())
+                    .text_size(name_role.size_px())
+                    .text_color(col(base.label_fg))
+                    .child(self.label.clone()),
+            );
+            if self.ext.has_detail() {
+                let detail_role = TextRole::new(12.5);
+                let mut second = div().h(sizes::px(DETAIL_H)).min_w(sizes::px(0.0)).flex().flex_row().items_center();
+                for (index, (text, tone)) in self.ext.detail.iter().enumerate() {
+                    let fg = detail_color(&palette, *tone, enabled);
+                    second = second.child(
+                        div()
+                            .flex_none()
+                            .min_w(sizes::px(0.0))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .ml(sizes::px(if index == 0 { 0.0 } else { 10.0 }))
+                            .child(
+                                div()
+                                    .w(sizes::px(5.0))
+                                    .h(sizes::px(5.0))
+                                    .flex_none()
+                                    .rounded(sizes::px(crate::rows_ext::DETAIL_DOT_R))
+                                    .bg(col(fg)),
+                            )
+                            .child(
+                                div()
+                                    .min_w(sizes::px(0.0))
+                                    .truncate()
+                                    .ml(sizes::px(6.0))
+                                    .font(detail_role.font())
+                                    .text_size(detail_role.size_px())
+                                    .text_color(col(fg))
+                                    .child(text.clone()),
+                            ),
+                    );
+                }
+                if let Some(mono) = self.ext.detail_mono.as_ref().filter(|t| !t.is_empty()) {
+                    second = second.child(
+                        div()
+                            .flex_none()
+                            .min_w(sizes::px(0.0))
+                            .max_w(sizes::px(DETAIL_MONO_MAX_W))
+                            .truncate()
+                            .ml_auto()
+                            .pl(sizes::px(DETAIL_MONO_GAP))
+                            .font(MONO.font())
+                            .text_size(MONO.size_px())
+                            .text_color(col(if enabled { palette.weak } else { palette.faint }))
+                            .child(mono.clone()),
+                    );
+                }
+                text_col = text_col.child(second);
+            }
+            content = content.child(text_col);
+
+            // Правый рельс: слоты закреплены (reserve + шеврон 28 + 4 + маска
+            // 32 + 4 + цифра 20 + 8 до текста) — отсутствующая зона место не
+            // сдвигает. Зоны без фокуса и Tab: фокус строки клик по рельсу
+            // не уводит, а клик зоны строку не активирует (`stop_propagation`
+            // на отпускании мыши — всплытие идёт от зоны к строке).
+            if rail_present {
+                let mut rail = div().flex_none().flex().flex_row().items_center();
+
+                // Цифра: декоративный текст; полное имя — подсказка зоны и
+                // часть имени строки (row_accessible_name у вызывающего).
+                {
+                    let digit_fg = if enabled { palette.weak } else { palette.faint };
+                    let digit_role = TextRole::mono(13.0);
+                    let mut digit_el = div()
+                        .id(ElementId::from(format!("{}-digit", self.element_id())))
+                        .w(sizes::px(RAIL_DIGIT_W))
+                        .h_full()
+                        .flex_none()
+                        .ml(sizes::px(RAIL_TEXT_GAP))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .font(digit_role.font())
+                        .text_size(digit_role.size_px())
+                        .text_color(col(digit_fg));
+                    if let Some(digit) = &self.ext.digit {
+                        digit_el = digit_el.child(digit.value.to_string());
+                        if !digit.label.is_empty() {
+                            let hint = digit.label.clone();
+                            digit_el = digit_el.tooltip(move |_window, cx| {
+                                AnyView::from(cx.new(|_cx| HintView { text: hint.clone(), palette }))
+                            });
+                        }
+                    }
+                    rail = rail.child(digit_el);
+                }
+
+                // Маска: кнопка 32, глиф 19 своей отрисовкой; вырезы красятся
+                // подложкой строки (в покое и под курсором — вторым слоем).
+                {
+                    let zone =
+                        div().w(sizes::px(RAIL_ACTION_W)).flex_none().ml(sizes::px(RAIL_GAP)).flex().justify_center();
+                    if let Some(mask) = &self.ext.mask {
+                        // Действует зона только с обработчиком на включённой строке:
+                        // без него — видимый глиф с подсказкой, но не кнопка в дереве
+                        // (GPUI 0.3 не даёт aria-disabled; роль без действия диктор
+                        // объявил бы рабочей кнопкой).
+                        let mask_acts = enabled && mask.clickable() && self.ext.mask_handler.is_some();
+                        let (rest_fg, hover_fg) = mask_colors(&palette, mask.kind, enabled);
+                        let rest_cut = fill_rest.unwrap_or(if self.ext.variant == RowVariant::Grouped {
+                            palette.card
+                        } else {
+                            palette.bg
+                        });
+                        let hover_cut = hover_fill_ext.unwrap_or(rest_cut);
+                        let glyph = sizes::px(MASK_GLYPH);
+                        let mut stack =
+                            div().relative().w(glyph).h(glyph).child(mask_element(glyph, col(rest_fg), col(rest_cut)));
+                        if mask_acts {
+                            let group_name = gpui::SharedString::from(format!("row-zone-{}-mask", self.element_id()));
+                            stack = stack.child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .opacity(0.0)
+                                    .group_hover(group_name.clone(), |style| style.opacity(1.0))
+                                    .child(mask_element(glyph, col(hover_fg), col(hover_cut))),
+                            );
+                        }
+                        let mut zone_el = div()
+                            .id(ElementId::from(format!("{}-mask", self.element_id())))
+                            .w(sizes::px(RAIL_ACTION_W))
+                            .h(sizes::px(RAIL_ACTION_W))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(sizes::px(sizes::RADIUS_CONTROL))
+                            .child(stack);
+                        if mask_acts {
+                            zone_el = zone_el.role(Role::Button).aria_label(mask.label.clone());
+                            let group_name = gpui::SharedString::from(format!("row-zone-{}-mask", self.element_id()));
+                            zone_el = zone_el.group(group_name);
+                            zone_el = zone_el.hover(move |style| style.bg(col(palette.hover)));
+                            if mask.kind == MaskKind::Active {
+                                zone_el = zone_el.cursor_pointer();
+                            }
+                            let handler = self.ext.mask_handler.clone().expect("mask_acts требует обработчика");
+                            let on_activate = Rc::clone(&handler);
+                            zone_el = zone_el
+                                .on_mouse_up(MouseButton::Left, move |_event: &MouseUpEvent, window, cx| {
+                                    cx.stop_propagation();
+                                    handler(window, cx);
+                                })
+                                .on_a11y_action(AccessibleAction::Click, move |_data, window, cx| {
+                                    on_activate(window, cx);
+                                });
+                        }
+                        if !mask.tip.is_empty() {
+                            let hint = mask.tip.clone();
+                            zone_el = zone_el.tooltip(move |_window, cx| {
+                                AnyView::from(cx.new(|_cx| HintView { text: hint.clone(), palette }))
+                            });
+                        }
+                        rail = rail.child(zone.child(zone_el));
+                    } else {
+                        rail = rail.child(zone);
+                    }
+                }
+
+                // Шеврон: кнопка 28, глиф 16; состояние раскрытия — в дереве.
+                {
+                    let zone =
+                        div().w(sizes::px(RAIL_EXPAND_W)).flex_none().ml(sizes::px(RAIL_GAP)).flex().justify_center();
+                    if let Some(expand) = &self.ext.expand {
+                        // Как у маски: без обработчика или на отключённой строке
+                        // шеврон — только глиф, роли кнопки в дереве нет.
+                        let expand_acts = enabled && self.ext.expand_handler.is_some();
+                        let icon = chevron_icon(expand.expanded);
+                        let glyph = sizes::px(CHEVRON_GLYPH);
+                        let fg = if enabled { palette.weak } else { palette.faint };
+                        let mut stack = div().relative().w(glyph).h(glyph).child(icon.element(glyph, col(fg)));
+                        if expand_acts {
+                            let group_name = gpui::SharedString::from(format!("row-zone-{}-expand", self.element_id()));
+                            stack = stack.child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .opacity(0.0)
+                                    .group_hover(group_name.clone(), |style| style.opacity(1.0))
+                                    .child(icon.element(glyph, col(palette.text))),
+                            );
+                        }
+                        let mut zone_el = div()
+                            .id(ElementId::from(format!("{}-expand", self.element_id())))
+                            .w(sizes::px(RAIL_EXPAND_W))
+                            .h(sizes::px(RAIL_EXPAND_W))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(sizes::px(sizes::RADIUS_CONTROL))
+                            .child(stack);
+                        if expand_acts {
+                            // Состояние — `aria_expanded`, не selected: с selected
+                            // на Windows GPUI 0.3 не отдаёт ни Invoke, ни Toggle
+                            // (accesskit исключает invocable при выбранности),
+                            // а с expanded диктор получает ExpandCollapsePattern.
+                            zone_el = zone_el
+                                .role(Role::Button)
+                                .aria_label(expand.label.clone())
+                                .aria_expanded(expand.expanded);
+                            let group_name = gpui::SharedString::from(format!("row-zone-{}-expand", self.element_id()));
+                            zone_el = zone_el
+                                .group(group_name)
+                                .cursor_pointer()
+                                .hover(move |style| style.bg(col(palette.hover)));
+                            let handler = self.ext.expand_handler.clone().expect("expand_acts требует обработчика");
+                            let on_click = Rc::clone(&handler);
+                            let on_expand = Rc::clone(&handler);
+                            let on_collapse = Rc::clone(&handler);
+                            zone_el = zone_el
+                                .on_mouse_up(MouseButton::Left, move |_event: &MouseUpEvent, window, cx| {
+                                    cx.stop_propagation();
+                                    handler(window, cx);
+                                })
+                                .on_a11y_action(AccessibleAction::Click, move |_data, window, cx| {
+                                    on_click(window, cx);
+                                })
+                                .on_a11y_action(AccessibleAction::Expand, move |_data, window, cx| {
+                                    on_expand(window, cx);
+                                })
+                                .on_a11y_action(AccessibleAction::Collapse, move |_data, window, cx| {
+                                    on_collapse(window, cx);
+                                });
+                        }
+                        if !expand.label.is_empty() {
+                            let hint = expand.label.clone();
+                            zone_el = zone_el.tooltip(move |_window, cx| {
+                                AnyView::from(cx.new(|_cx| HintView { text: hint.clone(), palette }))
+                            });
+                        }
+                        rail = rail.child(zone.child(zone_el));
+                    } else {
+                        rail = rail.child(zone);
+                    }
+                }
+
+                content = content.child(rail);
+            }
         } else {
             content = content.child(
                 div()
@@ -1120,40 +1796,94 @@ impl RenderOnce for ListRow {
             .flex()
             .flex_row()
             .items_center()
-            .rounded(sizes::px(sizes::RADIUS_CONTROL))
+            .rounded(sizes::px(corner))
             .border_1()
-            .border_color(col(TRANSPARENT))
+            .border_color(col(if ext_active { TRANSPARENT } else { stroke_rest.unwrap_or(TRANSPARENT) }));
+        if ext_active {
+            // Заливка и кромка — отдельным inset-слоем, как `rect.shrink(inset)`
+            // в egui: сама строка остаётся полным rect, поэтому полоска от края
+            // строки (`stripe_offset`), текст от 12 и рельс от правого края
+            // строки сходятся с эталоном и с `rail_offsets()` без поправки на
+            // inset. Hover красит слой через группу строки, рамка фокуса —
+            // элемент целиком (visually — поверх слоя).
+            element = element.relative();
+            let surface_group = SharedString::from(format!("row-surface-{}", self.element_id()));
+            if enabled {
+                element = element.group(surface_group.clone());
+            }
+            let mut layer = div()
+                .absolute()
+                .left(sizes::px(inset))
+                .right(sizes::px(inset))
+                .top(sizes::px(inset))
+                .bottom(sizes::px(inset))
+                .rounded(sizes::px(corner))
+                .border_1()
+                .border_color(col(stroke_rest.unwrap_or(TRANSPARENT)));
+            if let Some(fill) = fill_rest {
+                layer = layer.bg(col(fill));
+            }
+            if enabled && let Some(hover_fill) = hover_fill_ext {
+                layer = layer.group_hover(surface_group.clone(), move |style| style.bg(col(hover_fill)));
+            }
+            element = element.child(layer);
+            // Полоска выбранной — поверх левого поля, как в egui-rows_ext:
+            // центр со смещением варианта от края строки (1.5 у кромки, 4 у групповых).
+            if selected {
+                let bar_top = ((height - base.bar_h) / 2.0).max(0.0);
+                element = element.child(
+                    div()
+                        .absolute()
+                        .left(sizes::px(surface.stripe_offset - BAR_W / 2.0))
+                        .top(sizes::px(bar_top))
+                        .w(sizes::px(BAR_W))
+                        .h(sizes::px(base.bar_h))
+                        .rounded(sizes::px(BAR_RADIUS))
+                        .bg(col(palette.accent)),
+                );
+            }
+        } else {
             // Полоска выбранной строки вплотную к левому краю, как в `anvil-ui`;
             // у невыбранной место пусто и прозрачно — текст на одной вертикали.
-            .child(
+            element = element.child(
                 div()
                     .flex_none()
                     .w(sizes::px(BAR_W))
                     .h(sizes::px(base.bar_h))
                     .rounded(sizes::px(BAR_RADIUS))
                     .bg(col(base.bar.unwrap_or(TRANSPARENT))),
-            )
-            .child(content);
+            );
+        }
+        element = element.child(content);
 
-        if let Some(fill) = base.fill {
+        if !ext_active && let Some(fill) = fill_rest {
             element = element.bg(col(fill));
         }
 
         if enabled {
-            let hover_fill = match &self.kind {
-                RowKind::List => resolve(&palette, selected, true, State::Hover).fill,
-                RowKind::Nav { tone, trailing } => {
-                    resolve_nav(&palette, selected, true, State::Hover, *tone, trailing.as_ref().map(|(_, t)| *t)).fill
-                }
-            };
-            element = element
-                .cursor_pointer()
-                .hover(move |style| match hover_fill {
-                    // У выбранной заливка та же, что в покое, — hover её не трогает.
-                    Some(fill) => style.bg(col(fill)),
-                    None => style,
-                })
-                .focus_visible(move |style| style.border_2().border_color(col(palette.accent_text)));
+            if ext_active {
+                // Подложку под курсором красит inset-слой выше; элемент только
+                // курсор и рамка фокуса.
+                element = element
+                    .cursor_pointer()
+                    .focus_visible(move |style| style.border_2().border_color(col(palette.accent_text)));
+            } else {
+                let hover_fill = match &self.kind {
+                    RowKind::List => resolve(&palette, selected, true, State::Hover).fill,
+                    RowKind::Nav { tone, trailing } => {
+                        resolve_nav(&palette, selected, true, State::Hover, *tone, trailing.as_ref().map(|(_, t)| *t))
+                            .fill
+                    }
+                };
+                element = element
+                    .cursor_pointer()
+                    .hover(move |style| match hover_fill {
+                        // У выбранной заливка та же, что в покое, — hover её не трогает.
+                        Some(fill) => style.bg(col(fill)),
+                        None => style,
+                    })
+                    .focus_visible(move |style| style.border_2().border_color(col(palette.accent_text)));
+            }
         }
 
         if fires(enabled, self.handler.is_some()) {
@@ -1605,5 +2335,103 @@ mod tests {
         assert_eq!(hinted.tooltip_text().as_deref(), Some("Полный текст строки"));
         let unhinted = with_value.tooltip("");
         assert_eq!(unhinted.tooltip_text(), None);
+    }
+
+    // ─── Расширение rows_ext: по умолчанию выключено, билдеры и высоты ───
+
+    #[test]
+    fn ext_is_off_by_default() {
+        let p = Palette::new(false, Accent::default());
+        let row = ListRow::at(p, ElementId::named_usize("r", 0), "Alpha, работает").secondary("работает");
+        assert!(!row.ext.active(), "без вызовов расширения строка идёт прежним путём");
+        assert!(!row.ext.rail_present());
+        assert!(!row.ext.has_detail());
+        assert_eq!(row.ext.variant, RowVariant::Plain);
+        assert_eq!(row.resolved_height(), sizes::LIST_ROW_H);
+    }
+
+    #[test]
+    fn ext_density_and_detail_drive_height_unless_explicit() {
+        let p = Palette::new(false, Accent::default());
+        // Вторая строка без плотности — компактная высота 52.
+        let detailed = ListRow::at(p, ElementId::named_usize("r", 0), "Aurora").detail("Запущен", Tone::Success);
+        assert!(detailed.ext.active());
+        assert_eq!(detailed.resolved_height(), 52.0);
+
+        // Плотность крупно — 80, слот 44/38, имя 18 semibold.
+        let large = ListRow::at(p, ElementId::named_usize("r", 1), "Aurora")
+            .density(RowDensity::LARGE)
+            .detail("Запущен", Tone::Success);
+        assert_eq!(large.resolved_height(), 80.0);
+        assert_eq!(large.ext.icon_slot, 44.0);
+        assert_eq!(large.ext.icon_box, 38.0);
+        assert_eq!(large.ext.name_size, Some(18.0));
+        assert!(large.ext.name_semibold);
+
+        // Явная высота старше плотности в любом порядке вызовов.
+        let explicit_first =
+            ListRow::at(p, ElementId::named_usize("r", 2), "Aurora").height(64.0).density(RowDensity::LARGE);
+        assert_eq!(explicit_first.resolved_height(), 64.0);
+        let explicit_last =
+            ListRow::at(p, ElementId::named_usize("r", 3), "Aurora").density(RowDensity::LARGE).height(64.0);
+        assert_eq!(explicit_last.resolved_height(), 64.0);
+    }
+
+    #[test]
+    fn ext_builders_keep_values_and_empty_means_absent() {
+        let p = Palette::new(false, Accent::default());
+        let row = ListRow::at(p, ElementId::named_usize("r", 0), "Aurora, 2, Запущен")
+            .label("Aurora")
+            .variant(RowVariant::Card)
+            .detail("Запущен", Tone::Success)
+            .detail("", Tone::Danger)
+            .detail("3 профиля", Tone::Neutral)
+            .detail_mono("88 мс")
+            .digit(2, "Клавиша 2 — Aurora")
+            .mask(MaskSpec::new(MaskKind::Active, "Открыть приватно в Aurora"))
+            .expand(false, "Профили Aurora");
+        assert_eq!(row.ext.variant, RowVariant::Card);
+        assert_eq!(row.ext.detail.len(), 2, "пустой статус пропущен");
+        assert_eq!(row.ext.detail[0].1, Tone::Success);
+        assert_eq!(row.ext.detail_mono.as_deref(), Some("88 мс"));
+        assert_eq!(row.ext.digit.as_ref().map(|d| d.value), Some(2));
+        assert!(row.ext.rail_present());
+        assert!(row.ext.has_detail());
+
+        // Имя для диктора конструктора при этом не тронуто (правило набора).
+        assert_eq!(&*row.accessible_name(), "Aurora, 2, Запущен");
+
+        let mono_off = ListRow::at(p, ElementId::named_usize("r", 1), "Aurora").detail_mono("");
+        assert_eq!(mono_off.ext.detail_mono, None);
+        assert!(!mono_off.ext.has_detail());
+    }
+
+    #[test]
+    fn ext_tooltip_includes_second_line_in_full() {
+        let p = Palette::new(false, Accent::default());
+        let row = ListRow::at(p, ElementId::named_usize("r", 0), "Aurora, 2, Запущен, 88 мс")
+            .label("Aurora")
+            .detail("Запущен", Tone::Success)
+            .detail_mono("88 мс");
+        assert_eq!(row.tooltip_text().as_deref(), Some("Aurora · Запущен · 88 мс"));
+    }
+
+    #[test]
+    fn ext_rail_reserves_all_slots_when_any_zone_present() {
+        // Рельс собирается по любой одной зоне, а места держит все три.
+        let p = Palette::new(false, Accent::default());
+        let only_digit = ListRow::at(p, ElementId::named_usize("r", 0), "Aurora").digit(1, "Клавиша 1 — Aurora");
+        assert!(only_digit.ext.rail_present());
+        let only_mask =
+            ListRow::at(p, ElementId::named_usize("r", 1), "Aurora").mask(MaskSpec::new(MaskKind::Dimmed, "x"));
+        assert!(only_mask.ext.rail_present());
+        let only_expand = ListRow::at(p, ElementId::named_usize("r", 2), "Aurora").expand(true, "Профили");
+        assert!(only_expand.ext.rail_present());
+        // rail_total_w сверяется с арифметикой render: резерв 14 в padding
+        // контейнера плюс зоны и зазоры в потоке.
+        assert_eq!(
+            crate::rows_ext::rail_total_w(),
+            RAIL_RIGHT_RESERVE + RAIL_EXPAND_W + RAIL_GAP + RAIL_ACTION_W + RAIL_GAP + RAIL_DIGIT_W + RAIL_TEXT_GAP
+        );
     }
 }

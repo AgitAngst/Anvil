@@ -34,22 +34,26 @@
 //! ```
 
 use gpui::prelude::*;
-use gpui::{App, Context, Entity, SharedString, Subscription, Window, WindowBounds, WindowOptions, div, px};
+use gpui::{App, Context, Entity, SharedString, Subscription, Window, WindowBounds, WindowOptions, div};
+
+use std::path::PathBuf;
 
 use crate::a11y::{FocusNext, FocusPrev, KitFocus};
 use crate::lang::{Lang, system_language};
-use crate::motion::apply_system_motion;
-use crate::palette::{Accent, AccentChoice, Palette};
+use crate::motion::{apply_system_motion, set_reduced};
+use crate::palette::{Accent, AccentChoice, CustomAccent, Palette};
 use crate::sizes;
-use crate::types::ThemeChoice;
+use crate::types::{ContrastChoice, ThemeChoice, ThemeKind};
 use crate::typography;
+use crate::window::Zoom;
 
 /// Настройки вида, общие у всех программ семьи: тема, язык, акцент.
 /// Аналог `CommonSettings` в `anvil-ui`; программу хранит у себя и применяет
 /// один раз при запуске ([`run`]/[`install`]).
 ///
 /// Значение по умолчанию: тема системы ([`ThemeChoice::System`]), язык
-/// системы ([`system_language`]), акцент [`AccentChoice::Blue`].
+/// системы ([`system_language`]), акцент [`AccentChoice::Blue`], масштаб
+/// интерфейса 100 % ([`Zoom::P100`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(default))]
@@ -57,11 +61,35 @@ pub struct KitSettings {
     pub theme: ThemeChoice,
     pub language: Lang,
     pub accent: AccentChoice,
+    /// Контраст: по умолчанию ([`ContrastChoice::System`]) — системный флаг ОС;
+    /// ручные контрастные варианты старше и темы, и флага.
+    pub contrast: ContrastChoice,
+    /// Произвольный акцент программы ([`CustomAccent`], напр. `magenta()`):
+    /// задан — старше пресетного `accent`; `None` — пресет, как раньше.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    pub custom_accent: Option<CustomAccent>,
+    /// Ручное «меньше движения» ([`set_reduced`](crate::motion::set_reduced)):
+    /// задан — старше системного флага; `None` — решает система.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    pub reduced_motion: Option<bool>,
+    /// Масштаб интерфейса (100/125/150 %): текущий масштаб приложения.
+    /// Вид читает его в рендере и пересчитывает свои размеры
+    /// ([`Zoom::scaled`](crate::window::Zoom::scaled)); размер окна в рантайме
+    /// меняет [`apply_zoom`](crate::window::apply_zoom).
+    pub zoom: Zoom,
 }
 
 impl Default for KitSettings {
     fn default() -> KitSettings {
-        KitSettings { theme: ThemeChoice::System, language: system_language(), accent: AccentChoice::Blue }
+        KitSettings {
+            theme: ThemeChoice::System,
+            language: system_language(),
+            accent: AccentChoice::Blue,
+            contrast: ContrastChoice::System,
+            custom_accent: None,
+            reduced_motion: None,
+            zoom: Zoom::P100,
+        }
     }
 }
 
@@ -95,38 +123,65 @@ impl KitSettings {
         install(cx, &self);
     }
 
-    /// Акцент набора по выбору настроек.
+    /// Акцент набора по выбору настроек: произвольный задан — он, иначе пресет.
     pub fn accent_value(self) -> Accent {
-        self.accent.accent()
+        self.custom_accent.map(|custom| custom.accent()).unwrap_or_else(|| self.accent.accent())
     }
 
-    /// Тёмная ли тема сейчас в окне: явный выбор старше системного.
+    /// Итоговая тема с контрастом для системной светлоте/темноте окна:
+    /// ручной контрастный вариант старше [`ThemeChoice`], `System`/`HighContrast`
+    /// следуют системному флагу контраста ОС ([`system_high_contrast`](crate::palette::system_high_contrast)).
+    pub fn theme_kind_in_window(self, window: &Window) -> ThemeKind {
+        self.contrast.resolve(self.theme.is_dark_in_window(window), crate::palette::system_high_contrast())
+    }
+
+    /// Тёмная ли тема сейчас в окне: явный выбор старше системного, ручной контраст старше явного.
     pub fn is_dark_in_window(self, window: &Window) -> bool {
-        self.theme.is_dark_in_window(window)
+        self.theme_kind_in_window(window).is_dark()
+    }
+
+    /// Высокий ли контраст сейчас в окне по этим настройкам.
+    pub fn is_high_contrast_in_window(self, window: &Window) -> bool {
+        self.theme_kind_in_window(window).is_high_contrast()
     }
 
     /// Палитра по этим настройкам для окна: то, что рендер вида передаёт
     /// компонентам набора (`Palette::new(dark, accent)` вручную не нужен).
+    /// Подмену приложения ([`set_palette_override`](crate::palette::set_palette_override))
+    /// этот метод НЕ учитывает (у окна при себе нет `App`): подмену старше настроек
+    /// дают только [`current_palette`] и [`palette_in`](Self::palette_in).
     pub fn palette(self, window: &Window) -> Palette {
-        self.palette_dark(self.is_dark_in_window(window))
+        self.palette_dark(self.theme.is_dark_in_window(window))
     }
 
     /// Палитра по этим настройкам в приложении (без окна; системную тему
     /// спрашивает у платформы — в рендере дешевле [`palette`](Self::palette)).
+    /// Подмена палитры приложения старше палитры настроек.
     pub fn palette_in(self, cx: &App) -> Palette {
-        self.palette_dark(self.theme.is_dark_in(cx))
+        crate::palette::with_palette_override(
+            self.palette_dark(self.theme.is_dark_in(cx)),
+            crate::palette::palette_override(cx),
+        )
     }
 
-    /// Палитра для явно заданной темы и акцента настроек.
+    /// Палитра по явно заданной светлоте/темноте и настройкам: контрастный итог
+    /// ([`ContrastChoice::HighContrastLight`]/`Dark` или системный флаг) строит
+    /// контрастную палитру из системных цветов, акцент настроек в ней не участвует.
     pub fn palette_dark(self, dark: bool) -> Palette {
-        Palette::new(dark, self.accent_value())
+        match self.contrast.resolve(dark, crate::palette::system_high_contrast()) {
+            ThemeKind::Light => Palette::new(false, self.accent_value()),
+            ThemeKind::Dark => Palette::new(true, self.accent_value()),
+            ThemeKind::HighContrastLight => Palette::high_contrast(false),
+            ThemeKind::HighContrastDark => Palette::high_contrast(true),
+        }
     }
 }
 
 /// Палитра приложения сейчас для окна — короткий путь для рендера вида:
 /// `current_palette(cx, window)` вместо `KitSettings::of(cx).palette(window)`.
+/// Подмена палитры ([`set_palette_override`](crate::palette::set_palette_override)) старше настроек.
 pub fn current_palette(cx: &App, window: &Window) -> Palette {
-    KitSettings::of(cx).palette(window)
+    crate::palette::with_palette_override(KitSettings::of(cx).palette(window), crate::palette::palette_override(cx))
 }
 
 /// Поставить настройки на приложение и включить общий сервис набора:
@@ -137,11 +192,33 @@ pub fn install(cx: &mut App, settings: &KitSettings) {
     KitSettings::set(cx, *settings);
     KitFocus::install(cx);
     apply_system_motion(cx);
+    // Ручное «меньше движения» из настроек старше только что прочитанного системного.
+    if let Some(reduced) = settings.reduced_motion {
+        set_reduced(cx, reduced);
+    }
 }
 
 /// Окно по умолчанию: заголовок и размеры набора (`1440×900`, минимум
 /// `1040×640` из [`sizes`]), центрированное, обычный заголовок окна.
 /// Размеры своей программы — поля структуры или `WindowConfig { width, .. }`.
+///
+/// Все размеры (`width`/`height`/минимум/максимум) заданы при масштабе
+/// 100 %; фактический стартовый размер — они, умноженные на
+/// [`WindowConfig::zoom`] и ограниченные минимумом и максимумом
+/// ([`effective_size`](Self::effective_size)). Явные [`bounds`](Self::bounds),
+/// если заданы, используются как есть (позиция + размер, без масштаба) —
+/// это стартовая позиция маленького быстрого окна.
+/// `always_on_top`/`skip_taskbar`/`icon_path` GPUI 0.3.0 в `WindowOptions`
+/// не умеет — их применяет Win32-помощник набора после создания окна
+/// ([`apply_initial`](crate::window::apply_initial), вне Windows — ошибка
+/// в журнал, окно открывается как обычно); в рантайме те же функции модуля
+/// [`window`](crate::window). Максимум GPUI тоже не умеет: его держат
+/// стартовый размер и программный resize набора
+/// ([`resize_to_fit_height`](crate::window::resize_to_fit_height),
+/// [`apply_zoom`](crate::window::apply_zoom)). Важно: максимум НЕ оконный
+/// потолок — при `resizable=true` рамку пользователя GPUI за
+/// `max_width`/`max_height` утащит свободно; потолок держится только там,
+/// где размер ставит программа (и жёстко — при `resizable=false`).
 #[derive(Debug, Clone)]
 pub struct WindowConfig {
     pub title: SharedString,
@@ -149,6 +226,35 @@ pub struct WindowConfig {
     pub height: f32,
     pub min_width: f32,
     pub min_height: f32,
+    /// Максимум ширины при 100 % для стартового и программного размера;
+    /// `None` — без максимума. Пользовательскую рамку при
+    /// [`resizable`](Self::resizable) не ограничивает (см. документацию типа).
+    pub max_width: Option<f32>,
+    /// Максимум высоты при 100 % для стартового и программного размера;
+    /// `None` — без максимума. Пользовательскую рамку при
+    /// [`resizable`](Self::resizable) не ограничивает (см. документацию типа).
+    pub max_height: Option<f32>,
+    /// Стартовая позиция и размер окна как есть (не масштабируется zoom);
+    /// `None` — центрированное окно [`effective_size`](Self::effective_size).
+    pub bounds: Option<gpui::Bounds<gpui::Pixels>>,
+    /// Поверх всех окон с создания (Windows; в рантайме — тем же свойством).
+    pub always_on_top: bool,
+    /// Без кнопки в панели задач с создания (Windows).
+    pub skip_taskbar: bool,
+    /// Значок окна из файла `.ico` с создания (Windows, WM_SETICON);
+    /// `WindowOptions::icon` GPUI — только X11, поэтому путь применяет набор.
+    pub icon_path: Option<PathBuf>,
+    /// Можно ли тянуть рамку пользователю (`WindowOptions::is_resizable`);
+    /// программный resize работает и при `false`.
+    pub resizable: bool,
+    /// Фон корня окна вместо цвета палитры (ClearColor); полупрозрачный
+    /// фон включает прозрачный `window_background` GPUI. `None` — палитра.
+    pub background: Option<gpui::Rgba>,
+    /// Стартовый масштаб интерфейса: размеры окна масштабируются им
+    /// ([`effective_size`](Self::effective_size)). Текущий масштаб приложения
+    /// в рантайме — [`KitSettings::zoom`]; в `run` стартовый берётся оттуда,
+    /// в `run_with` программу просят дать один и тот же zoom в оба места.
+    pub zoom: Zoom,
 }
 
 impl Default for WindowConfig {
@@ -159,6 +265,15 @@ impl Default for WindowConfig {
             height: sizes::WINDOW_H,
             min_width: sizes::WINDOW_MIN_W,
             min_height: sizes::WINDOW_MIN_H,
+            max_width: None,
+            max_height: None,
+            bounds: None,
+            always_on_top: false,
+            skip_taskbar: false,
+            icon_path: None,
+            resizable: true,
+            background: None,
+            zoom: Zoom::P100,
         }
     }
 }
@@ -169,10 +284,59 @@ impl WindowConfig {
         WindowConfig { title: title.into(), ..WindowConfig::default() }
     }
 
-    /// `WindowOptions` GPUI по этому конфигу: центрированные границы,
-    /// минимальный размер и заголовок — как открывали примеры набора.
+    /// Стартовый размер клиентской области: заданный при 100 %, умноженный
+    /// на [`zoom`](Self::zoom), ограниченный минимумом и максимумом (они
+    /// тоже при 100 % и масштабируются тем же zoom).
+    pub fn effective_size(&self) -> gpui::Size<gpui::Pixels> {
+        let clamped = crate::window::clamp_size_f32(
+            gpui::size(self.width, self.height),
+            gpui::size(self.min_width, self.min_height),
+            match (self.max_width, self.max_height) {
+                (Some(w), Some(h)) => Some(gpui::size(w, h)),
+                (Some(w), None) => Some(gpui::size(w, f32::INFINITY)),
+                (None, Some(h)) => Some(gpui::size(f32::INFINITY, h)),
+                (None, None) => None,
+            },
+        );
+        self.zoom.scaled_size(clamped)
+    }
+
+    /// Стартовый минимум окна с учётом zoom.
+    pub fn effective_min_size(&self) -> gpui::Size<gpui::Pixels> {
+        self.zoom.scaled_size(gpui::size(self.min_width, self.min_height))
+    }
+
+    /// Стартовый/программный максимум окна при текущем zoom (`None` — без
+    /// максимума по оси). Рамку пользователя при `resizable=true` НЕ
+    /// ограничивает — в отличие от минимума GPUI (`window_min_size`).
+    pub fn effective_max_size(&self) -> gpui::Size<Option<gpui::Pixels>> {
+        gpui::Size {
+            width: self.max_width.map(|w| self.zoom.scaled(w)),
+            height: self.max_height.map(|h| self.zoom.scaled(h)),
+        }
+    }
+
+    /// Фон окна для GPUI: полупрозрачный заданный фон — `Transparent`,
+    /// иначе непрозрачный (без содержимого/при прозрачном содержимом
+    /// окно не показывает чужой рабочий стол).
+    pub fn window_background(&self) -> gpui::WindowBackgroundAppearance {
+        match self.background {
+            Some(color) if color.a < 1.0 => gpui::WindowBackgroundAppearance::Transparent,
+            _ => gpui::WindowBackgroundAppearance::Opaque,
+        }
+    }
+
+    /// `WindowOptions` GPUI по этому конфигу: заданные границы или
+    /// центрированные [`effective_size`](Self::effective_size), минимальный
+    /// (масштабированный) размер, `is_resizable`, фон и заголовок — как
+    /// открывали примеры набора. Поверх всех/панель задач/значок здесь не
+    /// задаются (GPUI не умеет) — применяет
+    /// [`apply_initial`](crate::window::apply_initial) при открытии.
     pub fn options(&self, cx: &App) -> WindowOptions {
-        let bounds = gpui::Bounds::centered(None, gpui::size(px(self.width), px(self.height)), cx);
+        let bounds = match self.bounds {
+            Some(bounds) => bounds,
+            None => gpui::Bounds::centered(None, self.effective_size(), cx),
+        };
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(gpui::TitlebarOptions {
@@ -180,7 +344,9 @@ impl WindowConfig {
                 appears_transparent: false,
                 traffic_light_position: None,
             }),
-            window_min_size: Some(gpui::size(px(self.min_width), px(self.min_height))),
+            window_min_size: Some(self.effective_min_size()),
+            is_resizable: self.resizable,
+            window_background: self.window_background(),
             ..Default::default()
         }
     }
@@ -205,11 +371,22 @@ pub struct KitRoot<V: gpui::Render + 'static> {
     inner: Entity<V>,
     appearance: Option<Subscription>,
     activation: Option<Subscription>,
+    /// Фон корня из [`WindowConfig::background`]; `None` — фон палитры.
+    background: Option<gpui::Rgba>,
+    /// Последний применённый корнем масштаб (для `set_rem_size` один раз
+    /// на смену, не каждый кадр).
+    applied_zoom: Option<Zoom>,
 }
 
 impl<V: gpui::Render + 'static> KitRoot<V> {
     pub fn new(inner: Entity<V>) -> KitRoot<V> {
-        KitRoot { inner, appearance: None, activation: None }
+        KitRoot { inner, appearance: None, activation: None, background: None, applied_zoom: None }
+    }
+
+    /// Корень с фоном и стартовым масштабом из конфига окна
+    /// (`open_kit_window` зовёт сам; вручную — своему окну).
+    pub fn with_config(inner: Entity<V>, config: &WindowConfig) -> KitRoot<V> {
+        KitRoot { background: config.background, ..KitRoot::new(inner) }
     }
 
     /// Вид потребителя внутри обёртки.
@@ -232,7 +409,8 @@ impl<V: gpui::Render + 'static> gpui::Render for KitRoot<V> {
             // Подписка одна на приложение, выбор темы читается из настроек
             // каждый раз: явная тема старше системной и перерисовки не просит.
             self.appearance = Some(cx.observe_window_appearance(window, |_, _window, cx| {
-                if KitSettings::of(cx).theme.follows_system() {
+                let settings = KitSettings::of(cx);
+                if settings.theme.follows_system() || settings.contrast.follows_system() {
                     cx.notify();
                 }
             }));
@@ -240,19 +418,29 @@ impl<V: gpui::Render + 'static> gpui::Render for KitRoot<V> {
         if self.activation.is_none() {
             self.activation = Some(cx.observe_window_activation(window, |_, window, cx| {
                 if window.is_window_active() {
-                    if std::env::var_os("ANVIL_GPUI_DEBUG").is_some() {
-                        eprintln!("apply_system_motion_now (window activated)");
-                    }
                     crate::motion::apply_system_motion_now(cx);
+                    // Флаг контраста ОС могли поменять в другом окне: перечитать и перерисоваться,
+                    // только если выбор контраста за ним следует.
+                    crate::palette::system_high_contrast_now();
+                    if KitSettings::of(cx).contrast.follows_system() {
+                        cx.notify();
+                    }
                 }
             }));
         }
-        let palette = KitSettings::of(cx).palette(window);
+        let settings = KitSettings::of(cx);
+        let palette = settings.palette(window);
+        // Масштаб интерфейса набора: rem ставится один раз на смену zoom из
+        // настроек; размеры в px вид пересчитывает сам (Zoom::scaled).
+        if self.applied_zoom != Some(settings.zoom) {
+            window.set_rem_size(settings.zoom.rem_px());
+            self.applied_zoom = Some(settings.zoom);
+        }
         div()
             .flex()
             .flex_col()
             .size_full()
-            .bg(palette.bg)
+            .bg(self.background.unwrap_or(palette.bg))
             .font(typography::BODY.font())
             .text_size(typography::BODY.size_px())
             .on_action(cx.listener(Self::focus_next))
@@ -277,9 +465,17 @@ where
 {
     install(cx, &settings);
     let options = config.options(cx);
+    let initial = config.clone();
     let result = cx.open_window(options, move |window, cx| {
         let inner = make_view(settings, window, cx);
-        cx.new(|_| KitRoot::new(inner))
+        let root = cx.new(|_| KitRoot::with_config(inner, &initial));
+        // Поверх всех / панель задач / значок GPUI в опциях не умеет:
+        // Win32-помощник набора ставит их на живом окне; отказ (не Windows,
+        // нет файла значка) — в журнал, окно открывается как обычное.
+        if let Err(error) = crate::window::apply_initial(window, &initial) {
+            eprintln!("window: initial options not applied: {error}");
+        }
+        root
     });
     cx.activate(true);
     result
@@ -296,10 +492,16 @@ pub fn run<V>(
 ) where
     V: gpui::Render + 'static,
 {
-    run_with(WindowConfig::new(title), settings, make_view);
+    // Стартовый размер окна масштабируется zoom настроек: один источник zoom.
+    let mut config = WindowConfig::new(title);
+    config.zoom = settings.zoom;
+    run_with(config, settings, make_view);
 }
 
-/// То же, что [`run`], но окно — свой [`WindowConfig`] (размер, минимум).
+/// То же, что [`run`], но окно — свой [`WindowConfig`] (размер, минимум,
+/// максимум, стартовая позиция, поверх всех, панель задач, значок, фон,
+/// `resizable`, стартовый zoom). Стартовый zoom конфига и
+/// [`KitSettings::zoom`] в рантайме программа держит одинаковыми сама.
 pub fn run_with<V>(
     config: WindowConfig,
     settings: KitSettings,
@@ -325,6 +527,8 @@ pub fn run_default<V>(
 
 #[cfg(test)]
 mod tests {
+    use gpui::px;
+
     use super::*;
 
     #[test]
@@ -333,6 +537,9 @@ mod tests {
         assert_eq!(settings.theme, ThemeChoice::System);
         assert_eq!(settings.accent, AccentChoice::Blue);
         assert_eq!(settings.accent_value(), Accent::BLUE);
+        assert_eq!(settings.contrast, ContrastChoice::System);
+        assert_eq!(settings.custom_accent, None);
+        assert_eq!(settings.reduced_motion, None);
         assert!(matches!(settings.language, Lang::Ru | Lang::En));
     }
 
@@ -355,19 +562,112 @@ mod tests {
         assert_eq!(config.title.as_ref(), "Моя программа");
         assert_eq!((config.width, config.height), (sizes::WINDOW_W, sizes::WINDOW_H));
         assert_eq!((config.min_width, config.min_height), (sizes::WINDOW_MIN_W, sizes::WINDOW_MIN_H));
+        // Новые поля по умолчанию не меняют прежнее окно: без максимума,
+        // центрированное, обычная панель задач и рамка, фон палитры, 100 %.
+        assert_eq!(config.max_width, None);
+        assert_eq!(config.max_height, None);
+        assert!(config.bounds.is_none());
+        assert!(!config.always_on_top);
+        assert!(!config.skip_taskbar);
+        assert!(config.icon_path.is_none());
+        assert!(config.resizable);
+        assert!(config.background.is_none());
+        assert_eq!(config.zoom, Zoom::P100);
+    }
+
+    #[test]
+    fn small_window_config_scales_and_clamps_at_zoom() {
+        // Маленькое быстрое окно: стартовая позиция, потолок, поверх всех.
+        let config = WindowConfig {
+            title: "Быстрое окно".into(),
+            width: 420.0,
+            height: 300.0,
+            min_width: 320.0,
+            min_height: 180.0,
+            max_width: Some(560.0),
+            max_height: Some(520.0),
+            bounds: Some(gpui::Bounds::new(gpui::point(px(140.0), px(90.0)), gpui::size(px(420.0), px(300.0)))),
+            always_on_top: true,
+            skip_taskbar: true,
+            resizable: false,
+            zoom: Zoom::P150,
+            ..WindowConfig::default()
+        };
+        // Кламп — при 100 % (420 в пределах 320..560), потом масштаб 150 %.
+        assert_eq!(config.effective_size(), gpui::size(px(630.0), px(450.0)));
+        assert_eq!(config.effective_min_size(), gpui::size(px(480.0), px(270.0)));
+        let max = config.effective_max_size();
+        assert_eq!(max.width, Some(px(840.0)));
+        assert_eq!(max.height, Some(px(780.0)));
+        assert_eq!(config.window_background(), gpui::WindowBackgroundAppearance::Opaque);
+        let translucent = WindowConfig { background: Some(gpui::Rgba { r: 0.2, g: 0.3, b: 0.6, a: 0.5 }), ..config };
+        assert_eq!(translucent.window_background(), gpui::WindowBackgroundAppearance::Transparent);
+    }
+
+    #[test]
+    fn custom_accent_wins_over_preset_and_contrast_forces_kind() {
+        // Произвольный акцент (в т.ч. пурпурный) старше пресета, пресет на месте.
+        let settings = KitSettings {
+            accent: AccentChoice::Violet,
+            custom_accent: Some(CustomAccent::magenta()),
+            ..KitSettings::default()
+        };
+        // Производный акцент: заливки — пурпурные константы, свотчи досчитаны под контраст.
+        assert_eq!(settings.accent_value().dark.fill, Accent::MAGENTA.dark.fill);
+        assert_eq!(settings.accent_value().light.fill, Accent::MAGENTA.light.fill);
+        assert_eq!(settings.accent, AccentChoice::Violet);
+        // Ручной контраст старше светлоте: тёмная тема настроек палитру в светлую контрастную не крадёт.
+        let hc_light =
+            KitSettings { theme: ThemeChoice::Dark, contrast: ContrastChoice::HighContrastLight, ..settings };
+        let palette = hc_light.palette_dark(true);
+        assert!(!palette.dark);
+        assert_eq!(palette.accent, Palette::high_contrast(false).accent);
+        let hc_dark = KitSettings { contrast: ContrastChoice::HighContrastDark, ..settings };
+        assert!(hc_dark.palette_dark(false).dark);
     }
 
     #[cfg(feature = "serde")]
     #[test]
     fn settings_round_trip_through_json() {
-        let settings = KitSettings { theme: ThemeChoice::Dark, language: Lang::Ru, accent: AccentChoice::Violet };
+        let settings = KitSettings {
+            theme: ThemeChoice::Dark,
+            language: Lang::Ru,
+            accent: AccentChoice::Violet,
+            contrast: ContrastChoice::HighContrastDark,
+            custom_accent: Some(CustomAccent::magenta()),
+            reduced_motion: Some(true),
+            zoom: Zoom::P125,
+        };
         let json = serde_json::to_string(&settings).unwrap();
-        assert_eq!(json, r#"{"theme":"dark","language":"ru","accent":"violet"}"#);
+        assert_eq!(
+            json,
+            r#"{"theme":"dark","language":"ru","accent":"violet","contrast":"highcontrastdark","custom_accent":{"dark_fill":16711935,"light_fill":12583104},"reduced_motion":true,"zoom":125}"#
+        );
         assert_eq!(serde_json::from_str::<KitSettings>(&json).unwrap(), settings);
-        // Отсутствующие поля — значения по умолчанию (как `CommonSettings` в `anvil-ui`).
+        // Отсутствующие поля — значения по умолчанию (как `CommonSettings` в `anvil-ui`):
+        // старые конфиги без контраста/акцента/движения/zoom грузятся как раньше.
         let partial: KitSettings = serde_json::from_str(r#"{"theme":"light"}"#).unwrap();
         assert_eq!(partial.theme, ThemeChoice::Light);
         assert_eq!(partial.accent, AccentChoice::Blue);
+        assert_eq!(partial.contrast, ContrastChoice::System);
+        assert_eq!(partial.custom_accent, None);
+        assert_eq!(partial.reduced_motion, None);
+        assert_eq!(partial.zoom, Zoom::P100);
+        let legacy: KitSettings =
+            serde_json::from_str(r#"{"theme":"dark","language":"ru","accent":"violet"}"#).unwrap();
+        assert_eq!(legacy.accent, AccentChoice::Violet);
+        assert_eq!(legacy.zoom, Zoom::P100);
+        // Пустые опциональные поля в JSON не пишутся.
+        let plain = KitSettings {
+            theme: ThemeChoice::Dark,
+            language: Lang::Ru,
+            accent: AccentChoice::Violet,
+            ..KitSettings::default()
+        };
+        assert_eq!(
+            serde_json::to_string(&plain).unwrap(),
+            r#"{"theme":"dark","language":"ru","accent":"violet","contrast":"system","zoom":100}"#
+        );
     }
 
     #[cfg(feature = "serde")]

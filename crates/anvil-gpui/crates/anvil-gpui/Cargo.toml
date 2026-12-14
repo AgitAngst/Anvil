@@ -1,29 +1,57 @@
 [package]
 name = "anvil-gpui"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-publish.workspace = true
+version = "0.1.1"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
 description = "Набор компонентов для GPUI: палитра, типографика, размеры, движение, доступность"
 
 [features]
 # Сериализация настроек набора (тема, язык, акцент — `KitSettings`, `ThemeChoice`,
 # `Lang`, `AccentChoice`): как в `anvil-ui`, фича опциональна, программу не обременяет.
 serde = ["dep:serde"]
+# Обои (модуль `wallpaper`): плитку рисует соседний крейт репозитория
+# `anvil-wallpaper` (path-зависимость), поэтому фича по умолчанию выключена —
+# ядро набора внутри дерева репозитория самодостаточно и собирается без
+# других крейтов Anvil. Потребитель обоев берёт дерево репозитория целиком
+# (docs/WALLPAPERS.md): копия одного крейта вне дерева не резолвится даже
+# с выключенной фичей — cargo читает манифест optional path-зависимости
+# на этапе резолва (проверено standalone-копией, EXIT=101).
+# `image` в фичу не входит: это обычная зависимость набора (кадр значка
+# строки rows_ext нужен всегда), для обоев она уже есть.
+wallpaper = ["dep:anvil-wallpaper", "dep:smallvec"]
 
 [dependencies]
-gpui.workspace = true
-# Платформа — обычная зависимость набора (пин и фичи из workspace набора),
-# а не dev-зависимость: потребитель получает `anvil_gpui::gpui_platform` и точку
-# входа `application()` из реэкспорта и свои пины gpui_platform не заводит.
-gpui_platform.workspace = true
+anvil-wallpaper = { path = "../../../anvil-wallpaper", optional = true }
+gpui = "=0.3.0"
+# Типы буферов для сырого RGBA значка строки (`RasterIcon::from_rgba`) и кадра
+# обоев (`RenderImage` BGRA): `image::Frame`/`RgbaImage` GPUI не реэкспортирует.
+# Пин — точная версия из lock (та же, что тянет gpui 0.3.0), нового пакета
+# в lock не появляется. Зависимость обычная, не optional: значок строки
+# нужен набору всегда, без фичи `wallpaper`.
+image = { version = "=0.25.10", default-features = false }
+# Платформа — обычная зависимость набора, а не dev-зависимость: потребитель
+# получает `anvil_gpui::gpui_platform` и точку входа `application()` из
+# реэкспорта и свои пины gpui_platform не заводит. Значения — те же, что
+# держал workspace набора; крейт самодостаточен для path- и git-потребителя
+# вне workspace набора (потребитель берёт дерево репозитория целиком).
+gpui_platform = { version = "=0.3.0", default-features = false, features = ["font-kit", "wayland", "x11"] }
 serde = { version = "1", features = ["derive"], optional = true }
+smallvec = { version = "=1.16.6", optional = true }
 
 [dev-dependencies]
 # Тест-харнесс GPUI (TestAppContext) виден downstream только с этой фичей;
 # в обычных сборках она выключена.
-gpui = { workspace = true, features = ["test-support"] }
+gpui = { version = "=0.3.0", features = ["test-support"] }
 serde_json = "1"
+# SmallVec для тестов `taskbar` — нужны и без фичи `wallpaper`
+# (в библиотечном коде без фичи `smallvec` не используется; кадр 2×2 для
+# тестов даёт обычная зависимость `image` выше).
+smallvec = "=1.16.6"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Globalization", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }
+# Та же версия, что у gpui 0.3.0: HWND живого окна (HasWindowHandle) для
+# Win32-помощника модуля window (поверх всех, панель задач, позиция, значок)
+# и `taskbar::window_handle`.
+raw-window-handle = "=0.6.2"

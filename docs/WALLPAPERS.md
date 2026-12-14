@@ -65,6 +65,33 @@ if let Some(texture) = self.tiles.get(ctx, pattern, palette.chat_bg, palette.pat
 // образец в выборе узора — вдвое мельче: egui::Image::new((texture.id(), size)).uv(wallpaper::uv(size * 2.0))
 ```
 
+**Программа на GPUI** (`anvil-gpui`, тот же набор имён, что у egui). Модуль `wallpaper` — только с
+фичей `wallpaper` крейта (по умолчанию выключена: плитка тянет path-зависимость на `anvil-wallpaper`,
+ядро набора в дереве репозитория остаётся самодостаточным). Включить: `anvil-gpui = { path = "…", features = ["wallpaper"] }`;
+потребитель берёт дерево репозитория целиком — путь `../../../anvil-wallpaper` относительно манифеста
+крейта. Отдельная копия одного крейта anvil-gpui вне дерева репозитория не резолвится вовсе: cargo на
+этапе резолва читает манифест даже выключенной optional path-зависимости (проверено standalone-копией:
+`EXIT=101` на загрузке `anvil-wallpaper`, `copy-check.log`); внутри дерева репозитория без фичи ядро
+собирается и тестируется без обоев:
+
+```rust
+use anvil_gpui::wallpaper::{self, Pattern, Tiles};
+
+// в состоянии вида:
+tiles: Tiles,
+
+// где рисуется лента (масштаб окна — window.scale_factor()):
+if let Some(tile) = self.tiles.get(scale, pattern, palette.bg, palette.weak) {
+    // первым слоем в relative-контейнер на всю площадь:
+    div().relative().size_full().child(wallpaper::paint(tile))
+}
+// образец в выборе узора — вдвое мельче: wallpaper::paint_with_tile(tile, px(wallpaper::TILE / 2.0))
+```
+
+Плитка приходит `Arc<RenderImage>` в BGRA (GPUI кадры так хранит) — переворачивать каналы руками не
+надо. Повторяет плитку `paint` циклом в `canvas`: элемент `img` у GPUI картинку растягивает, а не
+повторяет. Слой узора декоративный — узла в дереве доступности и остановки Tab у него нет.
+
 **Ядро без окон** (телефон через UniFFI, бот, сервер страниц): зависимость на `anvil-wallpaper`, дальше
 `anvil_wallpaper::tile(pattern, scale, bg, ink)` → `(side, rgba)`, RGBA построчно, непрозрачная. Клиент на Kotlin так и
 делает: фасад отдаёт `wallpaper_patterns()` и `wallpaper_tile(code, scale, bg, ink)`, Kotlin делает из плитки
@@ -99,3 +126,5 @@ cargo run -p anvil-wallpaper --example export --release -- [ПАПКА] [--scale
 - `crates/anvil-wallpaper/src/lib.rs` — узоры, фигуры, плитка, тесты.
 - `crates/anvil-wallpaper/examples/export.rs` — PNG-плитки.
 - `crates/anvil-ui/src/wallpaper.rs` — текстура egui (`image`, `Tiles`, `paint`, `uv`, `title`).
+- `crates/anvil-gpui/crates/anvil-gpui/src/wallpaper.rs` — тот же набор для GPUI
+  (`image` → `Arc<RenderImage>` в BGRA, `paint`/`paint_with_tile` циклом плиток в `canvas`).

@@ -290,6 +290,35 @@ match window_show.step(&mark, now, still) {
 запустили) показывает значок ярлыка или того окна — Alt+Tab при этом двигается. Проверять, открепив программу и
 запустив из папки двойным щелчком. Проверено 06.10.2026 на программе на наборе.
 
+## Движение в GPUI-наборе (`anvil-gpui`, с `gpui-motion-effects`)
+
+Тот же словарь на GPUI 0.3: код — `crates/anvil-gpui/crates/anvil-gpui/src/motion/`
+(`mod.rs` — шкала, кривые, «меньше движения» и драйвер, `effects.rs`, `machine.rs`,
+`widgets.rs`), живой пример — `examples/motion_effects.rs` крейта. Числа, кривые и
+длительности — те же, что выше; расхождение с egui-набором — дефект.
+
+| Что | Где в GPUI-наборе |
+|---|---|
+| Шкала, кривые, `MotionDriver`, `Motion::{value, toggle, once, cycle}` | `motion/mod.rs` (кадр — `Window::request_animation_frame`, только пока `Tick::wants_frame`) |
+| Эффекты: математика фаз точь-в-точь; рисование — в `canvas` по `Window` (`paint_path`), цвета `Rgba` параметрами, штрих — парой `(width, color)` | `motion::effects` (`ring` пунктир — `dash_array` 4/4; `shimmer` — 16 полосок вместо меша с градиентом) |
+| Машина значка (`Phase`…`Presenter`) | `motion::machine` — дословно, чистый код; кадр вызывающий просит сам по `next_in` |
+| Виджеты: `Skeleton`, `LiveDot`, `TypingDots`, `ResultMark`, `Shake`, `Enter`, `ChangedHighlight`, `Reveal` | `motion::widgets`, реэкспорт в корне крейта; `Palette` обязательна, именованный вариант требует имя (роль `Label`), декоративный — явно `::decorative` |
+
+Отличия механики (точки стыковки): сыграть заново — смена `ElementId` ключа (состояние в
+`use_keyed_state`); `Reveal` принимает явную высоту содержимого (до layout её не измерить);
+`ChangedHighlight` сравнивает `u64`-отпечаток значения; `Enter` после перерыва играет заново
+сам (состояние ключа не переживает кадр без элемента); `Shake` без `fire` не играет вообще —
+взводится только событием, как в egui. «Меньше движения» — как выше: системный
+`SPI_GETCLIENTAREAANIMATION` читает `apply_system_motion`, а ручная настройка программы живёт
+в библиотеке (`motion::set_reduced`/`clear_reduced`, старше системного перечитывания, снятие —
+`clear_reduced`) и сворачивается в `App::reduce_motion` через `resolve_reduced`; прямой
+`cx.set_reduce_motion(...)` мимо библиотеки старшинство не даёт (следующее перечитывание
+системы его затрет). Выключено — `once` сразу конец, цикл стоит без кадров, смысл несут
+цвет, знак и текст.
+
+Проверка: `cargo test`/`clippy -D warnings` из папки `crates/anvil-gpui` (свой lock,
+пин 1.100.1), пример — обе темы × RU/EN и `--reduced`; счётчик кадров примера в покое стоит.
+
 ## Чего ещё нет (идеи, по желанию владельца)
 
 Нажатие кнопок (масштаб 0.97 есть у круга в одной из программ, но не у `widgets::button`), плавное открытие меню и

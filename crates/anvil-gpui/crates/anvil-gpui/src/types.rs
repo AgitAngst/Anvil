@@ -93,6 +93,111 @@ impl ThemeChoice {
     }
 }
 
+/// Какую контрастность показывать: как в системе, обычную или высокий контраст —
+/// в светлом или тёмном исполнении либо следуя системной светлоте/темноте.
+///
+/// Пара к [`ThemeChoice`], а не его новые варианты: существующие сопоставления
+/// по `ThemeChoice` у потребителей продолжают компилироваться. По умолчанию —
+/// [`System`](ContrastChoice::System): высокий контраст включается сам, когда его
+/// включила ОС (на Windows — `SPI_GETHIGHCONTRAST`, вне Windows детектор молчит,
+/// и системный выбор означает обычную тему). Ручные варианты старше системного
+/// значения: `HighContrastLight`/`HighContrastDark` не зависят ни от темы ОС, ни
+/// от [`ThemeChoice`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "lowercase"))]
+pub enum ContrastChoice {
+    /// Как в системе: высокий контраст — только когда его включила ОС, иначе обычная тема.
+    #[default]
+    System,
+    /// Никогда не высокий контраст, даже если ОС его включила.
+    Normal,
+    /// Высокий контраст со светлостью/темнотой системы (решает [`ThemeChoice`]).
+    HighContrast,
+    /// Высокий контраст всегда светлый.
+    HighContrastLight,
+    /// Высокий контраст всегда тёмный.
+    HighContrastDark,
+}
+
+/// Итог разрешения темы и контраста: обычная светлая/тёмная или контрастная в том же исполнении.
+///
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ThemeKind {
+    Light,
+    Dark,
+    HighContrastLight,
+    HighContrastDark,
+}
+
+impl ThemeKind {
+    /// Тёмное ли это исполнение (контрастное тёмное — да, контрастное светлое — нет).
+    pub fn is_dark(self) -> bool {
+        matches!(self, ThemeKind::Dark | ThemeKind::HighContrastDark)
+    }
+
+    /// Контрастное ли это исполнение.
+    pub fn is_high_contrast(self) -> bool {
+        matches!(self, ThemeKind::HighContrastLight | ThemeKind::HighContrastDark)
+    }
+}
+
+impl ContrastChoice {
+    /// Все выборы в порядке показа сегментами: система, обычный, контраст, контраст светлый, контраст тёмный.
+    pub const ALL: [ContrastChoice; 5] = [
+        ContrastChoice::System,
+        ContrastChoice::Normal,
+        ContrastChoice::HighContrast,
+        ContrastChoice::HighContrastLight,
+        ContrastChoice::HighContrastDark,
+    ];
+
+    /// Итоговая тема: `system_dark` — системная (или уже разрешённая [`ThemeChoice`]) светлоте/темноте,
+    /// `system_high_contrast` — включён ли высокий контраст в ОС сейчас.
+    pub fn resolve(self, system_dark: bool, system_high_contrast: bool) -> ThemeKind {
+        match self {
+            ContrastChoice::System => {
+                if system_high_contrast {
+                    dark_or_light(system_dark, ThemeKind::HighContrastDark, ThemeKind::HighContrastLight)
+                } else {
+                    dark_or_light(system_dark, ThemeKind::Dark, ThemeKind::Light)
+                }
+            }
+            ContrastChoice::Normal => dark_or_light(system_dark, ThemeKind::Dark, ThemeKind::Light),
+            ContrastChoice::HighContrast => {
+                dark_or_light(system_dark, ThemeKind::HighContrastDark, ThemeKind::HighContrastLight)
+            }
+            ContrastChoice::HighContrastLight => ThemeKind::HighContrastLight,
+            ContrastChoice::HighContrastDark => ThemeKind::HighContrastDark,
+        }
+    }
+
+    /// Включён ли высокий контраст при этом выборе и системном флаге ОС.
+    pub fn is_high_contrast(self, system_high_contrast: bool) -> bool {
+        self.resolve(false, system_high_contrast).is_high_contrast()
+    }
+
+    /// Тёмное ли исполнение при этом выборе (контрастные ручные варианты решают сами).
+    pub fn is_dark(self, system_dark: bool, system_high_contrast: bool) -> bool {
+        self.resolve(system_dark, system_high_contrast).is_dark()
+    }
+
+    /// Следует ли выбор за системой: `System` — за флагом контраста ОС, `HighContrast` — за системной
+    /// светлостью/темнотой. Подписка на смену системной темы перерисовывает вид при обоих.
+    pub fn follows_system(self) -> bool {
+        matches!(self, ContrastChoice::System | ContrastChoice::HighContrast)
+    }
+
+    /// Ручной ли выбор (не следует за системой): им пользуются сегменты «Обычный/Контраст светлый/…».
+    pub fn is_manual(self) -> bool {
+        !self.follows_system()
+    }
+}
+
+fn dark_or_light(dark: bool, dark_kind: ThemeKind, light_kind: ThemeKind) -> ThemeKind {
+    if dark { dark_kind } else { light_kind }
+}
+
 /// Смысловой тон: нейтральный, акцентный или статус. Цвет никогда не бывает
 /// единственным носителем смысла — рядом всегда текст или значок.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -168,5 +273,64 @@ mod tests {
         assert!(!ThemeChoice::System.is_dark(appearance_is_dark(WindowAppearance::Light)));
         assert!(ThemeChoice::Dark.is_dark(appearance_is_dark(WindowAppearance::Light)));
         assert!(!ThemeChoice::Light.is_dark(appearance_is_dark(WindowAppearance::Dark)));
+    }
+
+    #[test]
+    fn contrast_choice_resolves_against_system() {
+        // System: контраст — только когда ОС его включила; светлоте следует за системой.
+        assert_eq!(ContrastChoice::System.resolve(true, false), ThemeKind::Dark);
+        assert_eq!(ContrastChoice::System.resolve(false, false), ThemeKind::Light);
+        assert_eq!(ContrastChoice::System.resolve(true, true), ThemeKind::HighContrastDark);
+        assert_eq!(ContrastChoice::System.resolve(false, true), ThemeKind::HighContrastLight);
+        // Normal старше системного флага контраста.
+        assert_eq!(ContrastChoice::Normal.resolve(true, true), ThemeKind::Dark);
+        assert_eq!(ContrastChoice::Normal.resolve(false, true), ThemeKind::Light);
+        // HighContrast всегда контрастный, светлоте — системная.
+        assert_eq!(ContrastChoice::HighContrast.resolve(true, false), ThemeKind::HighContrastDark);
+        assert_eq!(ContrastChoice::HighContrast.resolve(false, false), ThemeKind::HighContrastLight);
+        // Ручные контрастные старше и системного флага, и системной светлоте.
+        for system_dark in [true, false] {
+            for system_hc in [true, false] {
+                assert_eq!(
+                    ContrastChoice::HighContrastLight.resolve(system_dark, system_hc),
+                    ThemeKind::HighContrastLight
+                );
+                assert_eq!(
+                    ContrastChoice::HighContrastDark.resolve(system_dark, system_hc),
+                    ThemeKind::HighContrastDark
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn contrast_choice_predicates_and_default() {
+        assert_eq!(ContrastChoice::default(), ContrastChoice::System);
+        assert!(ContrastChoice::System.follows_system());
+        assert!(ContrastChoice::HighContrast.follows_system());
+        assert!(!ContrastChoice::Normal.follows_system());
+        assert!(ContrastChoice::HighContrastLight.is_manual());
+        assert!(ContrastChoice::HighContrastDark.is_high_contrast(false));
+        assert!(!ContrastChoice::HighContrastLight.is_dark(true, true));
+        assert!(ContrastChoice::HighContrastDark.is_dark(false, false));
+        assert!(!ContrastChoice::System.is_high_contrast(false));
+        assert!(ContrastChoice::System.is_high_contrast(true));
+        assert!(ThemeKind::HighContrastDark.is_dark());
+        assert!(!ThemeKind::Light.is_high_contrast());
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn contrast_choice_serde_is_lowercase() {
+        for (choice, json) in [
+            (ContrastChoice::System, "\"system\""),
+            (ContrastChoice::Normal, "\"normal\""),
+            (ContrastChoice::HighContrast, "\"highcontrast\""),
+            (ContrastChoice::HighContrastLight, "\"highcontrastlight\""),
+            (ContrastChoice::HighContrastDark, "\"highcontrastdark\""),
+        ] {
+            assert_eq!(serde_json::to_string(&choice).unwrap(), json);
+            assert_eq!(serde_json::from_str::<ContrastChoice>(json).unwrap(), choice);
+        }
     }
 }

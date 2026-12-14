@@ -68,6 +68,38 @@ impl Accent {
         light: Swatch { fill: rgb(0xAA39C0), on_fill: rgb(0xFFFFFF), text: rgb(0x792989) },
     };
 
+    /// Пурпурный — акцент вне шести пресетов набора
+    /// ([`ALL`](Accent::ALL) их не расширяет): свой акцент программы строят из
+    /// [`CustomAccent::magenta`] или этой константы, а не седьмым пресетом.
+    pub const MAGENTA: Accent = Accent {
+        name: "Magenta",
+        dark: Swatch { fill: rgb(0xFF00FF), on_fill: rgb(0x000000), text: rgb(0xFF00FF) },
+        light: Swatch { fill: rgb(0xC000C0), on_fill: rgb(0xFFFFFF), text: rgb(0xA800A8) },
+    };
+
+    /// Произвольный акцент из двух заливок (тёмная/светлая тема): `on_fill` —
+    /// чёрный или белый по лучшему контрасту к заливке, `text` — та же заливка,
+    /// при нужности подтянутая к чёрному/белому, чтобы держал 4.5:1 к фонам темы.
+    /// Имя — статическое (поле [`name`](Accent::name) не владеет строкой).
+    pub fn custom(name: &'static str, dark_fill: Rgba, light_fill: Rgba) -> Accent {
+        // Фоны темы плюс мягкая подложка акцента на панели — на ней accent_text тоже читается (выбранная строка).
+        let dark_soft = over(dark_fill.opacity(0.16), rgb(0x161618));
+        let light_soft = over(light_fill.opacity(0.12), rgb(0xFAFAFA));
+        Accent {
+            name,
+            dark: swatch_from_fill(dark_fill, &[rgb(0x0F0F11), rgb(0x161618), rgb(0x1C1C1F), rgb(0x2B2B30), dark_soft]),
+            light: swatch_from_fill(
+                light_fill,
+                &[rgb(0xF3F3F4), rgb(0xFAFAFA), rgb(0xFFFFFF), rgb(0xE8E8EB), light_soft],
+            ),
+        }
+    }
+
+    /// То же hex-тройками `0xRRGGBB` на тему — удобно из настроек и тестов.
+    pub fn from_hex(name: &'static str, dark_fill: u32, light_fill: u32) -> Accent {
+        Accent::custom(name, rgb(dark_fill), rgb(light_fill))
+    }
+
     pub const ALL: [Accent; 6] = [Self::VIOLET, Self::AMBER, Self::TEAL, Self::ROSE, Self::BLUE, Self::PLUM];
 
     pub fn swatch(&self, dark: bool) -> Swatch {
@@ -134,6 +166,103 @@ impl Accent {
     pub fn choice(self) -> Option<AccentChoice> {
         AccentChoice::of(self)
     }
+}
+
+/// Произвольный (не из шести пресетов) акцент программы: заливки тёмной и светлой
+/// темы hex-тройками `0xRRGGBB`. Хранится в настройках ([`KitSettings::custom_accent`](crate::bootstrap::KitSettings))
+/// рядом с пресетным [`AccentChoice`]: задан — старше пресета. Производный
+/// [`accent`](CustomAccent::accent) гарантирует контраст построением (см. [`Accent::custom`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct CustomAccent {
+    /// Заливка главной кнопки в тёмной теме, `0xRRGGBB`.
+    pub dark_fill: u32,
+    /// Заливка главной кнопки в светлой теме, `0xRRGGBB`.
+    pub light_fill: u32,
+}
+
+impl CustomAccent {
+    /// Свои цвета из `gpui::Rgba` (альфа отбрасывается — заливки непрозрачны).
+    pub fn new(dark_fill: Rgba, light_fill: Rgba) -> CustomAccent {
+        CustomAccent { dark_fill: hex_of(dark_fill), light_fill: hex_of(light_fill) }
+    }
+
+    /// Свои цвета hex-тройками `0xRRGGBB` на тему.
+    pub const fn from_hex(dark_fill: u32, light_fill: u32) -> CustomAccent {
+        CustomAccent { dark_fill, light_fill }
+    }
+
+    /// Пурпурная заготовка — та же, что константа [`Accent::MAGENTA`], но едет
+    /// в настройках числом, а не константой набора.
+    pub const fn magenta() -> CustomAccent {
+        CustomAccent { dark_fill: 0xFF00FF, light_fill: 0xC000C0 }
+    }
+
+    /// Акцент набора из этих заливок (имя `"Custom"` — в палитре имя не печатается).
+    pub fn accent(&self) -> Accent {
+        Accent::from_hex("Custom", self.dark_fill, self.light_fill)
+    }
+}
+
+/// Относительная яркость WCAG 2.2 (`0` чёрный … `1` белый).
+pub fn luminance(color: Rgba) -> f32 {
+    fn channel(c: f32) -> f32 {
+        let c = c.clamp(0.0, 1.0);
+        if c <= 0.039_28 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    }
+    0.2126 * channel(color.r) + 0.7152 * channel(color.g) + 0.0722 * channel(color.b)
+}
+
+/// Отношение контраста WCAG 2.2: `1` (одинаковые) … `21` (чёрное к белому).
+pub fn contrast_ratio(a: Rgba, b: Rgba) -> f32 {
+    let (x, y) = (luminance(a), luminance(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
+/// Hex-тройка цвета (`0xRRGGBB`, каналы на шаге 1/255).
+pub fn hex_of(color: Rgba) -> u32 {
+    let ch = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
+    (ch(color.r) << 16) | (ch(color.g) << 8) | ch(color.b)
+}
+
+fn mix_toward(color: Rgba, target: Rgba, t: f32) -> Rgba {
+    let t = t.clamp(0.0, 1.0);
+    Rgba {
+        r: color.r + (target.r - color.r) * t,
+        g: color.g + (target.g - color.g) * t,
+        b: color.b + (target.b - color.b) * t,
+        a: 1.0,
+    }
+}
+
+/// Подтянуть `fg` к чёрному или белому (что даёт лучший худший контраст ко всем
+/// фонам), пока не будет не меньше `minimum` ко всем; уже проходящий — без изменений.
+/// Недостижимо (фоны по разные стороны) — крайняя точка: дальше держать нечем.
+pub fn ensure_contrast(fg: Rgba, backgrounds: &[Rgba], minimum: f32) -> Rgba {
+    if backgrounds.iter().all(|&bg| contrast_ratio(fg, bg) >= minimum) {
+        return fg;
+    }
+    let black = rgb(0x000000);
+    let white = rgb(0xFFFFFF);
+    let worst =
+        |endpoint: Rgba| backgrounds.iter().map(|&bg| contrast_ratio(endpoint, bg)).fold(f32::INFINITY, f32::min);
+    let target = if worst(black) >= worst(white) { black } else { white };
+    for step in 1..=20 {
+        let candidate = mix_toward(fg, target, step as f32 / 20.0);
+        if backgrounds.iter().all(|&bg| contrast_ratio(candidate, bg) >= minimum) {
+            return candidate;
+        }
+    }
+    target
+}
+
+/// Свотч из заливки: `on_fill` — чёрный/белый по лучшему контрасту (один из них
+/// всегда держит ≥ 4.58:1), `text` — заливка, подтянутая до ≥ 4.5:1 к фонам темы.
+fn swatch_from_fill(fill: Rgba, theme_backgrounds: &[Rgba]) -> Swatch {
+    let black = rgb(0x000000);
+    let white = rgb(0xFFFFFF);
+    let on_fill = if contrast_ratio(black, fill) >= contrast_ratio(white, fill) { black } else { white };
+    Swatch { fill, on_fill, text: ensure_contrast(fill, theme_backgrounds, 4.5) }
 }
 
 /// То же, что `gpui::rgb`, но `const` (у GPUI функция не константная).
@@ -278,6 +407,245 @@ impl Palette {
             inset: false,
         }
     }
+}
+
+/// Системные цвета темы ОС, из которых собирается контрастная палитра:
+/// на Windows — `GetSysColor`, вне Windows — [`fallback_system_colors`].
+/// Поля — те роли `COLOR_*`, что реально нужны токенам палитры.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SystemColors {
+    /// `COLOR_WINDOW` — фон окна и полей.
+    pub window: Rgba,
+    /// `COLOR_WINDOWTEXT` — основной текст.
+    pub window_text: Rgba,
+    /// `COLOR_BTNFACE` — поверхности кнопок/панелей.
+    pub btn_face: Rgba,
+    /// `COLOR_HIGHLIGHT` — выделение: заливка акцента контрастной палитры.
+    pub highlight: Rgba,
+    /// `COLOR_HIGHLIGHTTEXT` — текст и значки поверх выделения.
+    pub highlight_text: Rgba,
+    /// `COLOR_MENU` — фон всплывающего слоя.
+    pub menu: Rgba,
+    /// `COLOR_MENUTEXT` — текст всплывающего слоя.
+    pub menu_text: Rgba,
+    /// `COLOR_GRAYTEXT` — приглушённый текст и рамки.
+    pub gray_text: Rgba,
+    /// `COLOR_BTNSHADOW` — тени и слабые рамки.
+    pub btn_shadow: Rgba,
+}
+
+/// `COLORREF` Windows (`0x00BBGGRR`) в `Rgba`: красный — младший байт, синий — старший.
+pub fn colorref_to_rgba(value: u32) -> Rgba {
+    Rgba {
+        r: (value & 0xFF) as f32 / 255.0,
+        g: ((value >> 8) & 0xFF) as f32 / 255.0,
+        b: ((value >> 16) & 0xFF) as f32 / 255.0,
+        a: 1.0,
+    }
+}
+
+/// Запасные системные цвета вне Windows (и для снимков/тестов): светлый —
+/// белый/чёрный с синим выделением общих тем Windows, тёмный — чёрный/белый
+/// с жёлтым выделением. Собраны так, что [`Palette::high_contrast_from`] на них
+/// держит все пары ≥ 4.5:1 построением, а не надеждой на тему ОС.
+pub fn fallback_system_colors(dark: bool) -> SystemColors {
+    if dark {
+        SystemColors {
+            window: rgb(0x000000),
+            window_text: rgb(0xFFFFFF),
+            btn_face: rgb(0x000000),
+            highlight: rgb(0xFFEA00),
+            highlight_text: rgb(0x000000),
+            menu: rgb(0x000000),
+            menu_text: rgb(0xFFFFFF),
+            gray_text: rgb(0xA6A6A6),
+            btn_shadow: rgb(0x808080),
+        }
+    } else {
+        SystemColors {
+            window: rgb(0xFFFFFF),
+            window_text: rgb(0x000000),
+            btn_face: rgb(0xF0F0F0),
+            highlight: rgb(0x0078D7),
+            highlight_text: rgb(0xFFFFFF),
+            menu: rgb(0xFFFFFF),
+            menu_text: rgb(0x000000),
+            gray_text: rgb(0x595959),
+            btn_shadow: rgb(0x767676),
+        }
+    }
+}
+
+impl Palette {
+    /// Контрастная палитра из системных цветов: токены — роли `COLOR_*`, а каждый
+    /// текстовый цвет подтянут ([`ensure_contrast`]) до ≥ 4.5:1 к своим фонам,
+    /// даже если тема ОС отдала серый текст или синее выделение на белом.
+    /// Акцент настроек здесь не участвует: заливка — `COLOR_HIGHLIGHT` системы.
+    pub fn high_contrast_from(sys: SystemColors, dark: bool) -> Palette {
+        let hover = mix_toward(sys.btn_face, sys.window_text, 0.08);
+        let popup_hover = mix_toward(sys.btn_face, sys.highlight, 0.18);
+        let backgrounds = [sys.window, sys.btn_face, hover, sys.menu, popup_hover];
+        let text = ensure_contrast(sys.window_text, &backgrounds, 4.5);
+        let weak = ensure_contrast(sys.gray_text, &[sys.window, sys.btn_face, hover, popup_hover], 4.5);
+        let card = sys.window;
+        let on_accent = ensure_contrast(sys.highlight_text, &[sys.highlight], 4.5);
+        let soft_accent = over(sys.highlight.opacity(if dark { 0.16 } else { 0.12 }), sys.btn_face);
+        let accent_text = ensure_contrast(sys.highlight, &[sys.window, sys.btn_face, soft_accent], 4.5);
+        // Статус: базовая семантика темы набора, подтянутая к карточке и её мягкой подложке.
+        let status = |base: Rgba| {
+            let mut color = ensure_contrast(base, &[card], 4.5);
+            for _ in 0..3 {
+                let probe = Palette { card, ..Palette::new(dark, Accent::BLUE) };
+                let next = ensure_contrast(color, &[card, probe.badge_fill(color)], 4.5);
+                if next == color {
+                    break;
+                }
+                color = next;
+            }
+            color
+        };
+        Palette {
+            dark,
+            bg: sys.window,
+            surface: sys.btn_face,
+            card,
+            raised: sys.btn_face,
+            hover,
+            border: ensure_contrast(sys.btn_shadow, &[sys.window], 3.0),
+            border_strong: ensure_contrast(sys.window_text, &[sys.window], 3.0),
+            field: sys.window,
+            popup: sys.menu,
+            popup_hover,
+            text,
+            weak,
+            faint: sys.gray_text,
+            accent: sys.highlight,
+            on_accent,
+            accent_text,
+            success: status(if dark { rgb(0x4CC38A) } else { rgb(0x16703F) }),
+            warning: status(if dark { rgb(0xE5B54A) } else { rgb(0x8F5F00) }),
+            danger: status(if dark { rgb(0xF2676B) } else { rgb(0xC4303A) }),
+        }
+    }
+
+    /// Контрастная палитра сейчас: живые системные цвета платформы — только когда
+    /// высокий контраст включён в ОС ([`system_high_contrast`]); иначе (ручной
+    /// контрастный выбор при обычном оформлении ОС, вне Windows всегда) —
+    /// [`fallback_system_colors`] нужного исполнения. Иначе принудительная
+    /// тёмная контрастная тема на светлой ОС показала бы светлую палитру с тёмным флагом.
+    pub fn high_contrast(dark: bool) -> Palette {
+        if system_high_contrast() {
+            Palette::high_contrast_from(system_colors(dark), dark)
+        } else {
+            Palette::high_contrast_from(fallback_system_colors(dark), dark)
+        }
+    }
+}
+
+/// Системные цвета платформы: на Windows каждый по `GetSysColor`, вне Windows —
+/// [`fallback_system_colors`] нужного исполнения.
+pub fn system_colors(dark: bool) -> SystemColors {
+    let _ = dark; // на Windows исполнение диктуют сами системные цвета, не флаг
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Graphics::Gdi::*;
+        // SAFETY: GetSysColor читает системный цвет по индексу, указателей не принимает.
+        let get = |index: SYS_COLOR_INDEX| colorref_to_rgba(unsafe { GetSysColor(index) });
+        SystemColors {
+            window: get(COLOR_WINDOW),
+            window_text: get(COLOR_WINDOWTEXT),
+            btn_face: get(COLOR_BTNFACE),
+            highlight: get(COLOR_HIGHLIGHT),
+            highlight_text: get(COLOR_HIGHLIGHTTEXT),
+            menu: get(COLOR_MENU),
+            menu_text: get(COLOR_MENUTEXT),
+            gray_text: get(COLOR_GRAYTEXT),
+            btn_shadow: get(COLOR_BTNSHADOW),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = dark;
+        fallback_system_colors(dark)
+    }
+}
+
+/// Включён ли высокий контраст в ОС сейчас: на Windows — `SPI_GETHIGHCONTRAST`
+/// (перечитывание не чаще раза в 3 с, как системное «меньше движения»),
+/// вне Windows детектора нет — всегда `false` (ручной контраст от этого не зависит).
+pub fn system_high_contrast() -> bool {
+    system_high_contrast_inner(false)
+}
+
+/// То же без троттлинга — для явного «окно только что получило фокус».
+pub fn system_high_contrast_now() -> bool {
+    system_high_contrast_inner(true)
+}
+
+fn system_high_contrast_inner(force: bool) -> bool {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    static CACHE: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+    let mut cache = CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let now = Instant::now();
+    if !force
+        && let Some((at, value)) = *cache
+        && now.duration_since(at) < Duration::from_secs(3)
+    {
+        return value;
+    }
+    let value = read_system_high_contrast();
+    *cache = Some((now, value));
+    value
+}
+
+#[cfg(windows)]
+fn read_system_high_contrast() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETHIGHCONTRAST, SystemParametersInfoW};
+    // HIGHCONTRASTW своими полями: windows-sys тип в этой сборке не нужен, раскладка Win32 стабильна.
+    #[repr(C)]
+    struct HighContrastW {
+        cb_size: u32,
+        flags: u32,
+        scheme: *const u16,
+    }
+    let mut info =
+        HighContrastW { cb_size: std::mem::size_of::<HighContrastW>() as u32, flags: 0, scheme: std::ptr::null() };
+    // SAFETY: pvparam — указатель на нашу структуру на стеке; схема (WCHAR*) системе только читается.
+    let asked = unsafe {
+        SystemParametersInfoW(SPI_GETHIGHCONTRAST, info.cb_size, (&mut info as *mut HighContrastW).cast(), 0)
+    };
+    // HCF_HIGHCONTRASTON = 0x0000_0001.
+    asked != 0 && info.flags & 0x0000_0001 != 0
+}
+
+#[cfg(not(windows))]
+fn read_system_high_contrast() -> bool {
+    false
+}
+
+/// Подмена палитры целиком (аналог `palette_override` в `anvil-ui`): пока задана,
+/// [`current_palette`](crate::bootstrap::current_palette) и `palette_in` берут её
+/// вместо темы/акцента/контраста настроек. Старше контрастной темы: контрастный
+/// режим сам палитру не подменяет, а строит в `KitSettings::palette`.
+struct PaletteOverrideState(Option<Palette>);
+
+impl gpui::Global for PaletteOverrideState {}
+
+/// Задать подмену палитры приложению (`None` — снять, вернуть палитру настроек).
+pub fn set_palette_override(cx: &mut gpui::App, palette: Option<Palette>) {
+    cx.set_global(PaletteOverrideState(palette));
+}
+
+/// Подмена палитры сейчас, если программа её задала.
+pub fn palette_override(cx: &gpui::App) -> Option<Palette> {
+    if cx.has_global::<PaletteOverrideState>() { cx.global::<PaletteOverrideState>().0 } else { None }
+}
+
+/// Итог с подменой: заданная подмена старше базовой палитры — та же строка,
+/// которую зовут `current_palette`/`palette_in` в рендере.
+pub fn with_palette_override(base: Palette, over: Option<Palette>) -> Palette {
+    over.unwrap_or(base)
 }
 
 /// Полупрозрачное `top` поверх непрозрачного `under` — каким его видит глаз.
@@ -436,6 +804,123 @@ mod tests {
             assert_eq!(AccentChoice::of(accent), Some(*choice), "{choice:?}");
             assert_eq!(accent.choice(), Some(*choice), "{choice:?}");
         }
+    }
+
+    /// Пары, которые обязан держать любой акцент (тот же список, что в
+    /// `every_text_reads_on_its_background`, без янтарной кромки).
+    fn accent_failures(p: &Palette, label: &str) -> Vec<String> {
+        let pairs = [
+            ("текст на фоне", p.text, p.bg),
+            ("текст на карточке", p.text, p.card),
+            ("текст на кнопке", p.text, p.raised),
+            ("подпись на панели", p.weak, p.surface),
+            ("подпись на карточке", p.weak, p.card),
+            ("подпись на кнопке", p.weak, p.raised),
+            ("акцентный текст на панели", p.accent_text, p.surface),
+            ("акцентный текст на карточке", p.accent_text, p.card),
+            ("надпись главной кнопки", p.on_accent, p.accent),
+            ("акцент на выбранной строке", p.accent_text, over(p.soft(p.accent), p.surface)),
+            ("текст на выбранной строке", p.text, over(p.soft(p.accent), p.surface)),
+            ("текст под курсором", p.text, p.hover),
+            ("подпись под курсором", p.weak, p.hover),
+            ("опасный пункт меню", p.danger, p.popup),
+            ("пункт меню", p.text, p.popup),
+            ("пункт меню под курсором", p.text, p.popup_hover),
+            ("успех на карточке", p.success, p.card),
+            ("внимание на карточке", p.warning, p.card),
+            ("ошибка на подложке", p.danger, p.badge_fill(p.danger)),
+            ("успех на подложке", p.success, p.badge_fill(p.success)),
+            ("внимание на подложке", p.warning, p.badge_fill(p.warning)),
+        ];
+        pairs
+            .iter()
+            .filter(|(_, fg, bg)| contrast(*fg, *bg) < 4.5)
+            .map(|(what, fg, bg)| format!("{label}: {what} — {:.2}:1", contrast(*fg, *bg)))
+            .collect()
+    }
+
+    #[test]
+    fn magenta_and_custom_accents_read_on_every_background() {
+        let mut failures = Vec::new();
+        let customs = [
+            ("MAGENTA", Accent::MAGENTA),
+            ("custom-magenta", CustomAccent::magenta().accent()),
+            ("custom-orange", CustomAccent::from_hex(0xFF8800, 0xFF8800).accent()),
+            ("custom-pale", CustomAccent::from_hex(0xE8E8E8, 0xE8E8E8).accent()),
+            ("custom-deep", CustomAccent::from_hex(0x123456, 0x123456).accent()),
+        ];
+        for (label, accent) in customs {
+            for dark in [true, false] {
+                failures.extend(accent_failures(&Palette::new(dark, accent), label));
+            }
+        }
+        assert!(failures.is_empty(), "произвольный акцент ниже 4.5:1:\n{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn high_contrast_palettes_read_on_every_background() {
+        let mut failures = Vec::new();
+        for dark in [true, false] {
+            // Запасной вариант и «чужие» системные цвета обеих тем Windows HC.
+            failures
+                .extend(accent_failures(&Palette::high_contrast_from(fallback_system_colors(dark), dark), "fallback"));
+            failures.extend(accent_failures(&Palette::high_contrast(dark), "system"));
+            let foreign = if dark {
+                SystemColors {
+                    window: rgb(0x000000),
+                    window_text: rgb(0xFFFFFF),
+                    btn_face: rgb(0x000000),
+                    highlight: rgb(0xFFFF00),
+                    highlight_text: rgb(0x000000),
+                    menu: rgb(0x000000),
+                    menu_text: rgb(0xFFFFFF),
+                    gray_text: rgb(0x808080),
+                    btn_shadow: rgb(0x808080),
+                }
+            } else {
+                SystemColors {
+                    window: rgb(0xFFFFFF),
+                    window_text: rgb(0x000000),
+                    btn_face: rgb(0xFFFFFF),
+                    highlight: rgb(0x0078D7),
+                    highlight_text: rgb(0xFFFFFF),
+                    menu: rgb(0xFFFFFF),
+                    menu_text: rgb(0x000000),
+                    gray_text: rgb(0x808080),
+                    btn_shadow: rgb(0x808080),
+                }
+            };
+            failures.extend(accent_failures(&Palette::high_contrast_from(foreign, dark), "foreign"));
+        }
+        assert!(failures.is_empty(), "высокий контраст ниже 4.5:1:\n{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn palette_override_wins_over_base() {
+        let base = Palette::new(false, Accent::BLUE);
+        let marked = Palette { bg: rgb(0x010203), ..Palette::high_contrast_from(fallback_system_colors(true), true) };
+        assert_eq!(hex_of(with_palette_override(base, Some(marked)).bg), 0x010203);
+        assert_eq!(hex_of(with_palette_override(base, None).bg), hex_of(base.bg), "без подмены — базовая");
+    }
+
+    #[test]
+    fn colorref_converts_bgrr_to_rgb() {
+        // COLORREF — 0x00BBGGRR: красный в младшем байте. Синий #0078D7 приходит как 0x00D77800,
+        // жёлтый #FFEA00 — как 0x0000EAFF; прямая трактовка как 0xRRGGBB меняла бы R и B местами.
+        assert_eq!(hex_of(colorref_to_rgba(0x00D7_7800)), 0x0078D7);
+        assert_eq!(hex_of(colorref_to_rgba(0x0000_EAFF)), 0xFFEA00);
+        assert_eq!(hex_of(colorref_to_rgba(0x00FF_FFFF)), 0xFFFFFF);
+        assert_eq!(hex_of(colorref_to_rgba(0x0000_0000)), 0x000000);
+    }
+
+    #[test]
+    fn ensure_contrast_pulls_toward_the_far_endpoint() {
+        // Серый на белом не читается — подтянется к чёрному до 4.5:1; проходящий не трогается.
+        let pulled = ensure_contrast(rgb(0x808080), &[rgb(0xFFFFFF)], 4.5);
+        assert!(contrast(pulled, rgb(0xFFFFFF)) >= 4.5);
+        assert_eq!(hex_of(ensure_contrast(rgb(0x000000), &[rgb(0xFFFFFF)], 4.5)), 0x000000);
+        assert!(contrast_ratio(rgb(0x000000), rgb(0xFFFFFF)) > 20.0);
+        assert_eq!(luminance(rgb(0x000000)), 0.0);
     }
 
     // --- Сверка hex с docs/STYLE.md и с anvil-ui (требование 2.1) ---

@@ -16,21 +16,25 @@
 //! своим `Cargo.lock` и закреплённым toolchain stable 1.100.1.
 
 /// Реэкспорт GPUI: потребитель берёт типы (`App`, `Window`, `div`, …) здесь
-/// и версию крейта не пинит сам — пин держит workspace набора.
+/// и версию крейта не пинит сам — пин держит манифест этого крейта.
 pub use gpui;
 /// Реэкспорт платформенного бэкенда (desktop-фичи: `font-kit`, `wayland`,
-/// `x11` — из workspace набора): точка входа [`application`] и платформа
+/// `x11` — из манифеста этого крейта): точка входа [`application`] и платформа
 /// приходят потребителю отсюда, отдельная зависимость ему не нужна.
 pub use gpui_platform;
 /// Точка входа приложения платформы — для случаев мимо [`bootstrap::run`].
 pub use gpui_platform::application;
 
 pub mod a11y;
+pub mod appicon;
 pub mod bootstrap;
 pub mod buttons;
+pub mod chips;
 pub mod choice;
 pub mod chrome;
 pub mod dialog;
+pub mod family;
+pub mod fields;
 pub mod icons;
 pub mod input;
 pub mod kbd;
@@ -40,35 +44,69 @@ pub mod motion;
 pub mod palette;
 pub mod progress;
 pub mod rows;
+pub mod rows_ext;
 pub mod select;
 pub mod sizes;
+pub mod slider;
 pub mod split_button;
 pub mod switch;
+pub mod taskbar;
 pub mod text;
 pub mod toast;
 pub mod types;
 pub mod typography;
+/// Обои — только с фичей `wallpaper` (по умолчанию выключена: модуль тянет
+/// path-зависимость на `anvil-wallpaper`, ядро набора самодостаточно).
+#[cfg(feature = "wallpaper")]
+pub mod wallpaper;
+pub mod widgets_container;
+pub mod window;
 
 pub use a11y::{FocusNext, FocusPrev, KitFocus, focus_ring, focus_ring_style};
+pub use appicon::{IconData, icon_data, rgba};
 pub use bootstrap::{
     KitRoot, KitSettings, WindowConfig, current_palette, install, open_kit_window, run, run_default, run_with,
     window_options,
 };
 pub use buttons::{Button, IconButton};
+pub use chips::{
+    Chain, ChainNode, ItemMark, MarkStack, RunningChip, SourceChip, fill_rect, mark_colors, paint_mark,
+    running_chip_name,
+};
 pub use choice::{Segmented, SegmentedOption, TabOption, Tabs};
-pub use chrome::{SidePanel, StatusBar, TopBar};
+pub use chrome::{
+    About, AboutAction, AppInfo, AppMark, Brand, CommonSettings, CommonSettingsSection, SettingRow, SidePanel,
+    StatusBar, TopBar,
+};
 pub use dialog::{ConfirmDialog, Dialog, DialogState, PromptDialog, install_key_guard, prompt_text_ready};
+pub use family::{MARKS, Mark, mark_of, neutral};
+pub use fields::{FieldRow, HotkeyField, KeyHints, key_hints_name};
 pub use icons::Icon;
 pub use input::TextInput;
 pub use kbd::{Kbd, KbdCombo};
 pub use lang::{Lang, system_language, tr};
 pub use menu::{Menu, MenuAlign, MenuEntry, MenuItem, MenuScrim, MenuState, focus_edge_item_scrolled, menu_width};
-pub use palette::{Accent, AccentChoice, Palette};
+pub use motion::widgets::{ChangedHighlight, Enter, LiveDot, ResultMark, Reveal, Shake, Skeleton, TypingDots};
+pub use palette::{
+    Accent, AccentChoice, CustomAccent, Palette, SystemColors, palette_override, set_palette_override,
+    system_high_contrast,
+};
 pub use progress::{Progress, Spinner};
 pub use rows::{ListRow, NavItem, NavRowOption, NavRows};
+pub use rows_ext::{
+    DigitMark, ExpandMark, MaskKind, MaskSpec, RasterIcon, RowDensity, RowVariant, row_accessible_name,
+};
 pub use select::{Select, SelectOption, focus_open_item};
+pub use slider::{Slider, SliderFill, SliderState};
 pub use split_button::{SplitActivation, SplitButton};
 pub use switch::{Switch, Toggle};
 pub use text::{Badge, CardTitle, Dot, Mono, Note, SectionLabel, Title};
 pub use toast::{ToastId, ToastLayer, Toasts};
-pub use types::{Kind, ThemeChoice, Tone, appearance_is_dark, observe_system_theme, system_dark};
+pub use types::{
+    ContrastChoice, Kind, ThemeChoice, ThemeKind, Tone, appearance_is_dark, observe_system_theme, system_dark,
+};
+pub use widgets_container::{Banner, Card, Divider, EmptyState, card_frame_style};
+pub use window::{
+    WindowApplyError, Zoom, apply_initial, apply_zoom, clamp_size_f32, fit_height_size, resize_to_fit_height,
+    resize_window, set_always_on_top, set_skip_taskbar, set_window_bounds, set_window_icon,
+};

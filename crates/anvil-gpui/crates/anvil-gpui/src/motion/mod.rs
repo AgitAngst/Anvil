@@ -4,6 +4,15 @@
 //! Числа и имена повторяют egui-набор (`crates/anvil-ui/src/motion/`) один в один: пока живы оба
 //! набора, расхождение — дефект, его ловит тест `scale_is_documented` ниже.
 //!
+//! Подмодули (перенос из egui-набора, OpenSpec `gpui-motion-effects`): [`effects`] — чистая
+//! математика фаз и рисование в `canvas` (`blink`, `spin_arc`, `settle`, `check_mark`, …),
+//! [`machine`] — чистая машина состояний анимированного значка (`Phase`, `Pulse`, `Hold`,
+//! `Badge`, `Follow`, `Script`, `Scene`, `Presenter`), [`widgets`] — готовые виджеты
+//! (`Skeleton`, `LiveDot`, `TypingDots`, `ResultMark`, `Shake`, `Enter`, `ChangedHighlight`,
+//! `Reveal`). Этот файл остаётся шкалой, кривыми, «меньше движения» и драйвером
+//! (`MotionDriver` + адаптеры `Motion::{value, toggle, once, cycle}` поверх
+//! `request_animation_frame`).
+//!
 //! Подключение: один раз при старте приложения и при получении окном фокуса (флаг меняют в
 //! «Параметрах», в другом окне):
 //!
@@ -19,6 +28,10 @@
 //! перерисовывает окна, только если значение на самом деле сменилось. На кадрах, которые окно и
 //! так рисует, его можно звать хоть каждый кадр — дороже станет только проверка времени. Кадры
 //! в покое по-прежнему не просят ни `Animation`, ни этот модуль.
+
+pub mod effects;
+pub mod machine;
+pub mod widgets;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -271,6 +284,9 @@ pub fn system_reduced_motion() -> bool {
 #[derive(Default)]
 struct MotionState {
     reduced: bool,
+    /// Ручная настройка программы ([`set_reduced`]): старше системного флага,
+    /// пока задана; `None` — решает система, как до ручного сеттера.
+    manual: Option<bool>,
     checked_at: Option<Instant>,
     /// Общий ноль циклов драйвера (`Motion::cycle`): первый вызов ставит точку,
     /// дальше все циклы приложения синфазны, как у `repeat_synced` GPUI.
@@ -307,13 +323,39 @@ fn apply_system_motion_inner(cx: &mut gpui::App, force: bool) {
             state.reduced = system_reduced_motion();
             state.checked_at = Some(now);
         }
-        state.reduced
+        resolve_reduced(state.manual, state.reduced)
     };
     cx.set_reduce_motion(reduced);
 }
 
+/// Итоговое «меньше движения»: ручная настройка программы старше системного флага.
+pub fn resolve_reduced(manual: Option<bool>, system: bool) -> bool {
+    manual.unwrap_or(system)
+}
+
+/// Ручная настройка движения сейчас, если программа её задавала ([`set_reduced`]).
+pub fn reduced_override(cx: &gpui::App) -> Option<bool> {
+    if cx.has_global::<MotionState>() { cx.global::<MotionState>().manual } else { None }
+}
+
+/// Поставить «меньше движения» вручную: старше системного флага — перечитывания
+/// системы ([`apply_system_motion`]/[`apply_system_motion_now`]) его больше не
+/// меняют, пока не снимут ([`clear_reduced`]). Сюда же сворачивается
+/// [`Motion::of`]: драйверы длины анимаций останавливаются сразу, без кадров.
+pub fn set_reduced(cx: &mut gpui::App, reduced: bool) {
+    cx.default_global::<MotionState>().manual = Some(reduced);
+    cx.set_reduce_motion(reduced);
+}
+
+/// Снять ручную настройку: движение снова решает системный флаг (перечитывается сейчас).
+pub fn clear_reduced(cx: &mut gpui::App) {
+    cx.default_global::<MotionState>().manual = None;
+    apply_system_motion_now(cx);
+}
+
 /// Включено ли движение сейчас (системное и ручная настройка программы уже сведены
-/// GPUI в `App::reduce_motion` — отдельно их здесь не держим).
+/// GPUI в `App::reduce_motion` — отдельно их здесь не держим; ручная старше системной
+/// держится в [`MotionState`] через [`set_reduced`]/[`clear_reduced`], а не в GPUI).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Motion {
     pub enabled: bool,
@@ -326,14 +368,15 @@ impl Default for Motion {
 }
 
 impl Motion {
-    /// Текущее состояние приложения.
+    /// Текущее состояние приложения: ручная настройка ([`set_reduced`]) старше
+    /// флага GPUI, в который её же и поставили, — на случай, если флаг трогали мимо.
     pub fn of(cx: &gpui::App) -> Motion {
-        Motion { enabled: !cx.reduce_motion() }
+        Motion { enabled: !Motion::reduced(cx) }
     }
 
-    /// Просит ли приложение «меньше движения» сейчас.
+    /// Просит ли приложение «меньше движения» сейчас (ручная старше системной).
     pub fn reduced(cx: &gpui::App) -> bool {
-        cx.reduce_motion()
+        resolve_reduced(reduced_override(cx), cx.reduce_motion())
     }
 }
 
@@ -593,7 +636,7 @@ mod tests {
     /// Каждая константа шкалы описана в `docs/MOTION.md` — чтобы описание не отставало от кода.
     #[test]
     fn scale_is_documented() {
-        let doc = include_str!("../../../../../docs/MOTION.md");
+        let doc = include_str!("../../../../../../docs/MOTION.md");
         for step in SCALE {
             assert!(doc.contains(&format!("`{}`", step.name)), "в docs/MOTION.md нет `{}`", step.name);
         }
@@ -638,11 +681,35 @@ mod tests {
     }
 
     #[test]
+    fn manual_reduced_is_older_than_system() {
+        // Ручная настройка старше системного флага в обе стороны; без неё решает система.
+        assert!(resolve_reduced(Some(true), false), "ручное «меньше» бьёт включённую систему");
+        assert!(!resolve_reduced(Some(false), true), "ручное «включить» бьёт выключенную систему");
+        assert!(resolve_reduced(None, true) && !resolve_reduced(None, false), "без ручной — как система");
+    }
+
+    #[test]
     fn recheck_throttles_system_reads() {
         let now = Instant::now();
         assert!(recheck(None, now), "первый раз — всегда читать");
         assert!(!recheck(Some(now), now), "только что читали");
         assert!(recheck(Some(now), now + RECHECK), "прошло не меньше RECHECK");
+    }
+
+    #[test]
+    fn manual_reduced_wins_over_system() {
+        // Ручной сеттер (Some) старше системного в обе стороны; без него — система.
+        assert!(resolve_reduced(Some(true), false));
+        assert!(!resolve_reduced(Some(false), true));
+        assert!(resolve_reduced(None, true));
+        assert!(!resolve_reduced(None, false));
+        // Драйвер с ручным «выключено» при системно включённом движении — мгновенно и без кадров.
+        let mut driver = MotionDriver::new(0.0);
+        let manual_off = Motion { enabled: !resolve_reduced(Some(true), false) };
+        assert_eq!(
+            driver.value(manual_off, 1.0, GRAPH, Curve::Out, Instant::now()),
+            Tick { value: 1.0, wants_frame: false }
+        );
     }
 
     #[test]
