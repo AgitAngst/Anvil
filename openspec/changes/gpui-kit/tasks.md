@@ -51,8 +51,17 @@
   отдельной `toggle` нет — её роль закрывает `switch`)
 - [ ] 3.4 Навигация: `tabs`, `list_row`, `nav_item`, `nav_rows`, `chrome::side_panel` (260), `chrome::status_bar`
   (38); выбор виден и без цвета (готовы `tabs` и `list_row`; `nav_item`, `nav_rows` и каркас `chrome` — нет)
-- [ ] 3.5 Поля: `search_field`, `search_field_with_id`, поле ввода на `EntityInputHandler` (IME, вставка,
-  выделение, фокус по имени)
+- [x] 3.5 Поля: `search_field`, `search_field_with_id`, поле ввода на `EntityInputHandler` (IME, вставка,
+  выделение, фокус по имени) (готовы `TextInput` и `TextInput::search` в `input`: UTF-16/UTF-8,
+  кириллица, IME-композиция, очистка, отключённое без событий; страница `examples/input.rs`;
+  живой стенд — UIA `SetValue`, Backspace, Tab, очистка, скролл, мигание и reduced, снимки
+  RU/EN × обе темы; итог стенда точно: 18 PASS, 1 FAIL (`ctrlk-focus-search`), 1 INFO
+  (`wmchar-cyrillic`, TSF); настоящая IME-композиция адресным вводом не проверяется — текст
+  идёт через TSF, а Ctrl+K тем же путём не доставляется (winit берёт модификаторы из
+  глобального состояния); обработчик Ctrl+K и методы `EntityInputHandler` отдельно
+  подтверждены изолированным probe вне diff (dispatch_keystroke и прямые вызовы треита,
+  P1–P8 PASS); отключённое поле в UIA — `IsEnabled=True`: GPUI 0.3 не выставляет disabled
+  в дерево, см. §12)
 - [ ] 3.6 Слой попапа и меню: позиционирование (правый край по кнопке, вниз или вверх, в пределах окна),
   ширина по самой длинной подписи, Esc и щелчок мимо, возврат фокуса; `menu`, `menu_item`,
   `menu_item_danger`, `menu_check`, `menu_separator`, `menu_fit`, `menu_width`
