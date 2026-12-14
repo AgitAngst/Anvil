@@ -4,8 +4,9 @@
 
 use std::path::PathBuf;
 
+use anvil_core::marks::Mark;
 use anvil_ui::widgets as w;
-use anvil_ui::{Icon, Kind, Mark, Palette, Tone, semibold};
+use anvil_ui::{Icon, Kind, Palette, Tone, semibold};
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, RichText, Ui, Vec2};
 
 use crate::app::{App, Mode};
@@ -331,7 +332,8 @@ fn row(app: &App, ui: &mut Ui, item: &Item, look: &Look, selected: bool, actions
     }
     let rect = response.rect;
     let mark = egui::Rect::from_min_size(egui::pos2(rect.left() + 12.0, rect.center().y - 14.0), Vec2::splat(28.0));
-    w::paint_mark(ui, mark, item.mark.accent, item.mark.icon);
+    let m = crate::adapter::mark_ui(item.mark);
+    w::paint_mark(ui, mark, m.accent, m.icon);
 
     // Справа — постоянные колонки: источник 190, состояние 230, действия 98. Имя — в том, что осталось.
     let right = 190.0 + 16.0 + 230.0 + 16.0 + 98.0;
@@ -794,8 +796,10 @@ fn recent(app: &App, items: &[Item]) -> Vec<Recent> {
     runs.into_iter()
         .take(4)
         .map(|run| {
-            let mark =
-                items.iter().find(|i| i.key == run.key).map_or(anvil_ui::family::neutral(Icon::Window), |i| i.mark);
+            let mark = items
+                .iter()
+                .find(|i| i.key == run.key)
+                .map_or(anvil_core::marks::family::neutral(anvil_core::marks::Icon::Window), |i| i.mark);
             let who =
                 if run.profile.is_empty() { run.name.clone() } else { format!("{} · {}", run.name, run.profile) };
             let took = run.ended.unwrap_or(run.started) - run.started;
@@ -850,7 +854,8 @@ fn recent_card(ui: &mut Ui, recent: &[Recent]) {
                     Vec2::new(40.0, 20.0),
                     egui::Label::new(RichText::new(&row.when).font(egui::FontId::monospace(12.5)).color(p.weak)),
                 );
-                w::item_mark(ui, row.mark.accent, row.mark.icon, 16.0);
+                let m = crate::adapter::mark_ui(row.mark);
+                w::item_mark(ui, m.accent, m.icon, 16.0);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     match row.tone {
                         Some(tone) => w::dot(ui, tone),

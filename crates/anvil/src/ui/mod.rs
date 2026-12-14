@@ -58,14 +58,21 @@ pub fn draw(app: &mut App, ui: &mut Ui) {
     // Пульт считается раз за кадр: он нужен и строкам, и чипам в строке состояния.
     let deck = deck::Frame::new(app);
     top_bar(app, ui);
-    status_bar(app, ui, &deck.chips());
+    let chips: Vec<(anvil_ui::Mark, String, String, String)> = deck
+        .chips()
+        .into_iter()
+        .map(|(mark, name, tail, key)| (crate::adapter::mark_ui(mark), name, tail, key))
+        .collect();
+    status_bar(app, ui, &chips);
     jobs::panel(app, ui);
     if app.mode == Mode::Forge {
         chrome::side_panel(ui, "projects", 260.0, |ui| sidebar::show(app, ui));
     }
     chrome::content(ui, |ui| {
         let updater = app.updater.clone();
-        if anvil_update::ui::banner(ui, &updater, &mut app.config.common) {
+        let mut common = crate::adapter::common_ui(&app.config.common);
+        if anvil_update::ui::banner(ui, &updater, &mut common) {
+            app.config.common = crate::adapter::common_core(common);
             app.save();
         }
         match (app.mode, app.view) {

@@ -1,3 +1,3 @@
-//! Общий сигнал «разбуди окно» для фоновых потоков: без `egui::Context`.
+//! Сигнал пробуждения окна живёт в ядре (`anvil_core::wake`): без `egui::Context`.
 
-pub(crate) type Wake = std::sync::Arc<dyn Fn() + Send + Sync + 'static>;
+pub(crate) use anvil_core::wake::Wake;

@@ -334,9 +334,9 @@ impl App {
     pub fn new(cc: &eframe::CreationContext, tray_start: bool) -> Self {
         let config_path = config::path();
         let (config, config_error, migrated) = config::load(&config_path);
-        anvil_ui::install(&cc.egui_ctx, ACCENT, config.common.theme);
-        config.common.apply(&cc.egui_ctx);
-        i18n::set(&cc.egui_ctx, config.common.language);
+        anvil_ui::install(&cc.egui_ctx, ACCENT, crate::adapter::theme_ui(config.common.theme));
+        crate::adapter::apply_common(&cc.egui_ctx, &config.common);
+        i18n::set(&cc.egui_ctx, crate::adapter::lang_ui(config.common.language));
 
         // Общий сигнал «разбуди окно» для фоновых потоков: один на всё, будит корневой вьюпорт.
         let wake: crate::wake::Wake = {
@@ -567,7 +567,7 @@ impl App {
         }
         let accent = anvil_ui::Accent::ALL.iter().position(|a| a.name == ACCENT.name).unwrap_or(0);
         self.demo = Some(anvil_ui::demo::Demo::new(
-            self.config.common.clone(),
+            crate::adapter::common_ui(&self.config.common),
             accent,
             anvil_ui::demo::Page::Center,
             None,
@@ -579,9 +579,9 @@ impl App {
     /// Закрыть демо и вернуть то, что выбрал владелец: тему, язык, акцент (демо меняет их в общем контексте).
     pub fn close_demo(&mut self, ctx: &egui::Context) {
         self.demo = None;
-        self.config.common.apply(ctx);
+        crate::adapter::apply_common(ctx, &self.config.common);
         anvil_ui::set_accent(ctx, ACCENT);
-        i18n::set(ctx, self.config.common.language);
+        i18n::set(ctx, crate::adapter::lang_ui(self.config.common.language));
     }
 
     /// Открыть «Добавить проект» на вкладке по умолчанию: «С GitHub», если есть вход, иначе «Папка».
@@ -1173,7 +1173,7 @@ impl App {
         }
         self.was_focused = focused;
 
-        self.updater.auto(&self.config.common);
+        self.updater.auto(&crate::adapter::common_ui(&self.config.common));
 
         let minutes = self.config.fetch_minutes;
         if minutes > 0 && self.last_fetch.elapsed() >= Duration::from_secs(u64::from(minutes) * 60) {

@@ -261,7 +261,7 @@ fn machine_list(app: &mut App, ui: &mut Ui, p: &Palette) {
                 let busy = runtime.is_some_and(|r| r.busy.is_some());
                 let failed = runtime.is_some_and(|r| r.error.is_some());
                 let show = app.config.show_hidden_modules;
-                let tone = machine.tone(|s| !app.servers.shown(&s.module, show), failed, busy);
+                let tone = crate::servers::machine_tone(machine, |s| !app.servers.shown(&s.module, show), failed, busy);
                 let count = machine.modules.iter().filter(|s| app.servers.shown(&s.module, show)).count();
                 let selected = app.servers_view.selected.as_ref() == Some(&machine.id);
                 if machine_row(ui, p, machine, selected, tone, count).clicked() {

@@ -329,6 +329,47 @@
 - Не проверено также: снимки и вид на не-Windows (трей, уведомления, глобальное сочетание, большой
   значок сейчас Win32-only).
 
+### 12. Общее ядро `anvil-core` (этап разделения, 14.12.2026)
+
+Цель: одна библиотека без egui для egui-приложения (`crates/anvil`) и GPUI-оболочки
+(`crates/anvil-gpui-shell`); поведение и формат `anvil.toml` не меняются, логика не дублируется —
+переезжает дословно, в egui-приложении остаются тонкие адаптеры на границах egui-типов.
+
+Переезжает в `crates/anvil-core` (член корневого workspace; GPUI-workspace подключает path-зависимостью):
+
+| Модуль ядра | Что | Откуда |
+|---|---|---|
+| `lang` | `Lang` (serde `lowercase`, `En` по умолчанию), `native_name`, `system_language()` (Win32 LANGID / env) | `anvil-ui::lang` (без `set_language(ctx)`/`tr(ctx)` — они остаются в наборе) |
+| `theme` | `ThemeChoice {System,Light,Dark}` + `is_dark(system_dark)` | `anvil-ui::theme::ThemeChoice` |
+| `i18n` | Словарь `lang/en.tsv`, `set(Lang)` без контекста, `is_english`, `t`, `count`, `ago/clock/date/when/uptime/span` и все фразы | `crates/anvil/src/i18n.rs` дословно; тест словаря смотрит исходники обоих крейтов |
+| `wake` | `pub type Wake = Arc<dyn Fn() + Send + Sync>` | `crates/anvil/src/wake.rs` |
+| `config` | `Config`, `CommonSettings` (тема/язык/обновления — свои типы ядра, тот же serde-формат), `ProjectSettings`, `Preset`, `DeckSettings`, `Guard/Quick/Window/RunSettings`, миграции, `load/save/path` | `crates/anvil/src/config.rs`; `common` отвязан от `anvil_ui::CommonSettings` |
+| `fleet` | Данные: `Group`, `Entry`, `Probe/parse_probe`, `State`, `Status` (проверка TCP/HTTP остаётся в egui-крейте: нужна только окну) | `crates/anvil/src/fleet.rs` |
+| `machine` | Данные: `Login`, `Seen`, `Machine` (+ `address/target/upsert/remove/other_ports`), `SSH_PORT` | `crates/anvil/src/servers.rs` (без `tone()` — возвращает egui-`Tone` набора; и без `Seen::from_status` — нужна `anvil-servers::status`) |
+| `marks` | Чистые данные: `Icon` (58 имён), `AccentKind` (6 акцентов), `Mark`, таблица `family` (`MARKS/mark_of/neutral`) | `anvil-ui::icons::Icon` (имена) + `family.rs` + акценты `theme.rs`; рисование (`paint/shapes`, `Palette`) остаётся в `anvil-ui` |
+| `deck` | Модель Пульта: `Role`, `Group`, `Item`, `Profile`, `profiles/chosen/key/order/numbered/icon_named` | `crates/anvil/src/deck.rs` (без `items()`/`role()` — им нужны `worker::Project`, `registry::Bin`, `engines`, `installs`) |
+| `sections` | `Section {Deck,Forge,Settings}`, названия через словарь ядра | новое, для каркаса обеих оболочек |
+
+Остаётся в egui-приложении адаптерами (`crates/anvil/src/adapter.rs`, `i18n.rs`, `wake.rs`, `config.rs` — реэкспорты):
+
+- `i18n::set(ctx, anvil_ui::Lang)` — в ядро (`set(core Lang)`) + `anvil_ui::lang::set_language(ctx, …)`.
+- `CommonSettings`_core ↔ `anvil_ui::CommonSettings` (тема/язык конвертируются), `apply(ctx)`, вызовы `install/auto/banner/common_settings/demo` — только через конвертер.
+- `Mark/Icon/AccentKind` ядра ↔ `anvil_ui::{Mark,Icon,Accent}` на рисовании Пульта/палитры.
+- `machine_tone(...)`, `seen_from_status(...)` — свободные функции в `servers.rs` (результат — egui `Tone` / тип `anvil-servers`).
+- `fleet::check`, `deck::items/role`, `worker`, `registry`, `app`, `ui/*`, `main` — как были.
+
+GPUI-оболочка берёт из ядра: разделы и их названия (`sections` + словарь), тему и язык
+(`CommonSettings`/`ThemeChoice`/`Lang` ядра, конверсия в типы `anvil-gpui` только на виджетах).
+Данные программ в оболочке пока вымышлены (публичный репозиторий): реальные `deck/items` придут,
+когда `worker/registry/git/engines` переедут следом отдельными этапами — их зависимости
+(`installs`, `anvil-servers`, `anvil-update/ui`) сейчас держат их в egui-крейте.
+Оболочка уже подключена к ядру: хранит `CommonSettings` ядра, названия разделов берёт из
+`sections` (словарь ядра через `i18n::set` без контекста), в типы `anvil-gpui` переводит
+только на виджетах. Тема ядра `System` следует внешнему виду окна GPUI
+(`observe_system_theme` + `is_dark_in_window`), явный `Light`/`Dark` старше системного всегда;
+старт оболочки — `CommonSettings::default()` (тема системы, системный язык), флаги
+`--system|--light|--dark` и `--ru|--en` его только переопределяют.
+
 ## Журнал
 
 - 13.12.2026 — первая версия, снята с `main` (`b9532af`): перепись 37 файлов логики, 24 экранов и
@@ -337,3 +378,5 @@
   GPUI 0.3.0 (`request_animation_frame`, `AnimationExt`/`SpringConfig`, `App::reduce_motion`,
   `QuitMode::Explicit`); в этапах названы нужные виджеты, убран повтор `sidebar`, у витрины — 4 страницы;
   перечислены все реэкспорты `anvil-ui/src/lib.rs`.
+- 14.12.2026 — общее ядро `anvil-core` (§12): оболочки берут настройки, язык и разделы
+  из ядра; тема оболочки следует системе при выборе `System`, явный выбор старше её.

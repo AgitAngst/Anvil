@@ -26,7 +26,6 @@ use anvil_servers::shell::{quote, word};
 use anvil_servers::ssh::{self, Auth, Conn, ConnectError, Output, Target};
 use anvil_servers::{Context, Fetched, Manifest, Registry, SecretStore, SystemStore, redact, status};
 use anvil_ui::Tone;
-use serde::{Deserialize, Serialize};
 
 use crate::i18n::{self, t};
 use crate::wake::Wake;
@@ -42,155 +41,40 @@ pub const SSH_PORT: u16 = 22;
 
 // ─── Машины в настройках ───────────────────────────────────────────────────
 
-/// Как входим на машину. Сами пароль и ключевая фраза — в хранилище учётных данных, не здесь.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Login {
-    /// Пароль из хранилища.
-    #[default]
-    Password,
-    /// Закрытый ключ из файла (фраза, если есть, — в хранилище).
-    Key(PathBuf),
-    /// Ключи ssh-agent.
-    Agent,
-}
+pub use anvil_core::machine::{Login, Machine, Seen};
 
-/// Установленный на машине модуль так, как его показала последняя проверка.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Seen {
-    /// `id` модуля из манифеста.
-    pub module: String,
-    /// Имя экземпляра; нет — основной.
-    pub instance: Option<String>,
-    /// `Some(false)` — служба остановлена.
-    pub running: Option<bool>,
-    pub version: Option<String>,
-    pub address: Option<String>,
-    pub fingerprint: Option<String>,
-    /// Прочие поля `status --json` (секреты ядро уже заменило многоточием).
-    pub extra: BTreeMap<String, String>,
-    /// Порты, под которые ставили: по ним проверяют занятость у следующего экземпляра.
-    pub ports: Vec<u16>,
-    /// Когда проверяли (секунды UNIX).
-    pub checked: i64,
-}
-
-impl Seen {
-    /// Из ответа `status --json`.
-    pub fn from_status(module: &str, instance: Option<&str>, status: status::Status, checked: i64) -> Seen {
-        Seen {
-            module: module.to_owned(),
-            instance: instance.map(str::to_owned),
-            running: status.running,
-            version: status.version,
-            address: status.address,
-            fingerprint: status.fingerprint,
-            extra: status.extra.into_iter().collect(),
-            ports: Vec::new(),
-            checked,
-        }
-    }
-
-    /// Подпись экземпляра: основной — пусто.
-    pub fn instance_name(&self) -> &str {
-        self.instance.as_deref().unwrap_or("")
+/// `Seen` из ответа `status --json` (ядру `anvil-servers` здесь не место).
+pub fn seen_from_status(module: &str, instance: Option<&str>, status: status::Status, checked: i64) -> Seen {
+    Seen {
+        module: module.to_owned(),
+        instance: instance.map(str::to_owned),
+        running: status.running,
+        version: status.version,
+        address: status.address,
+        fingerprint: status.fingerprint,
+        extra: status.extra.into_iter().collect(),
+        ports: Vec::new(),
+        checked,
     }
 }
 
-/// Запись машины (`[[servers]]` в `anvil.toml`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Machine {
-    /// Постоянный номер: по нему живёт запись в хранилище секретов.
-    pub id: String,
-    pub name: String,
-    pub host: String,
-    pub port: u16,
-    pub user: String,
-    pub login: Login,
-    /// Отпечаток ключа машины, которому владелец поверил; пусто — ещё нет (первое подключение).
-    pub fingerprint: String,
-    /// Архитектура по `uname -m` при последней проверке.
-    pub arch: String,
-    /// Модули, найденные последней проверкой.
-    pub modules: Vec<Seen>,
-    /// Когда проверяли (секунды UNIX); 0 — ни разу.
-    pub checked: i64,
-}
-
-impl Default for Machine {
-    fn default() -> Self {
-        Machine {
-            id: String::new(),
-            name: String::new(),
-            host: String::new(),
-            port: SSH_PORT,
-            user: "root".to_owned(),
-            login: Login::default(),
-            fingerprint: String::new(),
-            arch: String::new(),
-            modules: Vec::new(),
-            checked: 0,
-        }
+/// Состояние-тон для точки в списке машин (результат — тон набора, поэтому не в ядре).
+pub fn machine_tone(machine: &Machine, hidden: impl Fn(&Seen) -> bool, failed: bool, busy: bool) -> Tone {
+    if busy {
+        return Tone::Accent;
     }
-}
-
-impl Machine {
-    /// Адрес для показа: `root@203.0.113.7` или с портом, если он не 22.
-    pub fn address(&self) -> String {
-        if self.port == SSH_PORT { self.host.clone() } else { format!("{}:{}", self.host, self.port) }
+    if failed {
+        return Tone::Danger;
     }
-
-    /// Адрес с логином: `root@203.0.113.7:2222`.
-    pub fn target(&self) -> String {
-        format!("{}@{}", self.user, self.address())
-    }
-
-    /// Записать или заменить модуль. Порты прежней записи не теряются, если новая их не знает.
-    pub fn upsert(&mut self, mut seen: Seen) {
-        match self.modules.iter_mut().find(|s| s.module == seen.module && s.instance == seen.instance) {
-            Some(slot) => {
-                if seen.ports.is_empty() {
-                    seen.ports = std::mem::take(&mut slot.ports);
-                }
-                *slot = seen;
-            }
-            None => self.modules.push(seen),
-        }
-    }
-
-    pub fn remove(&mut self, module: &str, instance: Option<&str>) {
-        self.modules.retain(|s| !(s.module == module && s.instance.as_deref() == instance));
-    }
-
-    /// Порты других экземпляров модуля: имя экземпляра (основной — пусто) → порты.
-    pub fn other_ports(&self, module: &str, instance: Option<&str>) -> BTreeMap<String, Vec<u16>> {
-        self.modules
-            .iter()
-            .filter(|s| s.module == module && s.instance.as_deref() != instance)
-            .map(|s| (s.instance_name().to_owned(), s.ports.clone()))
-            .collect()
-    }
-
-    /// Состояние для точки в списке.
-    pub fn tone(&self, hidden: impl Fn(&Seen) -> bool, failed: bool, busy: bool) -> Tone {
-        if busy {
-            return Tone::Accent;
-        }
-        if failed {
-            return Tone::Danger;
-        }
-        let shown: Vec<&Seen> = self.modules.iter().filter(|s| !hidden(s)).collect();
-        if shown.is_empty() {
-            Tone::Neutral
-        } else if shown.iter().all(|s| s.running == Some(true)) {
-            Tone::Success
-        } else if shown.iter().any(|s| s.running == Some(false)) {
-            Tone::Warning
-        } else {
-            Tone::Neutral
-        }
+    let shown: Vec<&Seen> = machine.modules.iter().filter(|s| !hidden(s)).collect();
+    if shown.is_empty() {
+        Tone::Neutral
+    } else if shown.iter().all(|s| s.running == Some(true)) {
+        Tone::Success
+    } else if shown.iter().any(|s| s.running == Some(false)) {
+        Tone::Warning
+    } else {
+        Tone::Neutral
     }
 }
 
@@ -570,7 +454,7 @@ pub fn read_status(
                 "{label}: {state}{}",
                 parsed.version.as_ref().map_or(String::new(), |v| format!(", {v}"))
             ));
-            Ok(Some(Seen::from_status(&m.id, instance, parsed, i18n::now())))
+            Ok(Some(seen_from_status(&m.id, instance, parsed, i18n::now())))
         }
         Err(e) => {
             sink.log(format!("{label}: status is not understood ({e})"));
@@ -1582,6 +1466,8 @@ cmd = "systemctl restart {service}"
 
     #[test]
     fn the_machine_list_round_trips_in_toml_without_secrets() {
+        use serde::{Deserialize, Serialize};
+
         #[derive(Serialize, Deserialize, PartialEq, Debug)]
         struct Wrap {
             servers: Vec<Machine>,
@@ -1642,10 +1528,10 @@ cmd = "systemctl restart {service}"
         m.upsert(Seen { module: "a".into(), running: Some(false), ..Seen::default() });
         assert_eq!(m.modules.len(), 1);
         assert_eq!(m.modules[0].ports, [1]);
-        assert_eq!(m.tone(|_| false, false, false), Tone::Warning);
-        assert_eq!(m.tone(|_| true, false, false), Tone::Neutral, "hidden modules do not colour the dot");
-        assert_eq!(m.tone(|_| false, true, false), Tone::Danger);
-        assert_eq!(m.tone(|_| false, false, true), Tone::Accent);
+        assert_eq!(machine_tone(&m, |_| false, false, false), Tone::Warning);
+        assert_eq!(machine_tone(&m, |_| true, false, false), Tone::Neutral, "hidden modules do not colour the dot");
+        assert_eq!(machine_tone(&m, |_| false, true, false), Tone::Danger);
+        assert_eq!(machine_tone(&m, |_| false, false, true), Tone::Accent);
         assert_eq!(m.other_ports("a", Some("x")).len(), 1);
         m.remove("a", None);
         assert!(m.modules.is_empty());
@@ -1708,9 +1594,9 @@ cmd = "systemctl restart {service}"
             ],
             ..Machine::default()
         };
-        let off = machine.tone(|s| !state.shown(&s.module, false), false, false);
+        let off = machine_tone(&machine, |s| !state.shown(&s.module, false), false, false);
         assert_eq!(off, Tone::Success, "the stopped hidden module does not colour the dot");
-        assert_eq!(machine.tone(|s| !state.shown(&s.module, true), false, false), Tone::Warning);
+        assert_eq!(machine_tone(&machine, |s| !state.shown(&s.module, true), false, false), Tone::Warning);
         let _ = std::fs::remove_dir_all(config.parent().unwrap());
     }
 

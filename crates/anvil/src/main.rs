@@ -3,6 +3,7 @@
 // В релизе не поднимаем окно консоли.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod adapter;
 mod amber;
 mod app;
 mod autostart;

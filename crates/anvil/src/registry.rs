@@ -7,53 +7,7 @@ use serde::Deserialize;
 
 use crate::run;
 
-/// Вид проекта. Пока Anvil показывает только Rust (`kinds = ["rust"]` в `anvil.toml`); остальные
-/// узнаются, чтобы их можно было включить, не переписывая поиск.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Kind {
-    Rust,
-    Godot,
-    Unity,
-    /// Просто репозиторий git — ни одного из известных видов.
-    Git,
-}
-
-impl Kind {
-    /// Имя в `anvil.toml`.
-    pub fn code(self) -> &'static str {
-        match self {
-            Kind::Rust => "rust",
-            Kind::Godot => "godot",
-            Kind::Unity => "unity",
-            Kind::Git => "git",
-        }
-    }
-
-    /// Имя для людей.
-    pub fn label(self) -> &'static str {
-        match self {
-            Kind::Rust => "Rust",
-            Kind::Godot => "Godot",
-            Kind::Unity => "Unity",
-            Kind::Git => "Git",
-        }
-    }
-
-    /// Что это за папка: по `Cargo.toml`, `project.godot`, `ProjectSettings/ProjectVersion.txt`, `.git`.
-    pub fn detect(dir: &Path) -> Option<Kind> {
-        if dir.join("Cargo.toml").is_file() {
-            Some(Kind::Rust)
-        } else if dir.join("project.godot").is_file() {
-            Some(Kind::Godot)
-        } else if dir.join("ProjectSettings").join("ProjectVersion.txt").is_file() {
-            Some(Kind::Unity)
-        } else if dir.join(".git").exists() {
-            Some(Kind::Git)
-        } else {
-            None
-        }
-    }
-}
+pub use anvil_core::deck::Kind;
 
 /// Папки проектов включённых видов: сам корень, если он проект, и его прямые подпапки-проекты.
 /// Пути приводятся к каноническому виду, чтобы один проект не попал дважды.

@@ -5,22 +5,18 @@
 //! Настройки и прочие экраны — заглушки: разделы «Кузница» и «Настройки»
 //! пока только показывают текст.
 //!
-//! Логика программ из `crates/anvil` здесь не подключена и не дублируется.
-//! Что мешает: `crates/anvil` — бинарный крейт без `lib`, его модули
-//! (`deck`, `config`, `registry`, …) живут внутри этого бинаря и снаружи
-//! недоступны; часть из них держится на egui-типах набора (`config` —
-//! `anvil_ui::CommonSettings`, `deck` — `anvil_ui::{Icon, Mark, family}`,
-//! `i18n::set` принимает `egui::Context`), а GPUI-workspace — отдельный
-//! со своим `Cargo.lock` и toolchain 1.100.1. Подключение потребует сначала
-//! выделить общее ядро Anvil в библиотеку (или перенести чистые модули),
-//! не ломая egui-сборку, — это следующий этап, список программ ниже поэтому
-//! показывает вымышленные данные. Тип `Wake` (`crates/anvil/src/wake.rs`)
-//! от egui уже отвязан, но живёт в том же бинарном крейте — та же преграда.
+//! Разделы, их названия, тема и язык берутся из общего ядра без egui
+//! (`anvil-core`: `sections`, `config::CommonSettings`, `i18n`); в типы
+//! набора `anvil-gpui` они переводятся только на виджетах, рядом с рендером.
+//! Список программ пока вымышлен: `deck::items`/`registry`/`worker` ещё не
+//! переехали в ядро (отдельными этапами), а не дублируются здесь.
 //!
 //! Только опубликованные компоненты набора `anvil-gpui`: виджеты не копируются.
 //!
-//! `cargo run -p anvil-gpui-shell -- [--light|--dark] [--ru|--en]`
+//! `cargo run -p anvil-gpui-shell -- [--system|--light|--dark] [--ru|--en]`
 
+use anvil_core::config::CommonSettings;
+use anvil_core::sections::Section;
 use anvil_gpui::a11y::{FocusNext, FocusPrev, KitFocus, tab_stop_handle};
 use anvil_gpui::choice::{Segmented, SegmentedOption};
 use anvil_gpui::icons::Icon;
@@ -28,9 +24,9 @@ use anvil_gpui::motion::apply_system_motion;
 use anvil_gpui::palette::{Accent, Palette};
 use anvil_gpui::rows::ListRow;
 use anvil_gpui::{
-    Badge, Lang, Mono, NavRowOption, NavRows, Note, SectionLabel, SidePanel, StatusBar, ThemeChoice, Title, Tone,
-    TopBar, sizes, system_language, tr,
+    Badge, Mono, NavRowOption, NavRows, Note, SectionLabel, SidePanel, StatusBar, Title, Tone, TopBar, sizes, tr,
 };
+use anvil_gpui::{Lang as GpuiLang, ThemeChoice as GpuiTheme};
 use gpui::prelude::*;
 use gpui::{App, Context, Div, ElementId, FocusHandle, Window, WindowBounds, WindowOptions, div, px};
 use gpui_platform::application;
@@ -40,10 +36,42 @@ fn col(color: gpui::Rgba) -> gpui::Hsla {
 }
 
 /// Локальная пара RU/EN для строк самой оболочки (не словарь набора).
-fn loc(lang: Lang, ru: &'static str, en: &'static str) -> &'static str {
+fn loc(lang: GpuiLang, ru: &'static str, en: &'static str) -> &'static str {
     match lang {
-        Lang::Ru => ru,
-        Lang::En => en,
+        GpuiLang::Ru => ru,
+        GpuiLang::En => en,
+    }
+}
+
+/// Язык ядра — в язык набора (только граница виджетов).
+fn lang_gpui(lang: anvil_core::Lang) -> GpuiLang {
+    match lang {
+        anvil_core::Lang::Ru => GpuiLang::Ru,
+        anvil_core::Lang::En => GpuiLang::En,
+    }
+}
+
+fn lang_core(lang: GpuiLang) -> anvil_core::Lang {
+    match lang {
+        GpuiLang::Ru => anvil_core::Lang::Ru,
+        GpuiLang::En => anvil_core::Lang::En,
+    }
+}
+
+/// Тема ядра — в тему набора (только граница виджетов).
+fn theme_gpui(theme: anvil_core::ThemeChoice) -> GpuiTheme {
+    match theme {
+        anvil_core::ThemeChoice::System => GpuiTheme::System,
+        anvil_core::ThemeChoice::Light => GpuiTheme::Light,
+        anvil_core::ThemeChoice::Dark => GpuiTheme::Dark,
+    }
+}
+
+fn theme_core(theme: GpuiTheme) -> anvil_core::ThemeChoice {
+    match theme {
+        GpuiTheme::System => anvil_core::ThemeChoice::System,
+        GpuiTheme::Light => anvil_core::ThemeChoice::Light,
+        GpuiTheme::Dark => anvil_core::ThemeChoice::Dark,
     }
 }
 
@@ -87,12 +115,11 @@ const PROGRAMS: &[Program] = &[
     },
 ];
 
-const SECTIONS: usize = 3; // Пульт, Кузница, Настройки
+const SECTIONS: usize = Section::ALL.len();
 
 struct ShellView {
-    choice: ThemeChoice,
+    settings: CommonSettings,
     appearance: Option<gpui::Subscription>,
-    lang: Lang,
     section: usize,
     selected_program: usize,
     focus_theme_light: FocusHandle,
@@ -105,11 +132,11 @@ struct ShellView {
 }
 
 impl ShellView {
-    fn with(cx: &mut Context<Self>, choice: ThemeChoice, lang: Lang) -> Self {
+    fn with(cx: &mut Context<Self>, settings: CommonSettings) -> Self {
+        anvil_core::i18n::set(settings.language);
         ShellView {
-            choice,
+            settings,
             appearance: None,
-            lang,
             section: 0,
             selected_program: 0,
             focus_theme_light: tab_stop_handle(cx),
@@ -122,19 +149,26 @@ impl ShellView {
         }
     }
 
-    fn palette(&self, window: &gpui::Window) -> Palette {
-        // Акцент Anvil — фиолетовый, как в egui-версии (`app::ACCENT`).
-        Palette::new(self.choice.is_dark_in_window(window), Accent::VIOLET)
+    /// Язык для виджетов набора и локальных строк оболочки.
+    fn lang(&self) -> GpuiLang {
+        lang_gpui(self.settings.language)
     }
 
-    fn set_theme(&mut self, choice: ThemeChoice, cx: &mut Context<Self>) {
-        self.choice = choice;
+    fn palette(&self, window: &gpui::Window) -> Palette {
+        // Акцент Anvil — фиолетовый, как в egui-версии (`app::ACCENT`).
+        // Тема ядра: System следует теме окна, явный выбор всегда старше системного.
+        Palette::new(theme_gpui(self.settings.theme).is_dark_in_window(window), Accent::VIOLET)
+    }
+
+    fn set_theme(&mut self, theme: anvil_core::ThemeChoice, cx: &mut Context<Self>) {
+        self.settings.theme = theme;
         cx.notify();
     }
 
-    fn set_lang(&mut self, lang: Lang, window: &mut Window, cx: &mut Context<Self>) {
-        self.lang = lang;
-        window.set_window_title(loc(lang, "Anvil — оболочка GPUI", "Anvil — GPUI shell"));
+    fn set_lang(&mut self, lang: anvil_core::Lang, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings.language = lang;
+        anvil_core::i18n::set(lang);
+        window.set_window_title(loc(lang_gpui(lang), "Anvil — оболочка GPUI", "Anvil — GPUI shell"));
         cx.notify();
     }
 
@@ -147,22 +181,18 @@ impl ShellView {
     }
 
     fn section_name(&self) -> &'static str {
-        match self.section {
-            0 => loc(self.lang, "Пульт", "Deck"),
-            1 => loc(self.lang, "Кузница", "Forge"),
-            _ => tr(self.lang, "Настройки"),
-        }
+        Section::ALL[self.section].title()
     }
 
     fn program_state<'a>(&self, program: &'a Program) -> &'a str {
-        match self.lang {
-            Lang::Ru => program.state_ru,
-            Lang::En => program.state_en,
+        match self.settings.language {
+            anvil_core::Lang::Ru => program.state_ru,
+            anvil_core::Lang::En => program.state_en,
         }
     }
 
     fn content(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
-        let lang = self.lang;
+        let lang = self.lang();
         let mut page = div()
             .flex_1()
             .min_w(px(0.0))
@@ -219,7 +249,7 @@ impl ShellView {
                     ))
             }
             1 => page
-                .child(Title::decorative(palette, loc(lang, "Кузница", "Forge")))
+                .child(Title::decorative(palette, self.section_name()))
                 .child(Note::decorative(
                     palette,
                     loc(
@@ -229,7 +259,7 @@ impl ShellView {
                     ),
                 )),
             _ => page
-                .child(Title::decorative(palette, tr(lang, "Настройки")))
+                .child(Title::decorative(palette, self.section_name()))
                 .child(Note::decorative(
                     palette,
                     loc(
@@ -246,10 +276,11 @@ impl ShellView {
 impl Render for ShellView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.appearance.is_none() {
-            self.appearance = Some(anvil_gpui::observe_system_theme(cx, window, |view| view.choice));
+            self.appearance =
+                Some(anvil_gpui::observe_system_theme(cx, window, |view| theme_gpui(view.settings.theme)));
         }
         let palette = self.palette(window);
-        let lang = self.lang;
+        let lang = self.lang();
         let viewport_w = f32::from(window.viewport_size().width);
 
         let header = TopBar::new(palette, "shell-top-bar", loc(lang, "Шапка окна", "Window header"))
@@ -268,29 +299,29 @@ impl Render for ShellView {
                             "shell-theme",
                             tr(lang, "Тема"),
                             vec![
-                                SegmentedOption::new(ThemeChoice::System, tr(lang, "Система")),
-                                SegmentedOption::new(ThemeChoice::Light, tr(lang, "Светлая")),
-                                SegmentedOption::new(ThemeChoice::Dark, tr(lang, "Тёмная")),
+                                SegmentedOption::new(GpuiTheme::System, tr(lang, "Система")),
+                                SegmentedOption::new(GpuiTheme::Light, tr(lang, "Светлая")),
+                                SegmentedOption::new(GpuiTheme::Dark, tr(lang, "Тёмная")),
                             ],
-                            self.choice,
+                            theme_gpui(self.settings.theme),
                         )
                         .focus_handles(vec![
                             self.focus_theme_system.clone(),
                             self.focus_theme_light.clone(),
                             self.focus_theme_dark.clone(),
                         ])
-                        .on_change(cx, |this, choice, _w, cx| this.set_theme(choice, cx)),
+                        .on_change(cx, |this, choice, _w, cx| this.set_theme(theme_core(choice), cx)),
                     )
                     .child(
                         Segmented::new(
                             palette,
                             "shell-lang",
                             tr(lang, "Язык"),
-                            vec![SegmentedOption::new(Lang::Ru, "RU"), SegmentedOption::new(Lang::En, "EN")],
-                            self.lang,
+                            vec![SegmentedOption::new(GpuiLang::Ru, "RU"), SegmentedOption::new(GpuiLang::En, "EN")],
+                            lang,
                         )
                         .focus_handles(vec![self.focus_ru.clone(), self.focus_en.clone()])
-                        .on_change(cx, |this, l, w, cx| this.set_lang(l, w, cx)),
+                        .on_change(cx, |this, l, w, cx| this.set_lang(lang_core(l), w, cx)),
                     ),
             )
             .available_width(viewport_w);
@@ -307,11 +338,11 @@ impl Render for ShellView {
                         NavRows::new(
                             palette,
                             "shell-sections",
-                            vec![
-                                NavRowOption::new(loc(lang, "Пульт", "Deck")).icon(Icon::Hive),
-                                NavRowOption::new(loc(lang, "Кузница", "Forge")).icon(Icon::Hammer),
-                                NavRowOption::new(tr(lang, "Настройки")).icon(Icon::Gear),
-                            ],
+                            Section::ALL
+                                .iter()
+                                .zip([Icon::Hive, Icon::Hammer, Icon::Gear])
+                                .map(|(section, icon)| NavRowOption::new(section.title()).icon(icon))
+                                .collect(),
                         )
                         .focus_handles(self.focus_sections.clone())
                         .on_activate(cx, |this, index, _w, cx| {
@@ -366,18 +397,20 @@ impl Render for ShellView {
 }
 
 fn main() {
-    let mut choice = ThemeChoice::System;
-    let mut lang = system_language();
+    // По умолчанию — как в системе и системный язык: их даёт `CommonSettings::default()`.
+    let mut settings = CommonSettings::default();
     for arg in std::env::args().skip(1) {
         match arg.as_str() {
-            "--light" => choice = ThemeChoice::Light,
-            "--dark" => choice = ThemeChoice::Dark,
-            "--system" => choice = ThemeChoice::System,
-            "--ru" => lang = Lang::Ru,
-            "--en" => lang = Lang::En,
+            "--light" => settings.theme = anvil_core::ThemeChoice::Light,
+            "--dark" => settings.theme = anvil_core::ThemeChoice::Dark,
+            "--system" => settings.theme = anvil_core::ThemeChoice::System,
+            "--ru" => settings.language = anvil_core::Lang::Ru,
+            "--en" => settings.language = anvil_core::Lang::En,
             other => eprintln!("unknown argument: {other}"),
         }
     }
+    anvil_core::i18n::set(settings.language);
+    let lang = settings.language;
     application().run(move |cx: &mut App| {
         KitFocus::install(cx);
         apply_system_motion(cx);
@@ -386,14 +419,14 @@ fn main() {
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(gpui::TitlebarOptions {
-                    title: Some(loc(lang, "Anvil — оболочка GPUI", "Anvil — GPUI shell").into()),
+                    title: Some(loc(lang_gpui(lang), "Anvil — оболочка GPUI", "Anvil — GPUI shell").into()),
                     appears_transparent: false,
                     traffic_light_position: None,
                 }),
                 window_min_size: Some(gpui::size(px(sizes::WINDOW_MIN_W), px(sizes::WINDOW_MIN_H))),
                 ..Default::default()
             },
-            move |_window, cx| cx.new(|cx| ShellView::with(cx, choice, lang)),
+            move |_window, cx| cx.new(|cx| ShellView::with(cx, settings)),
         )
         .detach_and_log_err(cx);
         cx.activate(true);

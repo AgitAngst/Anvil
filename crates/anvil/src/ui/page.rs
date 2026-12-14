@@ -258,7 +258,10 @@ fn header(ui: &mut Ui, item: &Item, badges: &[(String, Tone)], sub: &[Sub], righ
     let full = job.text.clone();
     ui.horizontal(|ui| {
         ui.set_min_height(56.0);
-        w::item_mark(ui, item.mark.accent, item.mark.icon, 56.0);
+        {
+            let m = crate::adapter::mark_ui(item.mark);
+            w::item_mark(ui, m.accent, m.icon, 56.0);
+        }
         ui.add_space(16.0);
         // Кнопки — первыми, справа; имя и подпись — в том, что осталось.
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1146,7 +1149,10 @@ fn neighbors_card(ui: &mut Ui, item: &Item, neighbors: &[(&Item, &Look)], tools:
         ui.horizontal(|ui| {
             ui.set_min_height(36.0);
             ui.spacing_mut().item_spacing.x = 8.0;
-            w::item_mark(ui, other.mark.accent, other.mark.icon, 28.0);
+            {
+                let m = crate::adapter::mark_ui(other.mark);
+                w::item_mark(ui, m.accent, m.icon, 28.0);
+            }
             ui.add_space(4.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
@@ -1359,7 +1365,10 @@ fn service_row(ui: &mut Ui, item: &Item, look: &Look, selected: bool, actions: &
     }
     let rect = r.rect;
     let mark = egui::Rect::from_min_size(egui::pos2(rect.left() + 12.0, rect.center().y - 14.0), Vec2::splat(28.0));
-    w::paint_mark(ui, mark, item.mark.accent, item.mark.icon);
+    {
+        let m = crate::adapter::mark_ui(item.mark);
+        w::paint_mark(ui, mark, m.accent, m.icon);
+    }
     let font = if selected { semibold(14.0) } else { egui::FontId::proportional(14.0) };
     let state_w = 170.0;
     let name_w = (rect.width() - 52.0 - state_w - 16.0).max(40.0);
@@ -1411,7 +1420,10 @@ fn service_detail(app: &mut App, ui: &mut Ui, item: &Item, look: &Look, origin: 
     ui.horizontal(|ui| {
         ui.set_min_height(40.0);
         ui.spacing_mut().item_spacing.x = 8.0;
-        w::item_mark(ui, item.mark.accent, item.mark.icon, 40.0);
+        {
+            let m = crate::adapter::mark_ui(item.mark);
+            w::item_mark(ui, m.accent, m.icon, 40.0);
+        }
         ui.add_space(4.0);
         ui.label(RichText::new(&item.name).font(semibold(17.0)).color(p.text));
         if look.running.is_some() {

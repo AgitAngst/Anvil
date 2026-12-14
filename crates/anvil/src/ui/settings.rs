@@ -53,8 +53,10 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
 
 /// Общее: оформление, язык, обновления — как у всей семьи.
 fn general(app: &mut App, ui: &mut Ui) {
-    if chrome::common_settings(ui, &mut app.config.common) {
-        i18n::set(ui.ctx(), app.config.common.language);
+    let mut common = crate::adapter::common_ui(&app.config.common);
+    if chrome::common_settings(ui, &mut common) {
+        app.config.common = crate::adapter::common_core(common);
+        i18n::set(ui.ctx(), crate::adapter::lang_ui(app.config.common.language));
         app.save();
     }
 }

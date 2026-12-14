@@ -1,0 +1,18 @@
+[package]
+name = "anvil-core"
+description = "Общее ядро Anvil без egui: язык, настройки, Wake, модели Пульта"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = "0.9.5"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_System_Time",
+] }

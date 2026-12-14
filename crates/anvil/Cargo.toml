@@ -13,6 +13,8 @@ anvil-ui = { path = "../anvil-ui", features = ["serde", "demo"] }
 anvil-update = { path = "../anvil-update" }
 # Серверы на Linux-машинах: SSH, манифесты модулей, выпуски GitHub (вид «Серверы»).
 anvil-servers = { path = "../anvil-servers" }
+# Общее ядро без egui (язык, настройки, Wake, модели Пульта).
+anvil-core = { path = "../anvil-core" }
 eframe = { workspace = true }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json", "blocking"] }
 rfd = "0.17.2"

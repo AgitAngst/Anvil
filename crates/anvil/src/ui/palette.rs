@@ -9,8 +9,9 @@
 
 use std::path::PathBuf;
 
+use anvil_core::marks::Mark;
 use anvil_ui::widgets as w;
-use anvil_ui::{Icon, Mark, Palette, Tone, semibold};
+use anvil_ui::{Icon, Palette, Tone, semibold};
 use eframe::egui::{self, Align2, FontId, Key, Modifiers, Sense, Ui, Vec2};
 
 use crate::app::{App, Mode, View};
@@ -602,7 +603,10 @@ fn draw_item(ui: &mut Ui, row: &Row, selected: bool, n: usize) -> egui::Response
     let rect = r.rect;
     let mark = egui::Rect::from_min_size(egui::pos2(rect.left() + 12.0, rect.center().y - 14.0), Vec2::splat(28.0));
     match row.mark {
-        Some(m) => w::paint_mark(ui, mark, m.accent, m.icon),
+        Some(m) => {
+            let m = crate::adapter::mark_ui(m);
+            w::paint_mark(ui, mark, m.accent, m.icon)
+        }
         None => {
             // Действие: квадрат `raised` со значком.
             ui.painter().rect_filled(mark, 7, p.raised);
