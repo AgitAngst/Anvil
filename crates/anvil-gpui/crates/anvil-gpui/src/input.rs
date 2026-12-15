@@ -6,7 +6,9 @@
 //! Числа и цвета — те же, что у `search_field`/`search_field_with_id` и полей ввода
 //! в `anvil-ui` (`crates/anvil-ui/src/widgets.rs`) и в `docs/STYLE.md`: высота 30
 //! ([`sizes::CONTROL_H`]), радиус 6 ([`sizes::RADIUS_CONTROL`]), фон `field`, рамка
-//! `border`, текст 14 ([`BODY`]), подсказка `faint`; у поиска слева лупа 16 цвета
+//! `border`, текст 14 ([`BODY`]; `.mono(..)` — моноширинный 13, как поле с
+//! `mono` в egui-наборе, рамка ошибки `.error(..)` — 1 px `danger` старше
+//! фокуса), подсказка `faint`; у поиска слева лупа 16 цвета
 //! `faint`, поля по краям 8/6 — как `inner_margin` в egui-поиске. Видимая рамка
 //! фокуса — 2 px `accent_text` ([`sizes::FOCUS_RING_W`]), общее правило набора
 //! (`docs/GPUI-KIT.md` §3.2); в egui поиске в фокусе рамка 1 px цвета `accent`,
@@ -91,7 +93,7 @@ use crate::kbd::KbdCombo;
 use crate::motion::{Curve, Motion};
 use crate::palette::Palette;
 use crate::sizes;
-use crate::typography::BODY;
+use crate::typography::{BODY, Role as TextRole};
 
 /// Стоимость: поля внутри кадра, px (`inner_margin` поиска в egui: слева 8, справа 6).
 const PAD_LEFT: f32 = 8.0;
@@ -493,6 +495,12 @@ pub struct TextInput {
     placeholder: SharedString,
     /// Поле поиска: лупа слева, кнопка очистки справа, `EnterKeyHint::Search`.
     search: bool,
+    /// Моноширинный текст 13 (`text_field_named` с `mono` в egui-наборе: пути,
+    /// правила, команды), иначе обычный текст 14 ([`BODY`]).
+    mono: bool,
+    /// Ошибка поля: рамка 1 px `danger` старше фокуса (как `text_field` с
+    /// `error` в egui-наборе); пару к полю рисует вызывающий (`ErrorLine`).
+    error: bool,
     clear_name: SharedString,
     clearable: bool,
     shortcut_keys: Vec<String>,
@@ -541,6 +549,8 @@ impl TextInput {
             focus_handle,
             placeholder,
             search,
+            mono: false,
+            error: false,
             clear_name: SharedString::default(),
             clearable: search,
             shortcut_keys: Vec::new(),
@@ -577,6 +587,20 @@ impl TextInput {
         let mut this = self;
         this.core.set_value(&text.into());
         this
+    }
+
+    /// Моноширинный текст 13 вместо обычного 14: технические значения
+    /// (путь, правило), как поле с `mono` в egui-наборе.
+    pub fn mono(mut self, mono: bool) -> TextInput {
+        self.mono = mono;
+        self
+    }
+
+    /// Ошибка поля: рамка `danger` старше рамки фокуса, как поле с `error`
+    /// в egui-наборе. Текст ошибки под полем (`ErrorLine`) ставит вызывающий.
+    pub fn error(mut self, error: bool) -> TextInput {
+        self.error = error;
+        self
     }
 
     /// Кнопка очистки в поле (у поиска включена по умолчанию).
@@ -684,6 +708,38 @@ impl TextInput {
         cx: &mut Context<Self>,
     ) {
         self.name = name.into();
+        self.placeholder = placeholder.into();
+        cx.notify();
+    }
+
+    /// Моноширинный ли текст сейчас (после `.mono(..)`/`.set_mono(..)`).
+    pub fn is_mono(&self) -> bool {
+        self.mono
+    }
+
+    /// Ошибка ли поля сейчас (после `.error(..)`/`.set_error(..)`).
+    pub fn has_error(&self) -> bool {
+        self.error
+    }
+
+    /// Сменить моноширинность на ходу (текст и выделение не трогаются).
+    pub fn set_mono(&mut self, mono: bool, cx: &mut Context<Self>) {
+        if self.mono != mono {
+            self.mono = mono;
+            cx.notify();
+        }
+    }
+
+    /// Сменить ошибку поля на ходу: рамка `danger` старше фокуса.
+    pub fn set_error(&mut self, error: bool, cx: &mut Context<Self>) {
+        if self.error != error {
+            self.error = error;
+            cx.notify();
+        }
+    }
+
+    /// Сменить подсказку пустого поля на ходу (имя для диктора не трогается).
+    pub fn set_placeholder(&mut self, placeholder: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.placeholder = placeholder.into();
         cx.notify();
     }
@@ -871,6 +927,20 @@ fn col(color: gpui::Rgba) -> Hsla {
     color.into()
 }
 
+/// Рамка поля `(толщина, цвет)`: ошибка — 1 px `danger` и она старше фокуса
+/// (как рамка `text_field` с `error` в egui-наборе), фокус — 2 px
+/// `accent_text` (общее правило набора, см. шапку модуля), покой — 1 px
+/// `border`. Чистая функция: её проверяет тест без окна.
+pub(crate) fn field_border(palette: &Palette, focused: bool, error: bool) -> (f32, gpui::Rgba) {
+    if error {
+        (1.0, palette.danger)
+    } else if focused {
+        (sizes::FOCUS_RING_W, palette.accent_text)
+    } else {
+        (1.0, palette.border)
+    }
+}
+
 /// Прямоугольник одним цветом для выделения и каретки.
 fn paint_rect(window: &mut Window, bounds: Bounds<Pixels>, color: Hsla) {
     window.paint_quad(PaintQuad {
@@ -925,6 +995,8 @@ impl Render for TextInput {
         let caret_byte = self.core.caret();
         let display_text: SharedString = if text.is_empty() { self.placeholder.clone() } else { text.clone().into() };
         let text_color = if self.disabled { palette.faint } else { palette.text };
+        // Моноширинное поле — роль 13, обычное — основной текст 14.
+        let role: TextRole = if self.mono { TextRole::mono(13.0) } else { BODY };
         let paint_state = Rc::clone(&self.paint);
         let blink = Rc::new(Cell::new(0.0_f32));
         let paint_blink = Rc::clone(&blink);
@@ -936,14 +1008,14 @@ impl Render for TextInput {
                 let runs = if text.is_empty() {
                     vec![TextRun {
                         len: display_text.len(),
-                        font: BODY.font(),
+                        font: role.font(),
                         color: col(palette.faint),
                         ..Default::default()
                     }]
                 } else {
-                    shaped_runs(&text, &marked, BODY.font(), col(text_color))
+                    shaped_runs(&text, &marked, role.font(), col(text_color))
                 };
-                let line = window.text_system().shape_line(display_text.clone(), BODY.size_px(), &runs, None);
+                let line = window.text_system().shape_line(display_text.clone(), role.size_px(), &runs, None);
 
                 // Прокрутка за кареткой: сначала верхняя граница по длине,
                 // затем каретка обязана быть видна целиком.
@@ -1068,10 +1140,12 @@ impl Render for TextInput {
             .pr(sizes::px(PAD_RIGHT))
             .rounded(sizes::px(sizes::RADIUS_CONTROL))
             .bg(col(palette.field));
-        row = if focused {
-            row.border_2().border_color(col(palette.accent_text))
+        // Рамка: ошибка (1 px danger) старше фокуса (2 px accent_text).
+        let (border_w, border_c) = field_border(&palette, focused, self.error);
+        row = if border_w >= sizes::FOCUS_RING_W {
+            row.border_2().border_color(col(border_c))
         } else {
-            row.border_1().border_color(col(palette.border))
+            row.border_1().border_color(col(border_c))
         };
         row = row.role(Role::TextInput).aria_label(self.name.clone()).aria_value(aria_text);
         if !self.placeholder.is_empty() {

@@ -305,9 +305,11 @@ pub struct SurfaceSpec {
 }
 
 /// Кромка спокойной поверхности: середина между `border` и `border_strong`
-/// (`surface_border` в `surfaces_ext` egui-набора: `lerp_to_gamma(…, 0.5)`).
+/// в гамме (`lerp_to_gamma(…, 0.5)` в egui-наборе). Делегат в
+/// [`crate::surfaces::surface_border`] — единственная реализация в наборе,
+/// побайтовая середина здесь раньше расходилась с паритетной гамма-версией.
 pub fn surface_border(palette: &Palette) -> Rgba {
-    mix_half(palette.border, palette.border_strong)
+    crate::surfaces::surface_border(palette)
 }
 
 /// Плитка слота значка: тон спокойной поверхности, но в HC-палитре
@@ -315,12 +317,6 @@ pub fn surface_border(palette: &Palette) -> Rgba {
 /// (`tile_fill` в программе выбора).
 pub fn tile_fill(palette: &Palette) -> Rgba {
     if palette.border == palette.text { palette.raised } else { surface_border(palette) }
-}
-
-/// Середина двух цветов покомпонентно (альфа итоговой — максимум из двух,
-/// обе палитровые непрозрачны).
-fn mix_half(a: Rgba, b: Rgba) -> Rgba {
-    Rgba { r: (a.r + b.r) / 2.0, g: (a.g + b.g) / 2.0, b: (a.b + b.b) / 2.0, a: a.a.max(b.a) }
 }
 
 /// Поверхность строки по варианту, палитре и состоянию. Под курсором — как у
@@ -678,9 +674,17 @@ mod tests {
         for dark in [true, false] {
             let p = palette(dark);
             let mid = surface_border(&p);
-            assert_eq!(mid.r, (p.border.r + p.border_strong.r) / 2.0);
-            assert_eq!(mid.g, (p.border.g + p.border_strong.g) / 2.0);
-            assert_eq!(mid.b, (p.border.b + p.border_strong.b) / 2.0);
+            // Делегат в гамма-версию surfaces (паритет с egui lerp_to_gamma),
+            // а не побайтовая середина; значение — строго между краями.
+            assert_eq!(mid, crate::surfaces::surface_border(&p));
+            for (m, a, b) in [
+                (mid.r, p.border.r, p.border_strong.r),
+                (mid.g, p.border.g, p.border_strong.g),
+                (mid.b, p.border.b, p.border_strong.b),
+            ] {
+                let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+                assert!(m >= lo && m <= hi, "{m} not between {lo} and {hi}");
+            }
         }
     }
 

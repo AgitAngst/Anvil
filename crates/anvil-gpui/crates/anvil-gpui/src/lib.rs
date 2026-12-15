@@ -32,9 +32,11 @@ pub mod buttons;
 pub mod chips;
 pub mod choice;
 pub mod chrome;
+pub mod controls;
 pub mod dialog;
 pub mod family;
 pub mod fields;
+pub mod help;
 pub mod icons;
 pub mod input;
 pub mod kbd;
@@ -49,6 +51,7 @@ pub mod select;
 pub mod sizes;
 pub mod slider;
 pub mod split_button;
+pub mod surfaces;
 pub mod switch;
 pub mod taskbar;
 pub mod text;
@@ -78,9 +81,14 @@ pub use chrome::{
     About, AboutAction, AppInfo, AppMark, Brand, CommonSettings, CommonSettingsSection, SettingRow, SidePanel,
     StatusBar, TopBar,
 };
+pub use controls::{ErrorLine, EvenTabOption, EvenTabs, NamedTextField, TextAction, WarningLine};
 pub use dialog::{ConfirmDialog, Dialog, DialogState, PromptDialog, install_key_guard, prompt_text_ready};
 pub use family::{MARKS, Mark, mark_of, neutral};
 pub use fields::{FieldRow, HotkeyField, KeyHints, key_hints_name};
+pub use help::{
+    HelpItem, HelpPanel, help_item_of_focus, help_layout, help_move, help_panel_width, help_rows_height,
+    help_visible_rows,
+};
 pub use icons::Icon;
 pub use input::TextInput;
 pub use kbd::{Kbd, KbdCombo};
@@ -99,6 +107,7 @@ pub use rows_ext::{
 pub use select::{Select, SelectOption, focus_open_item};
 pub use slider::{Slider, SliderFill, SliderState};
 pub use split_button::{SplitActivation, SplitButton};
+pub use surfaces::{GroupSurface, InsetDivider, RowDivider, StatusSecondLine, SurfaceFrame, surface_border};
 pub use switch::{Switch, Toggle};
 pub use text::{Badge, CardTitle, Dot, Mono, Note, SectionLabel, Title};
 pub use toast::{ToastId, ToastLayer, Toasts};

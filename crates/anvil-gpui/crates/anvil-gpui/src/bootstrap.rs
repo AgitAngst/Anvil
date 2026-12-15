@@ -418,6 +418,9 @@ impl<V: gpui::Render + 'static> gpui::Render for KitRoot<V> {
         if self.activation.is_none() {
             self.activation = Some(cx.observe_window_activation(window, |_, window, cx| {
                 if window.is_window_active() {
+                    if std::env::var_os("ANVIL_GPUI_DEBUG").is_some() {
+                        eprintln!("apply_system_motion_now (window activated)");
+                    }
                     crate::motion::apply_system_motion_now(cx);
                     // Флаг контраста ОС могли поменять в другом окне: перечитать и перерисоваться,
                     // только если выбор контраста за ним следует.
