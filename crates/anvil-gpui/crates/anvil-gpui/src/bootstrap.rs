@@ -742,7 +742,28 @@ pub fn run_with<V>(
     V: gpui::Render + 'static,
 {
     gpui_platform::application().run(move |cx: &mut App| {
-        open_kit_window(cx, config, settings, make_view).detach_and_log_err(cx);
+        let opening = open_kit_window(cx, config, settings, make_view);
+        // Окно не открылось (ошибка платформы) или приложение осталось без
+        // окон — не висим фоновым процессом, который держит ресурсы (у
+        // Switcheroo — мьютекс единственного экземпляра): печатаем причину и
+        // выходим. Страховка через 6 с ловит и подвисшее создание окна.
+        cx.spawn(async move |cx| {
+            if let Err(error) = opening.await {
+                eprintln!("window: failed to open: {error}");
+                let _ = cx.update(|cx| cx.quit());
+                return;
+            }
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(6))
+                .await;
+            let _ = cx.update(|cx| {
+                if cx.windows().is_empty() {
+                    eprintln!("window: no windows left; quitting background application");
+                    cx.quit();
+                }
+            });
+        })
+        .detach();
     });
 }
 
