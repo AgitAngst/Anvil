@@ -68,8 +68,8 @@ pub mod window;
 pub use a11y::{FocusNext, FocusPrev, KitFocus, focus_ring, focus_ring_style};
 pub use appicon::{IconData, icon_data, rgba};
 pub use bootstrap::{
-    KitRoot, KitSettings, WindowConfig, current_palette, install, open_kit_window, run, run_default, run_with,
-    window_options,
+    CLIENT_TITLEBAR_H, KitRoot, KitSettings, WindowConfig, current_palette, install, open_kit_window, run, run_default,
+    run_with, window_options,
 };
 pub use buttons::{Button, IconButton};
 pub use chips::{

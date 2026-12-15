@@ -34,11 +34,15 @@
 //! ```
 
 use gpui::prelude::*;
-use gpui::{App, Context, Entity, SharedString, Subscription, Window, WindowBounds, WindowOptions, div};
+use gpui::{
+    App, Context, Div, ElementId, Entity, SharedString, Subscription, Window, WindowBounds, WindowControlArea,
+    WindowOptions, div, px,
+};
 
 use std::path::PathBuf;
 
 use crate::a11y::{FocusNext, FocusPrev, KitFocus};
+use crate::icons::Icon;
 use crate::lang::{Lang, system_language};
 use crate::motion::{apply_system_motion, set_reduced};
 use crate::palette::{Accent, AccentChoice, CustomAccent, Palette};
@@ -198,6 +202,32 @@ pub fn install(cx: &mut App, settings: &KitSettings) {
     }
 }
 
+/// Высота клиентской шапки окна при [`client_chrome`](WindowConfig::client_chrome)
+/// в логических px при масштабе 100 %: корень набора рисует её над содержимым
+/// и занимает ею верх клиентской области, поэтому окно под шапку программа
+/// запрашивает выше на `CLIENT_TITLEBAR_H × zoom` (иначе содержимое сожмётся
+/// на высоту шапки). Фактическая высота в рендере — она же, умноженная на
+/// масштаб из настроек ([`KitSettings::zoom`]).
+pub const CLIENT_TITLEBAR_H: f32 = 36.0;
+
+/// Кнопка клиентской шапки: ширина при 100 %.
+const TITLEBAR_BUTTON_W: f32 = 34.0;
+/// Кнопка клиентской шапки: высота при 100 % (по вертикали центрируется
+/// в [`CLIENT_TITLEBAR_H`], сверху и снизу остаётся по 5 px).
+const TITLEBAR_BUTTON_H: f32 = 26.0;
+/// Зазор между кнопками шапки при 100 %.
+const TITLEBAR_BUTTON_GAP: f32 = 3.0;
+/// Отступ после последней кнопки (крестика) до правого края окна при 100 %:
+/// крестик НЕ прижат к кромке окна, как нативные caption-кнопки.
+const TITLEBAR_RIGHT_PAD: f32 = 12.0;
+/// Отступ названия окна от левого края при 100 %.
+const TITLEBAR_LEFT_PAD: f32 = 12.0;
+/// Размер значка в кнопке шапки при 100 % ([`sizes::ICON_IN_CONTROL`]).
+const TITLEBAR_ICON: f32 = sizes::ICON_IN_CONTROL;
+/// Hover-фон кнопки закрытия: системный красный капитан-кнопок Windows
+/// (Fluent `#[E81123]`), в обеих темах; на нём — белый крестик.
+const TITLEBAR_CLOSE_HOVER: u32 = 0xE8_1123;
+
 /// Окно по умолчанию: заголовок и размеры набора (`1440×900`, минимум
 /// `1040×640` из [`sizes`]), центрированное, обычный заголовок окна.
 /// Размеры своей программы — поля структуры или `WindowConfig { width, .. }`.
@@ -247,6 +277,23 @@ pub struct WindowConfig {
     /// Можно ли тянуть рамку пользователю (`WindowOptions::is_resizable`);
     /// программный resize работает и при `false`.
     pub resizable: bool,
+    /// Своя (клиентская) шапка окна вместо нативной подписи ОС:
+    /// `TitlebarOptions.appears_transparent=true` убирает нативный заголовок
+    /// Windows (клиентская область — всё окно), а [`KitRoot`] рисует над
+    /// содержимым свою полосу высотой [`CLIENT_TITLEBAR_H`] (при масштабе —
+    /// × zoom): слева название окна и зона перетаскивания
+    /// (`WindowControlArea::Drag`, двойной щелчок разворачивает), справа
+    /// кнопки «свернуть»/«развернуть»/«закрыть» зонами
+    /// `Min`/`Max`/`Close` платформы (у не-`resizable` окна — только
+    /// крестик, отступом от правого края). Клик и наведение кнопки
+    /// обрабатывает сама платформа Windows по хитбоксам этих зон
+    /// (вне Windows поведение `appears_transparent` зависит от платформы
+    /// GPUI). Заголовок при этом обязателен как раньше: он идёт в имя
+    /// окна (WS title — «Switcheroo», FindWindow). Программе нужно самой
+    /// прибавить высоту шапки к запрашиваемым размерам окна (см.
+    /// [`CLIENT_TITLEBAR_H`]) — размеры конфига шапку не учитывают.
+    /// По умолчанию `false` — прежнее нативное окно.
+    pub client_chrome: bool,
     /// Фон корня окна вместо цвета палитры (ClearColor); полупрозрачный
     /// фон включает прозрачный `window_background` GPUI. `None` — палитра.
     pub background: Option<gpui::Rgba>,
@@ -272,6 +319,7 @@ impl Default for WindowConfig {
             skip_taskbar: false,
             icon_path: None,
             resizable: true,
+            client_chrome: false,
             background: None,
             zoom: Zoom::P100,
         }
@@ -341,7 +389,11 @@ impl WindowConfig {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(gpui::TitlebarOptions {
                 title: Some(self.title.clone()),
-                appears_transparent: false,
+                // Клиентская шапка: прозрачный заголовок платформы = нативной
+                // подписи нет (Windows: клиентская область — всё окно),
+                // рисует свою полосу KitRoot. Название окна при этом
+                // сохраняется (title выше) — это имя окна для ОС.
+                appears_transparent: self.client_chrome,
                 traffic_light_position: None,
             }),
             window_min_size: Some(self.effective_min_size()),
@@ -376,17 +428,33 @@ pub struct KitRoot<V: gpui::Render + 'static> {
     /// Последний применённый корнем масштаб (для `set_rem_size` один раз
     /// на смену, не каждый кадр).
     applied_zoom: Option<Zoom>,
+    /// Клиентская шапка из [`WindowConfig::client_chrome`]: название окна
+    /// и `resizable` (от него — набор кнопок); `None` — прежнее нативное окно.
+    client_chrome: Option<ClientChrome>,
+}
+
+/// Состояние клиентской шапки одного окна: что рисует [`KitRoot`].
+#[derive(Debug, Clone)]
+struct ClientChrome {
+    title: SharedString,
+    resizable: bool,
 }
 
 impl<V: gpui::Render + 'static> KitRoot<V> {
     pub fn new(inner: Entity<V>) -> KitRoot<V> {
-        KitRoot { inner, appearance: None, activation: None, background: None, applied_zoom: None }
+        KitRoot { inner, appearance: None, activation: None, background: None, applied_zoom: None, client_chrome: None }
     }
 
     /// Корень с фоном и стартовым масштабом из конфига окна
     /// (`open_kit_window` зовёт сам; вручную — своему окну).
     pub fn with_config(inner: Entity<V>, config: &WindowConfig) -> KitRoot<V> {
-        KitRoot { background: config.background, ..KitRoot::new(inner) }
+        KitRoot {
+            background: config.background,
+            client_chrome: config
+                .client_chrome
+                .then(|| ClientChrome { title: config.title.clone(), resizable: config.resizable }),
+            ..KitRoot::new(inner)
+        }
     }
 
     /// Вид потребителя внутри обёртки.
@@ -439,7 +507,7 @@ impl<V: gpui::Render + 'static> gpui::Render for KitRoot<V> {
             window.set_rem_size(settings.zoom.rem_px());
             self.applied_zoom = Some(settings.zoom);
         }
-        div()
+        let root = div()
             .flex()
             .flex_col()
             .size_full()
@@ -447,9 +515,170 @@ impl<V: gpui::Render + 'static> gpui::Render for KitRoot<V> {
             .font(typography::BODY.font())
             .text_size(typography::BODY.size_px())
             .on_action(cx.listener(Self::focus_next))
-            .on_action(cx.listener(Self::focus_prev))
-            .child(self.inner.clone())
+            .on_action(cx.listener(Self::focus_prev));
+        match &self.client_chrome {
+            // Прежнее окно: содержимое одно, как до клиентской шапки.
+            None => root.child(self.inner.clone()),
+            // Своя шапка сверху, содержимое — в оставшейся высоте (flex_1):
+            // размеры содержимого те же, что без шапки, окно программа
+            // запрашивает выше на высоту шапки (см. CLIENT_TITLEBAR_H).
+            Some(chrome) => {
+                let z = settings.zoom.factor();
+                root.child(client_titlebar(palette, window, chrome, z))
+                    .child(div().flex_1().min_h(px(0.0)).child(self.inner.clone()))
+            }
+        }
     }
+}
+
+/// Клиентская шапка окна: полоса [`CLIENT_TITLEBAR_H`] × `z` на фоне
+/// `surface` с нижней кромкой `border` 1 px. Слева — зона перетаскивания
+/// (`Drag`, двойной щелчок — развернуть) с названием окна, справа
+/// кнопки зонами управления платформы: «свернуть» и «развернуть/восстановить»
+/// только у `resizable`-окна, «закрыть» — всегда, с отступом
+/// [`TITLEBAR_RIGHT_PAD`] от правого края. Клик и наведение обрабатывает
+/// платформа (WM_NCHITTEST/WM_NCMOUSEMOVE по хитбоксам
+/// `window_control_area`): GPUI-слушателей у кнопок нет намеренно —
+/// с `on_click` клик перехватил бы вид, а не платформа.
+fn client_titlebar(palette: Palette, window: &Window, chrome: &ClientChrome, z: f32) -> Div {
+    // Зона перетаскивания на всю высоту полосы: название окна внутри неё —
+    // перетаскивание и двойной щелчок по названию ведут себя как по шапке.
+    let drag = div()
+        .id(ElementId::from("anvil-titlebar-drag"))
+        .window_control_area(WindowControlArea::Drag)
+        .flex_1()
+        .min_w(px(0.0))
+        .h_full()
+        .flex()
+        .items_center()
+        .pl(px(TITLEBAR_LEFT_PAD * z))
+        .child(
+            div()
+                .min_w(px(0.0))
+                .truncate()
+                .whitespace_nowrap()
+                .font(typography::semibold(12.5).font())
+                .text_size(px(12.5 * z))
+                .text_color(palette.text)
+                .child(chrome.title.clone()),
+        );
+
+    let close = chrome_button(
+        z,
+        "anvil-titlebar-close",
+        WindowControlArea::Close,
+        chrome_icon(Icon::Close, z, palette.weak),
+        chrome_icon(Icon::Close, z, gpui::Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }),
+        gpui::rgb(TITLEBAR_CLOSE_HOVER),
+        palette.danger_line(),
+    );
+    let mut buttons = div().flex().flex_row().items_center().flex_none().pr(px(TITLEBAR_RIGHT_PAD * z));
+    if chrome.resizable {
+        let min = chrome_button(
+            z,
+            "anvil-titlebar-min",
+            WindowControlArea::Min,
+            chrome_icon(Icon::Minus, z, palette.weak),
+            chrome_icon(Icon::Minus, z, palette.text),
+            palette.hover,
+            palette.raised,
+        );
+        let max = chrome_button(
+            z,
+            "anvil-titlebar-max",
+            WindowControlArea::Max,
+            maximize_glyph(palette.weak, palette.surface, z, window.is_maximized()),
+            maximize_glyph(palette.text, palette.hover, z, window.is_maximized()),
+            palette.hover,
+            palette.raised,
+        );
+        buttons = buttons
+            .child(min)
+            .child(div().w(px(TITLEBAR_BUTTON_GAP * z)).flex_none())
+            .child(max)
+            .child(div().w(px(TITLEBAR_BUTTON_GAP * z)).flex_none());
+    }
+    buttons = buttons.child(close);
+
+    div()
+        .w_full()
+        .h(px(CLIENT_TITLEBAR_H * z))
+        .flex_none()
+        .flex()
+        .flex_row()
+        .items_center()
+        .bg(palette.surface)
+        .border_b_1()
+        .border_color(palette.border)
+        .child(drag)
+        .child(buttons)
+}
+
+/// Значок кнопки шапки фиксированного размера ([`TITLEBAR_ICON`] × `z`).
+fn chrome_icon(icon: Icon, z: f32, color: gpui::Rgba) -> Div {
+    let size = px(TITLEBAR_ICON * z);
+    div().w(size).h(size).flex_none().child(icon.element(size, color))
+}
+
+/// Глиф «развернуть/восстановить»: квадрат 10×10 рамкой 1 px (при
+/// развёрнутом окне — два перекрывающихся квадрата: задний сверху справа
+/// залит фоном `back_bg`, чтобы скрыть кромки переднего под ним).
+/// Своей иконки-квадрата в наборе значков нет — рисуется рамками div.
+fn maximize_glyph(line: gpui::Rgba, back_bg: gpui::Rgba, z: f32, maximized: bool) -> Div {
+    if maximized {
+        let square = px(8.0 * z);
+        let frame = |bg: Option<gpui::Rgba>| {
+            let mut d = div().absolute().w(square).h(square).border_1().border_color(line);
+            if let Some(bg) = bg {
+                d = d.bg(bg);
+            }
+            d
+        };
+        div()
+            .relative()
+            .w(px(12.0 * z))
+            .h(px(12.0 * z))
+            .flex_none()
+            .child(frame(Some(back_bg)).top(px(0.0)).right(px(0.0)))
+            .child(frame(None).bottom(px(0.0)).left(px(0.0)))
+    } else {
+        div().w(px(10.0 * z)).h(px(10.0 * z)).flex_none().border_1().border_color(line)
+    }
+}
+
+/// Одна кнопка клиентской шапки: зона управления окном платформы
+/// (`window_control_area`: хитбокс создаётся самой зоной и hover-стилем,
+/// id — стабильный) с двумя слоями глифа (обычный и hover — поверх,
+/// проявление группой, как `IconButton` кита: цвет глифа стилем не
+/// перекрасить, canvas рисует цвет из рендера). Клика в виде нет:
+/// нажатие, отпускание и наведение ведёт платформа по hit-test зоны.
+fn chrome_button(
+    z: f32,
+    id: &'static str,
+    area: WindowControlArea,
+    glyph: Div,
+    glyph_hover: Div,
+    hover_bg: gpui::Rgba,
+    active_bg: gpui::Rgba,
+) -> gpui::Stateful<Div> {
+    let group = SharedString::from(format!("{id}-group"));
+    div()
+        .id(ElementId::from(id))
+        .group(group.clone())
+        .window_control_area(area)
+        .w(px(TITLEBAR_BUTTON_W * z))
+        .h(px(TITLEBAR_BUTTON_H * z))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(sizes::RADIUS_CONTROL * z))
+        .cursor_pointer()
+        .hover(move |style| style.bg(hover_bg))
+        .active(move |style| style.bg(active_bg))
+        .child(div().relative().flex_none().child(glyph).child(
+            div().absolute().inset_0().opacity(0.0).group_hover(group, |style| style.opacity(1.0)).child(glyph_hover),
+        ))
 }
 
 /// Открыть окно программы в уже запущенном приложении: [`install`] настроек,
@@ -574,6 +803,9 @@ mod tests {
         assert!(!config.skip_taskbar);
         assert!(config.icon_path.is_none());
         assert!(config.resizable);
+        // Клиентская шапка по умолчанию выключена: прежнее нативное окно.
+        assert!(!config.client_chrome);
+        assert_eq!(CLIENT_TITLEBAR_H, 36.0);
         assert!(config.background.is_none());
         assert_eq!(config.zoom, Zoom::P100);
     }
@@ -593,10 +825,12 @@ mod tests {
             always_on_top: true,
             skip_taskbar: true,
             resizable: false,
+            client_chrome: true,
             zoom: Zoom::P150,
             ..WindowConfig::default()
         };
         // Кламп — при 100 % (420 в пределах 320..560), потом масштаб 150 %.
+        assert!(config.client_chrome);
         assert_eq!(config.effective_size(), gpui::size(px(630.0), px(450.0)));
         assert_eq!(config.effective_min_size(), gpui::size(px(480.0), px(270.0)));
         let max = config.effective_max_size();

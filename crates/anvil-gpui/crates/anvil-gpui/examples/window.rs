@@ -277,6 +277,7 @@ fn main() {
         skip_taskbar: true,
         icon_path,
         resizable: false,
+        client_chrome: false,
         // Фиолетовый ClearColor корня: виден рамкой в 6 px вокруг содержимого.
         background: Some(anvil_gpui::gpui::Rgba { r: 0.35, g: 0.2, b: 0.65, a: 1.0 }),
         zoom: Zoom::P100,

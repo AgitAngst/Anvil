@@ -136,12 +136,23 @@ let config = WindowConfig {
     skip_taskbar: true,                   // без кнопки в панели задач
     icon_path: Some(PathBuf::from("app.ico")),
     resizable: false,
+    client_chrome: false,                   // своя шапка окна вместо нативной (§ ниже)
     background: Some(/* gpui::Rgba фона корня */),
     zoom: Zoom::P100,                     // стартовый масштаб размера окна
     ..WindowConfig::default()
 };
 run_with(config, settings, make_view);    // settings.zoom храните тем же
 ```
+
+Своя (клиентская) шапка окна — `client_chrome: true`: нативная подпись
+Windows убирается (`appears_transparent`, клиентская область — всё окно;
+название окна при этом сохраняется — это имя окна для ОС), а корень набора
+рисует полосу высотой `CLIENT_TITLEBAR_H` × zoom: слева название окна и
+зона перетаскивания (двойной щелчок разворачивает), справа кнопки
+«свернуть»/«развернуть»/«закрыть» (у `resizable: false` — только крестик,
+с отступом от правого края); клик и наведение ведут зоны управления
+платформы. Высоту шапки программа прибавляет к запрашиваемым размерам
+окна сама — поля `width`/`height` конфига её не учитывают.
 
 Оговорка про максимум: `max_width`/`max_height` ограничивают стартовый и
 программный размер (`effective_size`, `resize_to_fit_height`, `apply_zoom`),
