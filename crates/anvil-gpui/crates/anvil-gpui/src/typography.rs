@@ -94,6 +94,18 @@ impl Role {
     }
 }
 
+/// Имя полужирного семейства egui-набора (`theme::SEMIBOLD = "semibold"`) —
+/// алиас [`FONT_UI_SEMIBOLD`] для программ-мигрантов: в GPUI полужирность
+/// несёт вес роли ([`Role::semibold`]), а имя остаётся документальным.
+pub const SEMIBOLD: &str = FONT_UI_SEMIBOLD;
+
+/// Полужирная роль заданного размера — аналог `semibold(size) -> FontId`
+/// в `anvil-ui::theme`: там функция собирала `FontId` полужирным семейством,
+/// здесь — [`Role::semibold`], чей шрифт несёт `FontWeight::SEMIBOLD`.
+pub fn semibold(size: f32) -> Role {
+    Role::semibold(size)
+}
+
 /// Интерфейсный шрифт без размера: обычный или полужирный, с fallback-цепочкой.
 pub fn ui_font(semibold: bool) -> Font {
     let mut font = gpui::font(FONT_UI);
@@ -158,6 +170,15 @@ mod tests {
 
     fn owned(chain: &[&str]) -> Vec<String> {
         chain.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    /// Свободная `semibold(size)` из egui-набора: та же роль, что `Role::semibold`.
+    #[test]
+    fn free_semibold_matches_role() {
+        assert_eq!(SEMIBOLD, FONT_UI_SEMIBOLD);
+        assert_eq!(semibold(20.0), Role::semibold(20.0));
+        assert_eq!(semibold(20.0).weight(), FontWeight::SEMIBOLD);
+        assert_eq!(semibold(14.0).font().weight, FontWeight::SEMIBOLD);
     }
 
     /// Цепочки из констант доходят до `Font` ролей и хелперов без потерь.

@@ -18,12 +18,31 @@ pub const RADIUS_CARD: f32 = 10.0;
 /// Диалоги.
 pub const RADIUS_WINDOW: f32 = 12.0;
 
+/// Радиусы egui-набора (`theme::radius::{SMALL, CONTROL, CARD, WINDOW}`) —
+/// модуль-алиас на константы выше для программ-мигрантов; числа те же, тип
+/// `f32` (пиксели GPUI в отличие от `u8` egui).
+pub mod radius {
+    /// Клавиши, мелкие детали.
+    pub const SMALL: f32 = super::RADIUS_SMALL;
+    /// Кнопки, поля, сегменты, строки списка, пункты меню.
+    pub const CONTROL: f32 = super::RADIUS_CONTROL;
+    /// Карточки, баннеры, меню, уведомления.
+    pub const CARD: f32 = super::RADIUS_CARD;
+    /// Диалоги.
+    pub const WINDOW: f32 = super::RADIUS_WINDOW;
+}
+
 // Высоты.
 
 /// Шапка окна.
 pub const TOP_BAR_H: f32 = 56.0;
+/// Алиас [`TOP_BAR_H`] под имя egui-набора (`chrome::TOP_BAR`): программы-мигранты
+/// меняют только префикс модуля.
+pub const TOP_BAR: f32 = TOP_BAR_H;
 /// Строка состояния.
 pub const STATUS_BAR_H: f32 = 38.0;
+/// Алиас [`STATUS_BAR_H`] под имя egui-набора (`chrome::STATUS_BAR`).
+pub const STATUS_BAR: f32 = STATUS_BAR_H;
 /// Строка навигации.
 pub const NAV_BAR_H: f32 = 34.0;
 /// Кнопка, кнопка-значок, сегменты, пункт меню, выпадающий выбор.
@@ -32,6 +51,8 @@ pub const CONTROL_H: f32 = 30.0;
 pub const SEGMENT_STACKED_H: f32 = 26.0;
 /// Строка-переход (`nav_rows`).
 pub const NAV_ROW_H: f32 = 40.0;
+/// Алиас [`NAV_ROW_H`] под имя egui-набора (`widgets::NAV_ROW`).
+pub const NAV_ROW: f32 = NAV_ROW_H;
 /// Строка списка (Пульт, страница предмета, палитра).
 pub const LIST_ROW_H: f32 = 44.0;
 /// Ползунок: дорожка 4, ручка 14.
@@ -164,5 +185,16 @@ mod tests {
             assert!(v % 2.0 == 0.0, "размер {v} не кратен 2");
         }
         assert_eq!(px(30.0), gpui::px(30.0));
+    }
+
+    /// Имена egui-набора — алиасы тех же чисел, своего значения не заводят.
+    #[test]
+    fn egui_name_aliases_match() {
+        assert_eq!((TOP_BAR, STATUS_BAR, NAV_ROW), (TOP_BAR_H, STATUS_BAR_H, NAV_ROW_H));
+        assert_eq!(
+            (radius::SMALL, radius::CONTROL, radius::CARD, radius::WINDOW),
+            (RADIUS_SMALL, RADIUS_CONTROL, RADIUS_CARD, RADIUS_WINDOW)
+        );
+        assert_eq!((TOP_BAR, STATUS_BAR, NAV_ROW), (56.0, 38.0, 40.0));
     }
 }

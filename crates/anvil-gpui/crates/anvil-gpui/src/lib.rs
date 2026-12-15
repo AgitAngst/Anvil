@@ -79,8 +79,11 @@ pub use chips::{
 pub use choice::{Segmented, SegmentedOption, TabOption, Tabs};
 pub use chrome::{
     About, AboutAction, AppInfo, AppMark, Brand, CommonSettings, CommonSettingsSection, SettingRow, SidePanel,
-    StatusBar, TopBar,
+    StatusBar, TopBar, clear_color, clear_color_in, clear_color_of,
 };
+/// Высоты полос под именами egui-набора (`chrome::TOP_BAR`/`STATUS_BAR` там,
+/// `sizes::TOP_BAR_H`/`STATUS_BAR_H` здесь) — реэкспорт для программ-мигрантов.
+pub use chrome::{STATUS_BAR, TOP_BAR};
 pub use controls::{ErrorLine, EvenTabOption, EvenTabs, NamedTextField, TextAction, WarningLine};
 pub use dialog::{ConfirmDialog, Dialog, DialogState, PromptDialog, install_key_guard, prompt_text_ready};
 pub use family::{MARKS, Mark, mark_of, neutral};
@@ -92,12 +95,13 @@ pub use help::{
 pub use icons::Icon;
 pub use input::TextInput;
 pub use kbd::{Kbd, KbdCombo};
-pub use lang::{Lang, system_language, tr};
+pub use lang::{Lang, language, set_language, system_language, tr, tr_ctx};
 pub use menu::{Menu, MenuAlign, MenuEntry, MenuItem, MenuScrim, MenuState, focus_edge_item_scrolled, menu_width};
+pub use motion::MotionPref;
 pub use motion::widgets::{ChangedHighlight, Enter, LiveDot, ResultMark, Reveal, Shake, Skeleton, TypingDots};
 pub use palette::{
-    Accent, AccentChoice, CustomAccent, Palette, SystemColors, palette_override, set_palette_override,
-    system_high_contrast,
+    Accent, AccentChoice, CustomAccent, Palette, SystemColors, accent, choose, palette_override, set_accent,
+    set_palette_override, system_high_contrast,
 };
 pub use progress::{Progress, Spinner};
 pub use rows::{ListRow, NavItem, NavRowOption, NavRows};
@@ -114,6 +118,9 @@ pub use toast::{ToastId, ToastLayer, Toasts};
 pub use types::{
     ContrastChoice, Kind, ThemeChoice, ThemeKind, Tone, appearance_is_dark, observe_system_theme, system_dark,
 };
+/// Полужирная роль/семейство под именами egui-набора (`theme::semibold(size)`,
+/// `theme::SEMIBOLD`) — см. модуль [`typography`].
+pub use typography::{SEMIBOLD, semibold};
 pub use widgets_container::{Banner, Card, Divider, EmptyState, card_frame_style};
 pub use window::{
     WindowApplyError, Zoom, apply_initial, apply_zoom, clamp_size_f32, fit_height_size, resize_to_fit_height,

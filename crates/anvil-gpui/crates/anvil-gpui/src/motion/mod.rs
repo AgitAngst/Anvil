@@ -353,6 +353,56 @@ pub fn clear_reduced(cx: &mut gpui::App) {
     apply_system_motion_now(cx);
 }
 
+/// Флаг «анимация включена» с дешёвым перечитыванием — порт
+/// `motion::pref::MotionPref` из `anvil-ui`: флаг ОС читается при создании, при
+/// получении окном фокуса и не чаще раза в [`RECHECK`]. Предназначен для вида,
+/// который сам следит за фокусом своего окна; приложению целиком достаточно
+/// глобального [`apply_system_motion`] (та же троттлинг-логика в `MotionState`).
+/// Фокус передаёт вызывающий (`focused`): у `App` активного окна нет, в отличие
+/// от `egui::Context` в исходнике.
+#[derive(Debug, Clone)]
+pub struct MotionPref {
+    enabled: bool,
+    checked_at: Instant,
+    focused: bool,
+}
+
+impl MotionPref {
+    /// Создать с текущим системным флагом ([`animations_enabled`]).
+    pub fn new() -> MotionPref {
+        MotionPref { enabled: animations_enabled(), checked_at: Instant::now(), focused: true }
+    }
+
+    /// Флаг на этот кадр: `focused` — активно ли окно сейчас. Перечитает флаг
+    /// при возврате фокуса или если прошло не меньше [`RECHECK`], иначе отдаёт
+    /// последнее прочитанное значение.
+    pub fn enabled(&mut self, focused: bool) -> bool {
+        let gained = focused && !self.focused;
+        self.focused = focused;
+        if pref_recheck(gained, self.checked_at.elapsed()) {
+            self.enabled = animations_enabled();
+            self.checked_at = Instant::now();
+        }
+        self.enabled
+    }
+
+    /// Последнее прочитанное значение без перечитывания.
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+}
+
+impl Default for MotionPref {
+    fn default() -> MotionPref {
+        MotionPref::new()
+    }
+}
+
+/// Перечитать ли флаг: окно только что получило фокус или давно не смотрели.
+fn pref_recheck(focus_gained: bool, since: Duration) -> bool {
+    focus_gained || since >= RECHECK
+}
+
 /// Включено ли движение сейчас (системное и ручная настройка программы уже сведены
 /// GPUI в `App::reduce_motion` — отдельно их здесь не держим; ручная старше системной
 /// держится в [`MotionState`] через [`set_reduced`]/[`clear_reduced`], а не в GPUI).
@@ -716,6 +766,17 @@ mod tests {
     fn flag_is_readable() {
         // На машине разработчика — как в Windows; главное, что вызов не падает.
         let _ = animations_enabled();
+    }
+
+    /// Порт теста `anvil-ui::motion::pref`: перечитывание на фокусе и по времени.
+    #[test]
+    fn motion_pref_rechecks_on_focus_and_then() {
+        assert!(pref_recheck(true, Duration::ZERO), "вернулись в окно — могли поменять в «Параметрах»");
+        assert!(pref_recheck(false, RECHECK));
+        assert!(!pref_recheck(false, Duration::from_millis(100)), "не на каждом кадре");
+        let mut pref = MotionPref::new();
+        assert_eq!(pref.enabled(true), pref.is_enabled(), "свежесозданный флаг читается без перечитывания");
+        assert_eq!(MotionPref::default().is_enabled(), animations_enabled());
     }
 
     // ─── Драйвер ─────────────────────────────────────────────────────────────

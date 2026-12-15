@@ -1,8 +1,11 @@
 //! Язык интерфейса набора: словарь RU/EN собственных строк набора.
 //!
-//! Без egui: язык передаёт программа аргументом в [`tr`], набор его нигде не хранит.
-//! Стартовое значение программа берёт из [`system_language`] один раз при запуске,
-//! дальше переключает на ходу и хранит в состоянии вида.
+//! Основной путь — язык аргументом в [`tr`]: состояние вида программы его держит
+//! и переключает на ходу. Для программ-мигрантов с egui-набора есть глобалы
+//! [`set_language`]/[`language`]/[`tr_ctx`] с сигнатурами как там (`ctx` — `&App`):
+//! обе стороны живут на одних настройках приложения
+//! ([`KitSettings::language`](crate::bootstrap::KitSettings)), своего второго
+//! хранилища язык не заводит.
 //! Ключ перевода — русская строка; строки программы переводит сама программа.
 //! Словарь повторяет пары `crates/anvil-ui/src/lang.rs` (строки `chrome.rs` и `widgets.rs`
 //! набора) и фразы витрины. Самоназвания в выборе языка берутся из [`Lang::native_name`],
@@ -74,6 +77,26 @@ fn resolve_locales<'a>(locales: impl IntoIterator<Item = &'a str>) -> Lang {
         }
     }
     Lang::default()
+}
+
+/// Сообщить набору язык программы — аналог `set_language(ctx, ..)` в `anvil-ui`:
+/// пишется в настройки приложения, откуда его читают и [`language`], и рендеры
+/// через [`KitSettings::of`](crate::bootstrap::KitSettings::of).
+pub fn set_language(cx: &mut gpui::App, lang: Lang) {
+    crate::bootstrap::KitSettings::update(cx, |settings| settings.language = lang);
+}
+
+/// Текущий язык программы — аналог `language(ctx)` в `anvil-ui`: из настроек
+/// приложения; настройки не поставлены — язык системы ([`system_language`]),
+/// как значение по умолчанию `KitSettings`.
+pub fn language(cx: &gpui::App) -> Lang {
+    crate::bootstrap::KitSettings::of(cx).language
+}
+
+/// Перевести строку набора на текущий язык приложения — аналог `tr(ctx, ..)`
+/// в `anvil-ui`: [`language`] и [`tr`] одним вызовом.
+pub fn tr_ctx(cx: &gpui::App, ru: &'static str) -> &'static str {
+    tr(language(cx), ru)
 }
 
 /// Перевести строку набора на язык `lang`. Нет перевода — остаётся русская строка (ключ).
@@ -697,6 +720,22 @@ mod tests {
     #[test]
     fn system_language_is_supported() {
         assert!(matches!(system_language(), Lang::Ru | Lang::En));
+    }
+
+    /// Глобалы для программ-мигрантов с egui живёт на настройках приложения:
+    /// `set_language` пишет туда же, откуда читает `KitSettings::of`.
+    #[gpui::test]
+    fn language_globals_follow_kit_settings(cx: &mut gpui::TestAppContext) {
+        cx.update(|app| {
+            assert_eq!(language(app), system_language(), "без настроек — язык системы, как в anvil-ui");
+            set_language(app, Lang::En);
+            assert_eq!(language(app), Lang::En);
+            assert_eq!(crate::bootstrap::KitSettings::of(app).language, Lang::En);
+            assert_eq!(tr_ctx(app, "Отмена"), "Cancel");
+            set_language(app, Lang::Ru);
+            assert_eq!(tr_ctx(app, "Отмена"), "Отмена");
+            assert_eq!(tr_ctx(app, "нет такой строки"), "нет такой строки");
+        });
     }
 
     #[test]

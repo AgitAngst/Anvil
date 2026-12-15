@@ -98,6 +98,32 @@ use crate::text::{Note, SectionLabel};
 use crate::types::ThemeChoice;
 use crate::typography::{BODY, NOTE, Role as TextRole, SMALL};
 
+/// Высота шапки и строки состояния — имена egui-набора (`chrome::TOP_BAR` /
+/// `chrome::STATUS_BAR`): алиасы [`sizes::TOP_BAR_H`]/[`sizes::STATUS_BAR_H`],
+/// своего значения не заводят.
+pub const TOP_BAR: f32 = sizes::TOP_BAR_H;
+/// См. [`TOP_BAR`].
+pub const STATUS_BAR: f32 = sizes::STATUS_BAR_H;
+
+/// Цвет фона окна `[r, g, b, a]` (f32-каналы как есть) — аналог
+/// `clear_color(visuals, accent)` в `anvil-ui`: там цвет собирался из
+/// `Palette::new(dark, accent).bg`; здесь палитру передаёт вызывающий, а
+/// [`clear_color_of`] берёт её приложение/окно целиком.
+pub fn clear_color(palette: &Palette) -> [f32; 4] {
+    [palette.bg.r, palette.bg.g, palette.bg.b, palette.bg.a]
+}
+
+/// Фон окна сейчас для окна — аналог `clear_color_of(ctx)` в `anvil-ui`:
+/// `bg` палитры сейчас ([`Palette::of`], подмена старше настроек).
+pub fn clear_color_of(cx: &gpui::App, window: &Window) -> [f32; 4] {
+    clear_color(&Palette::of(cx, window))
+}
+
+/// Фон окна сейчас без окна ([`Palette::of_ctx`]).
+pub fn clear_color_in(cx: &gpui::App) -> [f32; 4] {
+    clear_color(&Palette::of_ctx(cx))
+}
+
 /// Цвет GPUI из канала палитры (как `col` в соседних модулях набора).
 fn col(color: gpui::Rgba) -> gpui::Hsla {
     color.into()
@@ -1067,6 +1093,16 @@ mod tests {
         let panel = SidePanel::new(palette(), "panel", "Панель");
         assert_eq!(panel.width, sizes::SIDE_PANEL_W, "панель по умолчанию шириной набора");
         assert_eq!(panel.effective_width(), 260.0);
+    }
+
+    /// `clear_color` — `bg` палитры каналами как есть; константы полос — алиасы sizes.
+    #[test]
+    fn clear_color_is_palette_bg() {
+        assert_eq!((TOP_BAR, STATUS_BAR), (56.0, 38.0));
+        for dark in [true, false] {
+            let p = Palette::new(dark, Accent::BLUE);
+            assert_eq!(clear_color(&p), [p.bg.r, p.bg.g, p.bg.b, p.bg.a], "dark {dark}");
+        }
     }
 
     /// Роли ориентиров: шапка — banner, строка состояния — contentinfo,

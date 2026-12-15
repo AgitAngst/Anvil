@@ -119,19 +119,11 @@ type CoreHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 // ─── Заливка и знак предмета ─────────────────────────────────────────────────
 
 /// Цвета знака предмета: заливка, значок и внутренняя кромка, если она нужна —
-/// то же, что `Palette::mark` в `anvil-ui` (`theme.rs`):
-/// `None` — нейтральный знак (`raised` / `text` / рамка `border_strong`),
-/// акцентный — `fill` / `on_fill` акцента, а у `AMBER` в светлой теме тёмная
-/// кромка `black 89/255` (янтарь на светлом фоне иначе не виден).
+/// делегат в [`Palette::mark`] (то же, что `Palette::mark` в `anvil-ui`:
+/// нейтральный знак, акцентный по свотчу, янтарю в светлой теме — кромка
+/// `black 89/255`).
 pub fn mark_colors(palette: &Palette, accent: Option<Accent>) -> (Rgba, Rgba, Option<Rgba>) {
-    match accent {
-        None => (palette.raised, palette.text, Some(palette.border_strong)),
-        Some(a) => {
-            let s = a.swatch(palette.dark);
-            let edge = (!palette.dark && a == Accent::AMBER).then(|| Rgba { r: 0.0, g: 0.0, b: 0.0, a: 89.0 / 255.0 });
-            (s.fill, s.on_fill, edge)
-        }
-    }
+    palette.mark(accent)
 }
 
 /// Скругление знака предмета: четверть стороны, округлённая до пикселя —

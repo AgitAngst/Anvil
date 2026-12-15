@@ -393,6 +393,29 @@ impl Palette {
             | mix(soft(color.b), chan(self.card.b) as f32))
     }
 
+    /// Рамка Danger-кнопки: красный наполовину (`danger.gamma_multiply(0.5)` в `anvil-ui`):
+    /// цветные каналы ×0.5, прозрачность не трогаем — как `dim` в `buttons`.
+    pub fn danger_line(&self) -> Rgba {
+        Rgba { r: self.danger.r * 0.5, g: self.danger.g * 0.5, b: self.danger.b * 0.5, a: self.danger.a }
+    }
+
+    /// Цвета знака предмета: заливка, значок и внутренняя кромка, если она нужна —
+    /// то же, что `Palette::mark` в `anvil-ui` (`theme.rs`):
+    /// `None` — нейтральный знак (`raised` / `text` / рамка `border_strong`),
+    /// акцентный — `fill` / `on_fill` акцента, а у `AMBER` в светлой теме тёмная
+    /// кромка `black 89/255` (янтарь на светлом фоне иначе не виден).
+    /// [`chips::mark_colors`](crate::chips::mark_colors) — делегат в этот метод.
+    pub fn mark(&self, accent: Option<Accent>) -> (Rgba, Rgba, Option<Rgba>) {
+        match accent {
+            None => (self.raised, self.text, Some(self.border_strong)),
+            Some(a) => {
+                let s = a.swatch(self.dark);
+                let edge = (!self.dark && a == Accent::AMBER).then(|| Rgba { r: 0.0, g: 0.0, b: 0.0, a: 89.0 / 255.0 });
+                (s.fill, s.on_fill, edge)
+            }
+        }
+    }
+
     /// Тень всплывающего слоя — та же, что `popup_shadow()` в `anvil-ui` и в
     /// `docs/STYLE.md`: сдвиг вниз 8, размытие 24, распространения нет, чёрный
     /// с прозрачностью 200/255 в тёмной теме и 70/255 в светлой. Производная
@@ -648,6 +671,55 @@ pub fn with_palette_override(base: Palette, over: Option<Palette>) -> Palette {
     over.unwrap_or(base)
 }
 
+impl Palette {
+    /// Палитра окна сейчас — аналог `Palette::of(ui)` в `anvil-ui`: палитра
+    /// настроек приложения с подменой ([`set_palette_override`]) старше неё.
+    /// Окно нужно рядом с `App` (тема окна), поэтому сигнатура — `(cx, window)`,
+    /// как у [`current_palette`](crate::bootstrap::current_palette), в которую
+    /// метод и делегирует.
+    pub fn of(cx: &gpui::App, window: &gpui::Window) -> Palette {
+        crate::bootstrap::current_palette(cx, window)
+    }
+
+    /// Палитра приложения сейчас без окна — аналог `Palette::of_ctx(ctx)` в
+    /// `anvil-ui`: настройки приложения ([`KitSettings::palette_in`](crate::bootstrap::KitSettings::palette_in))
+    /// с подменой старше настроек. Системную тему спрашивает у платформы;
+    /// в рендере дешевле [`Palette::of`].
+    pub fn of_ctx(cx: &gpui::App) -> Palette {
+        crate::bootstrap::KitSettings::of(cx).palette_in(cx)
+    }
+}
+
+/// Текущий акцент программы — аналог `accent(ctx)` в `anvil-ui`: акцент
+/// настроек приложения ([`KitSettings::accent_value`](crate::bootstrap::KitSettings::accent_value));
+/// настройки не поставлены — `BLUE`, как запасной акцент egui-набора.
+pub fn accent(cx: &gpui::App) -> Accent {
+    crate::bootstrap::KitSettings::of(cx).accent_value()
+}
+
+/// Сменить акцент на ходу — аналог `set_accent(ctx, ..)` в `anvil-ui`: пресет
+/// набора ставится выбором ([`AccentChoice`]) и снимает произвольный акцент,
+/// акцент вне шести пресетов едет как [`CustomAccent`] из своих заливок
+/// (имя при этом становится `"Custom"`, заливки не меняются).
+pub fn set_accent(cx: &mut gpui::App, accent: Accent) {
+    crate::bootstrap::KitSettings::update(cx, |settings| match accent.choice() {
+        Some(choice) => {
+            settings.accent = choice;
+            settings.custom_accent = None;
+        }
+        None => {
+            settings.custom_accent = Some(CustomAccent::from_hex(hex_of(accent.dark.fill), hex_of(accent.light.fill)));
+        }
+    });
+}
+
+/// Переключить тему настроек приложения — аналог `choose(ctx, ..)` в `anvil-ui`:
+/// тема пишется в настройки ([`KitSettings::theme`](crate::bootstrap::KitSettings)),
+/// рендер перекрашивается по [`Palette::of`]/[`Palette::of_ctx`] на следующем кадре.
+pub fn choose(cx: &mut gpui::App, choice: crate::types::ThemeChoice) {
+    crate::bootstrap::KitSettings::update(cx, |settings| settings.theme = choice);
+}
+
 /// Полупрозрачное `top` поверх непрозрачного `under` — каким его видит глаз.
 pub fn over(top: Rgba, under: Rgba) -> Rgba {
     let rest = 1.0 - top.a;
@@ -893,6 +965,68 @@ mod tests {
             failures.extend(accent_failures(&Palette::high_contrast_from(foreign, dark), "foreign"));
         }
         assert!(failures.is_empty(), "высокий контраст ниже 4.5:1:\n{}", failures.join("\n"));
+    }
+
+    /// `danger_line` и `mark` — паритет с `anvil-ui::theme`: рамка Danger —
+    /// красный ×0.5 по каналам; нейтральный знак и янтарная кромка в светлой теме.
+    #[test]
+    fn danger_line_and_mark_match_egui_kit() {
+        for dark in [true, false] {
+            let p = Palette::new(dark, Accent::BLUE);
+            let line = p.danger_line();
+            assert!(
+                (line.r - p.danger.r * 0.5).abs() < 1e-6
+                    && (line.g - p.danger.g * 0.5).abs() < 1e-6
+                    && (line.b - p.danger.b * 0.5).abs() < 1e-6
+                    && (line.a - p.danger.a).abs() < 1e-6,
+                "dark {dark}: каналы ×0.5, прозрачность прежняя"
+            );
+            assert_eq!(p.mark(None), (p.raised, p.text, Some(p.border_strong)), "dark {dark}");
+            let violet = p.mark(Some(Accent::VIOLET));
+            assert_eq!(violet, (Accent::VIOLET.swatch(dark).fill, Accent::VIOLET.swatch(dark).on_fill, None));
+            let amber = p.mark(Some(Accent::AMBER));
+            if dark {
+                assert_eq!(amber.2, None, "в тёмной теме янтарной кромки нет");
+            } else {
+                let edge = amber.2.expect("у янтаря в светлой теме есть кромка");
+                assert_eq!((edge.r, edge.g, edge.b), (0.0, 0.0, 0.0));
+                assert!(((edge.a * 255.0).round() as u32) == 89, "кромка — black 89/255");
+            }
+        }
+        // chips::mark_colors — тот же расчёт одним делегатом в Palette::mark.
+        let p = Palette::new(false, Accent::BLUE);
+        assert_eq!(crate::chips::mark_colors(&p, Some(Accent::TEAL)), p.mark(Some(Accent::TEAL)));
+    }
+
+    /// Глобалы для программ-мигрантов с egui: `accent`/`set_accent`/`choose` и
+    /// `Palette::of_ctx` живут на тех же настройках приложения, подмена старше.
+    #[gpui::test]
+    fn accent_theme_and_palette_globals_follow_settings(cx: &mut gpui::TestAppContext) {
+        cx.update(|app| {
+            assert_eq!(accent(app), Accent::BLUE, "без настроек — запасной синий, как в anvil-ui");
+            set_accent(app, Accent::AMBER);
+            assert_eq!(accent(app), Accent::AMBER);
+            assert_eq!(crate::bootstrap::KitSettings::of(app).accent, AccentChoice::Amber);
+            assert_eq!(crate::bootstrap::KitSettings::of(app).custom_accent, None);
+            // Акцент вне пресетов едет произвольным, заливки сохраняются.
+            set_accent(app, Accent::MAGENTA);
+            assert_eq!(crate::bootstrap::KitSettings::of(app).custom_accent, Some(CustomAccent::magenta()));
+            assert_eq!(hex_of(accent(app).dark.fill), 0xFF00FF);
+            assert_eq!(hex_of(accent(app).light.fill), 0xC000C0);
+            choose(app, crate::types::ThemeChoice::Dark);
+            assert_eq!(crate::bootstrap::KitSettings::of(app).theme, crate::types::ThemeChoice::Dark);
+            // Подмена палитры старше настроек и в Palette::of_ctx.
+            let custom = Palette { bg: rgb(0x010203), ..Palette::new(true, Accent::BLUE) };
+            set_palette_override(app, Some(custom));
+            assert_eq!(hex_of(Palette::of_ctx(app).bg), 0x010203);
+            set_palette_override(app, None);
+            let via_of_ctx = Palette::of_ctx(app);
+            let via_settings = crate::bootstrap::KitSettings::of(app).palette_in(app);
+            assert_eq!(
+                (via_of_ctx.dark, hex_of(via_of_ctx.bg), hex_of(via_of_ctx.accent)),
+                (via_settings.dark, hex_of(via_settings.bg), hex_of(via_settings.accent))
+            );
+        });
     }
 
     #[test]

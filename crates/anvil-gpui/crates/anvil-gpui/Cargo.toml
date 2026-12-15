@@ -39,6 +39,10 @@ gpui_platform = { version = "=0.3.0", default-features = false, features = ["fon
 serde = { version = "1", features = ["derive"], optional = true }
 smallvec = { version = "=1.16.6", optional = true }
 
+[[bench]]
+name = "kit_parity"
+harness = false
+
 [dev-dependencies]
 # Тест-харнесс GPUI (TestAppContext) виден downstream только с этой фичей;
 # в обычных сборках она выключена.
