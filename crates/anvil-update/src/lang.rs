@@ -1,15 +1,13 @@
 //! Строки баннера обновления на языке программы (`anvil_ui::lang`). Ключ — русская строка.
 
+use anvil_ui::lang::Dict;
 use eframe::egui;
 
 pub fn tr(ctx: &egui::Context, ru: &'static str) -> &'static str {
-    match anvil_ui::lang::language(ctx) {
-        anvil_ui::Lang::Ru => ru,
-        anvil_ui::Lang::En => DICTIONARY.iter().find(|(key, _)| *key == ru).map_or(ru, |(_, en)| en),
-    }
+    DICTIONARY.tr(anvil_ui::lang::language(ctx), ru)
 }
 
-const DICTIONARY: &[(&str, &str)] = &[
+const DICTIONARY: Dict = Dict::new(&[
     ("Вышла", "Available:"),
     ("сейчас", "you have"),
     ("Обновить", "Update"),
@@ -37,7 +35,7 @@ const DICTIONARY: &[(&str, &str)] = &[
         "There is no archive for this system — only the release page.",
     ),
     ("МБ", "MB"),
-];
+]);
 
 #[cfg(test)]
 mod tests {
@@ -56,10 +54,15 @@ mod tests {
             let Some(comma) = rest.find(',') else { continue };
             let Some(body) = rest[comma + 1..].trim_start().strip_prefix('"') else { continue };
             let key = &body[..body.find('"').unwrap()];
-            if !DICTIONARY.iter().any(|(k, _)| *k == key) {
+            if DICTIONARY.english(key).is_none() {
                 missing.push(key.to_owned());
             }
         }
         assert!(missing.is_empty(), "нет перевода: {missing:?}");
+    }
+
+    #[test]
+    fn dictionary_is_clean() {
+        assert!(DICTIONARY.problems().is_empty(), "{:?}", DICTIONARY.problems());
     }
 }
