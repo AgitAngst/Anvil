@@ -1025,7 +1025,15 @@ impl RenderOnce for Dialog {
                 if let Some(handle) = &close_focus {
                     button = button.focus(handle.clone());
                 }
-                Some(button.into_any_element())
+                // Правый отступ кнопки закрытия — как поле панели слева (20):
+                // у обычного диалога поле справа 12, и крестик выглядел
+                // прижатым к кромке панели (замечание владельца 15.12.2026).
+                Some(
+                    div()
+                        .pr(sizes::px(8.0))
+                        .child(button)
+                        .into_any_element(),
+                )
             }
             _ => None,
         };
