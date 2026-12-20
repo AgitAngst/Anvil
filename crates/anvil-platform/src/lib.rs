@@ -278,6 +278,20 @@ pub fn activate_window(pid: u32) -> bool {
     backend::activate_window(pid)
 }
 
+/// Спрятать окно по его сырому обработчику (`HWND` на Windows, как `isize`):
+/// окно уходит с экрана и с панели задач, процесс и его фоновая работа живут.
+/// `false` — окна нет (нулевой или чужой обработчик) или платформа не поддерживает;
+/// вызывающая сторона не должна считать окно спрятанным.
+pub fn hide_window(hwnd: isize) -> bool {
+    backend::hide_window(hwnd)
+}
+
+/// Показать окно по его сырому обработчику: свёрнутое разворачивается.
+/// `false` — окна нет или платформа не поддерживает.
+pub fn show_window(hwnd: isize) -> bool {
+    backend::show_window(hwnd)
+}
+
 /// Открыть папку в проводнике / файловом менеджере. Запускается отдельно и не ждётся.
 pub fn open_folder(path: &Path) -> Result<(), String> {
     backend::open_folder(path)
