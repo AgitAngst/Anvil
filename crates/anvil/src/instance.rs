@@ -3,13 +3,15 @@
 //! выходит. После обновления новая версия ждёт, пока прежняя закроется.
 //!
 //! Имена объектов — по пути к `anvil.toml`: переносной Anvil и установленный друг другу не мешают.
-//! Системную часть (мьютекс и событие «покажись») выполняет `anvil-platform`; здесь — префикс
-//! приложения и мост в канал трея.
+//! Владение — общее с GPUI: оба идут через `anvil_core::profile` (тот же префикс, что раньше,
+//! ключ от канонического пути); здесь — прежняя обёртка `Claim` и мост в канал трея.
 
 use std::path::Path;
 #[cfg(windows)]
 use std::sync::mpsc::Sender;
 
+/// Тот же префикс, что в `anvil_core::profile`: старая и новая сборки узнают друг друга.
+/// Нужен только тесту формата имени ниже; само владение префикс не передаёт.
 const PREFIX: &str = "AgitAngst.Anvil";
 
 /// Имя для объектов Windows: одно на файл настроек. Формат задаёт `anvil-platform` и не меняется.
@@ -43,14 +45,22 @@ impl From<anvil_platform::InstanceClaim> for Claim {
 }
 
 /// Занять место. Если прежний закрывается (перезапуск после обновления), подождать его до 5 с.
+/// Ошибка владения — не `Fresh`: второй владелец не поднимается, процесс выходит, как при
+/// живом старшем (`Taken`), а причина уходит в журнал.
 pub fn claim(config: &Path) -> Claim {
-    anvil_platform::claim_instance(PREFIX, config).into()
+    match anvil_core::profile::claim_anvil_profile(config) {
+        Ok(claim) => claim.into(),
+        Err(error) => {
+            eprintln!("instance: {error}");
+            Claim::Taken
+        }
+    }
 }
 
 /// Ждать, пока второй запуск попросит показаться; тогда — `Show` в канал трея и разбудить окно.
 #[cfg(windows)]
 pub fn listen(config: &Path, tx: Sender<crate::tray::Request>, wake: crate::wake::Wake) {
-    anvil_platform::listen_show(PREFIX, config, move || {
+    anvil_core::profile::listen_anvil_profile(config, move || {
         let shown = tx.send(crate::tray::Request::Show).is_ok();
         if shown {
             wake();

@@ -33,9 +33,10 @@ pub(super) fn set(_: &str, _: &str, _: bool) -> Result<(), String> {
     Err("autostart is Windows only".to_owned())
 }
 
-pub(super) fn claim_instance(_prefix: &str, _config: &Path) -> crate::InstanceClaim {
-    // Единственность не поддерживается — каждый запуск считает себя первым, как раньше.
-    crate::InstanceClaim::Fresh
+pub(super) fn claim_instance(_prefix: &str, _config: &Path) -> Result<crate::InstanceClaim, String> {
+    // Единственность не поддерживается — каждый запуск считает себя первым, как раньше:
+    // прежняя переносимость egui сохранена, обещание единственного владельца здесь не даётся.
+    Ok(crate::InstanceClaim::Fresh)
 }
 
 pub(super) fn listen_show(_prefix: &str, _config: &Path, _on_show: impl FnMut() -> bool + Send + 'static) {
@@ -118,7 +119,7 @@ mod tests {
     fn unsupported_never_claims_taken_or_listens_or_activates() {
         // Один и тот же путь — тем более разные: заглушка всегда «первый запуск».
         for config in [Path::new("anvil.toml"), Path::new("other/anvil.toml")] {
-            assert_eq!(claim_instance("Example.App", config), crate::InstanceClaim::Fresh);
+            assert_eq!(claim_instance("Example.App", config), Ok(crate::InstanceClaim::Fresh));
         }
         let called = Arc::new(AtomicBool::new(false));
         let seen = called.clone();

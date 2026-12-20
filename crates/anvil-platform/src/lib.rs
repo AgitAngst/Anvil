@@ -1,6 +1,8 @@
 //! Системные интеграции. Имена приложений и политика уведомлений остаются у вызывающей стороны.
 
 use std::path::Path;
+#[cfg(any(windows, test))]
+use std::path::PathBuf;
 
 #[cfg(feature = "credentials")]
 pub mod credentials;
@@ -161,6 +163,72 @@ impl Autostart {
     }
 }
 
+/// Канонический путь профиля для ключа экземпляра: один файл — один путь, как бы его ни написали.
+/// Файл или его папка канонизируются (симлинки, соединительные точки, короткие имена 8.3,
+/// относительный путь и `.`/`..` разрешаются файловой системой); файла ещё может не быть —
+/// тогда канонизируется папка. Не существует и папка — лексический абсолютный путь без обращений
+/// к ФС: относительный и абсолютный варианты одного запуска всё равно совпадут. Префикс
+/// `\\?\` убирается, чтобы обычный абсолютный путь хэшировался так же, как прежний egui
+/// (иначе старая и новая сборки не узнали бы друг друга).
+#[cfg(any(windows, test))]
+#[allow(dead_code)]
+pub(crate) fn canonical_profile_path(config: &Path) -> PathBuf {
+    if let Ok(path) = std::fs::canonicalize(config) {
+        return strip_verbatim(path);
+    }
+    if let Some(name) = config.file_name() {
+        if let Some(parent) = config.parent() {
+            if !parent.as_os_str().is_empty() {
+                if let Ok(parent) = std::fs::canonicalize(parent) {
+                    return strip_verbatim(parent.join(name));
+                }
+            }
+        }
+    }
+    strip_verbatim(lexical_absolute_path(config))
+}
+
+/// Лексический абсолютный путь: относительный — от текущего каталога, `.` и `..` свёрнуты
+/// без касания файловой системы (запасной путь, когда канонизировать нечего).
+#[cfg(any(windows, test))]
+#[allow(dead_code)]
+fn lexical_absolute_path(config: &Path) -> PathBuf {
+    let absolute = if config.is_absolute() {
+        config.to_path_buf()
+    } else {
+        std::env::current_dir().unwrap_or_default().join(config)
+    };
+    let mut normalized = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                normalized.pop();
+            }
+            component => normalized.push(component.as_os_str()),
+        }
+    }
+    normalized
+}
+
+/// Убрать префикс расширенной длины `\\?\` (и `\\?\UNC\` → `\\`), который добавляет
+/// `canonicalize` на Windows: для обычного пути строка не должна отличаться от прежней.
+#[cfg(any(windows, test))]
+#[allow(dead_code)]
+fn strip_verbatim(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let text = path.to_string_lossy();
+        if let Some(rest) = text.strip_prefix("\\\\?\\UNC\\") {
+            return PathBuf::from(format!("\\\\{rest}"));
+        }
+        if let Some(rest) = text.strip_prefix("\\\\?\\") {
+            return PathBuf::from(rest);
+        }
+    }
+    path
+}
+
 /// Имя объекта на один файл настроек: короткая устойчивая сводка от пути в нижнем регистре.
 /// Префикс (имя приложения) задаёт вызывающая сторона; формат не меняется между версиями,
 /// поэтому старая и новая сборки узнают друг друга. Одинаковый путь в разном регистре — одно имя.
@@ -187,10 +255,14 @@ pub enum InstanceClaim {
     Taken,
 }
 
-/// Занять место единственного экземпляра с именем от `config`. Если прежний закрывается
-/// (перезапуск после обновления), подождать его до 5 с. На неподдерживаемых ОС всегда `Fresh`:
-/// единственность там не гарантируется, как и раньше.
-pub fn claim_instance(prefix: &str, config: &Path) -> InstanceClaim {
+/// Занять место единственного экземпляра с именем от `config`. Ключ строится от
+/// канонического пути (см. `canonical_profile_path`), поэтому относительный путь, алиасы
+/// и другой регистр того же файла дают тот же экземпляр, а для обычного абсолютного пути
+/// имя совпадает с прежним egui. Если прежний закрывается (перезапуск после обновления),
+/// подождать его до 5 с. Ошибка создания объектов или ожидания — `Err`, а не молчаливый
+/// `Fresh`: вызывающая сторона не должна поднимать второго владельца. На неподдерживаемых
+/// ОС всегда `Ok(Fresh)`: единственность там не гарантируется, как и раньше.
+pub fn claim_instance(prefix: &str, config: &Path) -> Result<InstanceClaim, String> {
     backend::claim_instance(prefix, config)
 }
 
@@ -255,6 +327,49 @@ mod tests {
     #[should_panic]
     fn empty_prefix_is_rejected() {
         let _ = instance_name("", Path::new("anvil.toml"), "instance");
+    }
+
+    #[test]
+    fn profile_paths_unify_alias_spellings() {
+        // Файла ещё нет: канонизируется папка (она существует вместе с вложенной для `..`).
+        let nanos = std::time::SystemTime::now().elapsed().unwrap_or_default().as_nanos();
+        let dir = std::env::temp_dir().join(format!("anvil-profile-path-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let plain = dir.join("anvil.toml");
+        let dotted = dir.join(".").join("anvil.toml");
+        let nested = dir.join("sub").join("..").join("anvil.toml");
+        let upper = PathBuf::from(plain.to_string_lossy().to_uppercase());
+        let canonical = canonical_profile_path(&plain);
+        assert_eq!(canonical_profile_path(&dotted), canonical);
+        assert_eq!(canonical_profile_path(&nested), canonical);
+        // Регистр: путь может отличаться написанием, имя объекта — нет (хэш в нижнем регистре).
+        assert_eq!(
+            instance_name("AgitAngst.Anvil", &canonical_profile_path(&upper), "instance"),
+            instance_name("AgitAngst.Anvil", &canonical, "instance")
+        );
+        // Относительное имя — тот же файл, что абсолютное от текущего каталога.
+        let relative = Path::new("anvil.toml");
+        let from_cwd = std::env::current_dir().unwrap().join("anvil.toml");
+        assert_eq!(canonical_profile_path(relative), canonical_profile_path(&from_cwd));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn verbatim_prefix_is_stripped() {
+        // Канонизация Windows добавляет `\\?\`; ключ обязан остаться прежним.
+        assert_eq!(
+            strip_verbatim(PathBuf::from(r"\\?\C:\Users\me\anvil.toml")),
+            PathBuf::from(r"C:\Users\me\anvil.toml")
+        );
+        assert_eq!(
+            strip_verbatim(PathBuf::from(r"\\?\UNC\server\share\anvil.toml")),
+            PathBuf::from(r"\\server\share\anvil.toml")
+        );
+        assert_eq!(
+            strip_verbatim(PathBuf::from(r"C:\Users\me\anvil.toml")),
+            PathBuf::from(r"C:\Users\me\anvil.toml")
+        );
     }
 
     #[test]
