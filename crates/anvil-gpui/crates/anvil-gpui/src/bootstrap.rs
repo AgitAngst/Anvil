@@ -750,13 +750,11 @@ pub fn run_with<V>(
         cx.spawn(async move |cx| {
             if let Err(error) = opening.await {
                 eprintln!("window: failed to open: {error}");
-                let _ = cx.update(|cx| cx.quit());
+                cx.update(|cx| cx.quit());
                 return;
             }
-            cx.background_executor()
-                .timer(std::time::Duration::from_secs(6))
-                .await;
-            let _ = cx.update(|cx| {
+            cx.background_executor().timer(std::time::Duration::from_secs(6)).await;
+            cx.update(|cx| {
                 if cx.windows().is_empty() {
                     eprintln!("window: no windows left; quitting background application");
                     cx.quit();

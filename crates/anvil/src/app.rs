@@ -2309,7 +2309,9 @@ impl App {
     fn apply_run(&mut self, event: crate::runs::Event) {
         match event {
             crate::runs::Event::Started(run) => {
-                self.history.apply_started(record_of(&run));
+                if !self.history.apply_started(record_of(&run)) {
+                    return;
+                }
                 self.runs.push(*run);
             }
             crate::runs::Event::Exited { id, code, at } => {
@@ -2383,25 +2385,32 @@ impl App {
             }
             jobs::Event::Started(id) => {
                 // Повторный или запоздалый после конца старт время и журнал не трогает.
-                if let Some(job) = self.job_mut(id) {
-                    if job.started.is_none() && job.finished.is_none() {
-                        job.started = Some(Instant::now());
-                        self.log_job = Some(id);
-                    }
+                if let Some(job) = self.job_mut(id)
+                    && job.started.is_none()
+                    && job.finished.is_none()
+                {
+                    job.started = Some(Instant::now());
+                    self.log_job = Some(id);
                 }
             }
             jobs::Event::Lines(id, lines) => {
-                if let Some(job) = self.job_mut(id) && job.finished.is_none() {
+                if let Some(job) = self.job_mut(id)
+                    && job.finished.is_none()
+                {
                     job.lines.extend(lines);
                 }
             }
             jobs::Event::Units(id, units) => {
-                if let Some(job) = self.job_mut(id) && job.finished.is_none() {
+                if let Some(job) = self.job_mut(id)
+                    && job.finished.is_none()
+                {
                     job.units = units;
                 }
             }
             jobs::Event::Diag(id, diag) => {
-                if let Some(job) = self.job_mut(id) && job.finished.is_none() {
+                if let Some(job) = self.job_mut(id)
+                    && job.finished.is_none()
+                {
                     job.diags.push(diag);
                 }
             }

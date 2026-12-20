@@ -67,7 +67,24 @@ fn menu_open() -> bool {
 }
 
 #[cfg(all(windows, feature = "tray"))]
+type Handler = dyn Fn(TrayEvent) + Send + Sync;
+
+// Обработчики tray-icon глобальны и устанавливаются только один раз. Слабая
+// ссылка позволяет пересоздать значок, не удерживая канал закрытого окна.
+#[cfg(all(windows, feature = "tray"))]
+static ACTIVE: std::sync::Mutex<Option<std::sync::Weak<Handler>>> = std::sync::Mutex::new(None);
+
+#[cfg(all(windows, feature = "tray"))]
+fn dispatch(event: TrayEvent) {
+    let handler = ACTIVE.lock().ok().and_then(|slot| slot.as_ref()?.upgrade());
+    if let Some(handler) = handler {
+        handler(event);
+    }
+}
+
+#[cfg(all(windows, feature = "tray"))]
 pub struct Tray {
+    _handler: Arc<Handler>,
     icon: tray_icon::TrayIcon,
     plain: tray_icon::Icon,
     dot: tray_icon::Icon,
@@ -100,12 +117,16 @@ impl Tray {
             .build()
             .map_err(|e| e.to_string())?;
 
-        // Обработчики ставятся один раз на процесс (второй вызов молча не действует):
-        // события приходят в единственный `on_event`, поэтому доставка всегда одинарная.
-        let on_event: Arc<dyn Fn(TrayEvent) + Send + Sync> = Arc::new(on_event);
-        let menu_handler = Arc::clone(&on_event);
+        let handler: Arc<Handler> = Arc::new(on_event);
+        {
+            let mut slot = ACTIVE.lock().map_err(|e| e.to_string())?;
+            if slot.as_ref().and_then(std::sync::Weak::upgrade).is_some() {
+                return Err("tray already active".into());
+            }
+            *slot = Some(Arc::downgrade(&handler));
+        }
         MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
-            menu_handler(TrayEvent::Menu(event.id.0));
+            dispatch(TrayEvent::Menu(event.id.0));
         }));
         TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
             let tray_event = match event {
@@ -115,9 +136,9 @@ impl Tray {
                 TrayIconEvent::DoubleClick { button: MouseButton::Left, .. } => TrayEvent::DoubleClick,
                 _ => return,
             };
-            on_event(tray_event);
+            dispatch(tray_event);
         }));
-        Ok(Tray { icon, plain, dot, alert: false, menu })
+        Ok(Tray { _handler: handler, icon, plain, dot, alert: false, menu })
     }
 
     /// Красная точка на значке.
@@ -226,6 +247,24 @@ impl Tray {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(windows, feature = "tray"))]
+    #[test]
+    fn failed_creation_and_recreation_do_not_leak_handlers() {
+        assert!(Tray::new(vec![0; 3], 16, "Example", vec![], |_| panic!()).is_err());
+        for _ in 0..2 {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let tray = Tray::new(vec![255; 16 * 16 * 4], 16, "Example", vec![], move |event| {
+                tx.send(event).unwrap();
+            })
+            .unwrap();
+            dispatch(TrayEvent::Click);
+            assert_eq!(rx.try_recv().unwrap(), TrayEvent::Click);
+            drop(tray);
+            dispatch(TrayEvent::DoubleClick);
+            assert_eq!(rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected));
+        }
+    }
 
     #[test]
     fn double_click_time_is_in_the_system_range() {

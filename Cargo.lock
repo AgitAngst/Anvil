@@ -247,7 +247,6 @@ dependencies = [
  "anvil-update",
  "eframe",
  "image",
- "keyring",
  "reqwest",
  "rfd",
  "semver",
@@ -256,8 +255,6 @@ dependencies = [
  "tokio",
  "toml 0.9.12+spec-1.1.0",
  "toml_edit 0.25.15+spec-1.1.0",
- "tray-icon",
- "windows",
  "windows-sys 0.61.2",
  "winresource",
  "zip",
@@ -267,10 +264,10 @@ dependencies = [
 name = "anvil-core"
 version = "0.1.0"
 dependencies = [
+ "anvil-platform",
  "serde",
  "serde_json",
  "toml 0.9.12+spec-1.1.0",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -288,6 +285,9 @@ dependencies = [
 name = "anvil-platform"
 version = "0.1.0"
 dependencies = [
+ "keyring",
+ "tray-icon",
+ "windows",
  "windows-sys 0.61.2",
 ]
 

@@ -70,8 +70,8 @@ use anvil_gpui::{
     FieldRow, HotkeyField, ItemMark, Kbd, KbdCombo, KeyHints, Lang, LiveDot, MarkStack, Mono, NamedTextField, NavItem,
     NavRowOption, NavRows, Note, Progress, PromptDialog, ResultMark, RunningChip, SectionLabel, SidePanel, Skeleton,
     Slider, SliderState, SourceChip, Spinner, StatusBar, Switch, ThemeChoice, Title, ToastId, Toasts, Toggle, Tone,
-    TopBar, TypingDots, WarningLine, install_key_guard, key_hints_name, prompt_text_ready, running_chip_name, sizes,
-    system_language, tr, typography,
+    TopBar, TypingDots, WarningLine, install_key_guard, key_hints_name, prompt_text_ready, sizes, system_language, tr,
+    typography,
 };
 use gpui::prelude::*;
 use gpui::{
@@ -375,11 +375,11 @@ impl GalleryView {
             cx,
             palette0,
             ElementId::from("gallery-named-field"),
-            tr(lang, "Путь к сборке"),
+            loc(lang, "Путь к сборке", "Build path"),
             tab_stop_handle(cx),
             true,
             true,
-            tr(lang, "C:\\build\\output"),
+            "C:\\build\\output",
         );
 
         // Поле prompt: настоящая сущность TextInput; текст — в общий холдер,
@@ -594,8 +594,7 @@ impl GalleryView {
         self.prompt_field.update(cx, |field, cx| {
             field.set_localization(tr(lang, "Название проекта"), tr(lang, "Введите название"), cx);
         });
-        self.named_field
-            .set_localization(tr(lang, "Путь к сборке"), tr(lang, "C:\\build\\output"), cx);
+        self.named_field.set_localization(loc(lang, "Путь к сборке", "Build path"), "C:\\build\\output", cx);
         cx.notify();
     }
 
@@ -1767,7 +1766,7 @@ impl GalleryView {
                         Tone::Accent,
                         tr(lang, "Доступно обновление"),
                     )
-                    .text(tr(lang, "Вышла новая версия 0.5.0"))
+                    .text(loc(lang, "Вышла новая версия 0.5.0", "Version 0.5.0 is available"))
                     .into_any_element(),
                 )
                 .child(
@@ -1776,9 +1775,13 @@ impl GalleryView {
                         "gallery-empty-projects",
                         loc(lang, "Проектов пока нет", "No projects yet"),
                         Icon::File,
-                        tr(lang, "Проектов пока нет"),
+                        loc(lang, "Проектов пока нет", "No projects yet"),
                     )
-                    .text(tr(lang, "Добавьте папку с программой, чтобы она появилась здесь"))
+                    .text(loc(
+                        lang,
+                        "Добавьте папку с программой, чтобы она появилась здесь",
+                        "Add a program folder to see it here",
+                    ))
                     .into_any_element(),
                 );
             sections.push(section(
@@ -1965,17 +1968,18 @@ impl GalleryView {
                 this.full_value = v;
                 cx.notify();
             });
-            let slider = Slider::new(palette, "gallery-slider-volume", tr(lang, "Громкость"), self.slider_value, 0.0..=1.0)
-                .quadratic(true)
-                .level(self.slider_value * 0.8)
-                .text(format!("{:.0}%", self.slider_value * 100.0))
-                .width(320.0)
-                .focus(self.focus_slider.clone())
-                .state(self.slider_state.clone())
-                .on_change(cx, |this, value, _w, cx| {
-                    this.slider_value = value;
-                    cx.notify();
-                });
+            let slider =
+                Slider::new(palette, "gallery-slider-volume", tr(lang, "Громкость"), self.slider_value, 0.0..=1.0)
+                    .quadratic(true)
+                    .level(self.slider_value * 0.8)
+                    .text(format!("{:.0}%", self.slider_value * 100.0))
+                    .width(320.0)
+                    .focus(self.focus_slider.clone())
+                    .state(self.slider_state.clone())
+                    .on_change(cx, |this, value, _w, cx| {
+                        this.slider_value = value;
+                        cx.notify();
+                    });
             let slider_off =
                 Slider::new(palette, "gallery-slider-off", tr(lang, "Недоступный ползунок"), 0.3, 0.0..=1.0)
                     .disabled(true)
@@ -2221,12 +2225,52 @@ impl GalleryView {
         // ── Чипы и знаки ──
         {
             let marks = row(vec![
-                ItemMark::new(palette, "gallery-mark-16", loc(lang, "Проект Альфа — знак 16", "Alpha project — mark 16"), Some(Accent::VIOLET), Icon::Hive, 16.0).into_any_element(),
-                ItemMark::new(palette, "gallery-mark-28", loc(lang, "Проект Бета — знак 28", "Beta project — mark 28"), Some(Accent::BLUE), Icon::Gear, 28.0).into_any_element(),
-                ItemMark::new(palette, "gallery-mark-40", loc(lang, "Проект Гамма — нейтральный знак 40", "Gamma project — neutral mark 40"), None, Icon::File, 40.0).into_any_element(),
-                ItemMark::new(palette, "gallery-mark-56", loc(lang, "Anvil — знак 56", "Anvil — mark 56"), Some(Accent::AMBER), Icon::Hive, 56.0).into_any_element(),
+                ItemMark::new(
+                    palette,
+                    "gallery-mark-16",
+                    loc(lang, "Проект Альфа — знак 16", "Alpha project — mark 16"),
+                    Some(Accent::VIOLET),
+                    Icon::Hive,
+                    16.0,
+                )
+                .into_any_element(),
+                ItemMark::new(
+                    palette,
+                    "gallery-mark-28",
+                    loc(lang, "Проект Бета — знак 28", "Beta project — mark 28"),
+                    Some(Accent::BLUE),
+                    Icon::Gear,
+                    28.0,
+                )
+                .into_any_element(),
+                ItemMark::new(
+                    palette,
+                    "gallery-mark-40",
+                    loc(lang, "Проект Гамма — нейтральный знак 40", "Gamma project — neutral mark 40"),
+                    None,
+                    Icon::File,
+                    40.0,
+                )
+                .into_any_element(),
+                ItemMark::new(
+                    palette,
+                    "gallery-mark-56",
+                    loc(lang, "Anvil — знак 56", "Anvil — mark 56"),
+                    Some(Accent::AMBER),
+                    Icon::Hive,
+                    56.0,
+                )
+                .into_any_element(),
                 ItemMark::decorative(palette, Some(Accent::VIOLET), Icon::Hive, 28.0).into_any_element(),
-                note_text(&palette, loc(lang, "Знаки 16/28/40/56 и декоративный без узла.", "Marks 16/28/40/56 and a decorative one with no node.")).into_any_element(),
+                note_text(
+                    &palette,
+                    loc(
+                        lang,
+                        "Знаки 16/28/40/56 и декоративный без узла.",
+                        "Marks 16/28/40/56 and a decorative one with no node.",
+                    ),
+                )
+                .into_any_element(),
             ]);
             let stack = MarkStack::new(
                 palette,
@@ -2248,33 +2292,45 @@ impl GalleryView {
                 loc(lang, "не установлена", "not installed"),
                 tr(lang, "не установлена"),
             );
-            let running_chip = RunningChip::new(palette, "gallery-running-chip", running_chip_a11y_name(lang, true), Some(Accent::VIOLET), Icon::Hive, "Lantern")
-                .tail("2:14")
-                .focus(self.focus_running_chip.clone())
-                .on_click(cx, |this, _w, cx| {
-                    this.running_presses += 1;
-                    cx.notify();
-                });
-            let running_bare = RunningChip::new(palette, "gallery-running-chip-bare", running_chip_a11y_name(lang, false), Some(Accent::BLUE), Icon::Gear, "Gamma Service")
-                .focus(self.focus_running_chip_bare.clone())
-                .on_click(cx, |this, _w, cx| {
-                    this.running_presses += 1;
-                    cx.notify();
-                });
+            let running_chip = RunningChip::new(
+                palette,
+                "gallery-running-chip",
+                running_chip_a11y_name(lang, true),
+                Some(Accent::VIOLET),
+                Icon::Hive,
+                "Lantern",
+            )
+            .tail("2:14")
+            .focus(self.focus_running_chip.clone())
+            .on_click(cx, |this, _w, cx| {
+                this.running_presses += 1;
+                cx.notify();
+            });
+            let running_bare = RunningChip::new(
+                palette,
+                "gallery-running-chip-bare",
+                running_chip_a11y_name(lang, false),
+                Some(Accent::BLUE),
+                Icon::Gear,
+                "Gamma Service",
+            )
+            .focus(self.focus_running_chip_bare.clone())
+            .on_click(cx, |this, _w, cx| {
+                this.running_presses += 1;
+                cx.notify();
+            });
             let chain = Chain::at(palette, ElementId::from("gallery-chain"), chain_name(lang), &chain_nodes())
                 .text(tr(lang, "2 из 4 работают"));
-            let chips_result = format!(
-                "{}: {}",
-                loc(lang, "Чипы запущенного нажато", "Running chips pressed"),
-                self.running_presses
-            );
+            let chips_result =
+                format!("{}: {}", loc(lang, "Чипы запущенного нажато", "Running chips pressed"), self.running_presses);
             sections.push(section(
                 palette,
                 "gallery-chips-label",
                 loc(lang, "Чипы и знаки", "Chips and marks"),
                 vec![
                     marks.into_any_element(),
-                    row(vec![stack.into_any_element(), source_chip.into_any_element(), source_bare.into_any_element()]).into_any_element(),
+                    row(vec![stack.into_any_element(), source_chip.into_any_element(), source_bare.into_any_element()])
+                        .into_any_element(),
                     row(vec![running_chip.into_any_element(), running_bare.into_any_element()]).into_any_element(),
                     chain.into_any_element(),
                     note_text(&palette, chips_result).into_any_element(),
@@ -2326,7 +2382,7 @@ impl GalleryView {
             let hint_groups: &[(&[&str], &str)] = &[
                 (&["Enter"], tr(lang, "запустить")),
                 (&["Ctrl", "Enter"], tr(lang, "из кода")),
-                (&["Ctrl", "K"], tr(lang, "палитра")),
+                (&["Ctrl", "K"], loc(lang, "палитра", "command palette")),
             ];
             let hotkey_line = format!(
                 "{}: {}",
@@ -2357,10 +2413,18 @@ impl GalleryView {
                 )
                 .child(note_text(&palette, tr(lang, "Поле недоступно")))
                 .child(div().w(px(420.0)).child(self.disabled_field.clone()))
-                .child(note_text(&palette, tr(lang, "Путь к сборке")))
+                .child(note_text(&palette, loc(lang, "Путь к сборке", "Build path")))
                 .child(div().w(px(420.0)).child(self.named_field.clone()))
-                .child(ErrorLine::new(palette, "gallery-field-error", tr(lang, "Папки нет на диске E:")))
-                .child(WarningLine::new(palette, "gallery-field-warning", tr(lang, "Папка будет создана при сборке")))
+                .child(ErrorLine::new(
+                    palette,
+                    "gallery-field-error",
+                    loc(lang, "Папки нет на диске E:", "Folder not found on drive E:"),
+                ))
+                .child(WarningLine::new(
+                    palette,
+                    "gallery-field-warning",
+                    loc(lang, "Папка будет создана при сборке", "The build will create the folder"),
+                ))
                 .child(
                     FieldRow::new(palette, "gallery-field-row-branch", tr(lang, "Ветка"))
                         .child(Mono::decorative(palette, "main")),
@@ -2372,14 +2436,19 @@ impl GalleryView {
                     hint_groups,
                 ))
                 .child(
-                    HotkeyField::new(palette, "gallery-hotkey-free", hotkey_button_name(lang, true), &["Ctrl", "Alt", "T"])
-                        .change(tr(lang, "Изменить…"))
-                        .focus(self.focus_hotkey_free.clone())
-                        .on_click(cx, |this, _w, cx| {
-                            this.hotkey_presses += 1;
-                            cx.notify();
-                        })
-                        .status(true, tr(lang, "Свободно")),
+                    HotkeyField::new(
+                        palette,
+                        "gallery-hotkey-free",
+                        hotkey_button_name(lang, true),
+                        &["Ctrl", "Alt", "T"],
+                    )
+                    .change(tr(lang, "Изменить…"))
+                    .focus(self.focus_hotkey_free.clone())
+                    .on_click(cx, |this, _w, cx| {
+                        this.hotkey_presses += 1;
+                        cx.notify();
+                    })
+                    .status(true, tr(lang, "Свободно")),
                 )
                 .child(
                     HotkeyField::new(palette, "gallery-hotkey-busy", hotkey_button_name(lang, false), &["Ctrl", "K"])
@@ -2389,7 +2458,7 @@ impl GalleryView {
                             this.hotkey_presses += 1;
                             cx.notify();
                         })
-                        .status(false, tr(lang, "Занято палитрой")),
+                        .status(false, loc(lang, "Занято палитрой", "Used by the command palette")),
                 )
                 .child(note_text(&palette, hotkey_line))
                 .child(note_text(&palette, counters_line))
@@ -2860,8 +2929,8 @@ impl GalleryView {
             ]))
             .child(row(vec![
                 Skeleton::new(palette, "gallery-skeleton", tr(lang, "Загрузка"), 120.0, 20.0).into_any_element(),
-                LiveDot::new(palette, "gallery-live-dot", tr(lang, "Подключено"), Tone::Success).into_any_element(),
-                TypingDots::new(palette, "gallery-typing-dots", tr(lang, "Печатает")).into_any_element(),
+                LiveDot::new(palette, "gallery-live-dot", loc(lang, "Подключено", "Connected"), Tone::Success).into_any_element(),
+                TypingDots::new(palette, "gallery-typing-dots", loc(lang, "Печатает", "Typing")).into_any_element(),
                 ResultMark::new(palette, "gallery-result-ok", tr(lang, "Готово"), true, 20.0).into_any_element(),
                 ResultMark::new(palette, "gallery-result-fail", tr(lang, "Ошибка"), false, 20.0).into_any_element(),
                 note_text(&palette, loc(lang, "Готовые индикаторы движения: скелетон, живая точка, точки печати, знаки результата.", "Ready motion indicators: skeleton, live dot, typing dots, result marks.")).into_any_element(),
@@ -3012,7 +3081,7 @@ pub fn open_gallery(
         return gpui::Task::ready(Ok(handle));
     }
     if GALLERY_OPENING.with(|flag| flag.replace(true)) {
-        return gpui::Task::ready(Err(gpui::anyhow::Error::msg("gallery window is already opening")));
+        return gpui::Task::ready(Err(std::io::Error::other("gallery window is already opening").into()));
     }
     let previous_reduced = cx.reduce_motion();
     let effective_reduced = resolve_reduced(settings.reduced_motion, previous_reduced);
@@ -3056,7 +3125,7 @@ pub fn open_gallery(
         match &result {
             Ok(handle) => {
                 let window_id = handle.window_id();
-                let _ = cx.update(|cx| {
+                cx.update(|cx| {
                     let subscription = cx.on_window_closed(move |cx, closed_id| {
                         if closed_id == window_id {
                             if let Some(previous) = GALLERY_PREV_REDUCED.with(|slot| slot.take()) {
@@ -3072,7 +3141,7 @@ pub fn open_gallery(
                 GALLERY_OPENING.with(|flag| flag.set(false));
                 GALLERY_PREV_REDUCED.with(|slot| slot.set(None));
                 if effective_reduced != previous_reduced {
-                    let _ = cx.update(|cx| cx.set_reduce_motion(previous_reduced));
+                    cx.update(|cx| cx.set_reduce_motion(previous_reduced));
                 }
             }
         }
@@ -3083,6 +3152,7 @@ pub fn open_gallery(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use anvil_gpui::running_chip_name;
     use std::collections::HashSet;
 
     /// Все пары (имя, подпись) действий страницы компонентов, где одно слово

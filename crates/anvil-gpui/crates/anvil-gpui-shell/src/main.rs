@@ -93,8 +93,8 @@ fn theme_core(theme: GpuiTheme) -> anvil_core::ThemeChoice {
     }
 }
 
-/// Действия сочетаний каркаса (привязки ставит `main`, обработчики — корень вида):
-/// те же, что `shortcuts` в egui-оболочке (`ui/mod.rs`).
+// Действия сочетаний каркаса (привязки ставит `main`, обработчики — корень вида):
+// те же, что `shortcuts` в egui-оболочке (`ui/mod.rs`).
 actions!(
     shell_shortcuts,
     [ShellRefresh, ShellSettings, ShellPalette, ShellToggleView, ShellModeDeck, ShellModeForge, ShellConsole]
@@ -189,7 +189,7 @@ fn toggle_overview(current: Route) -> Route {
 }
 
 /// Виды Кузницы из меню «Другие виды» боковой панели egui — строками каркаса.
-const FORGE_VIEWS: [(Route, &'static str); 6] = [
+const FORGE_VIEWS: [(Route, &str); 6] = [
     (Route::ForgeOverview, "Обзор проектов"),
     (Route::ForgeWork, "Ход работы"),
     (Route::ForgeResources, "Ресурсы и бюджет"),
@@ -248,7 +248,7 @@ const PALETTE_COMMANDS: &[PaletteCommand] = &[
     PaletteCommand { action: PaletteAction::Route(Route::ForgeServers), key: "Серверы" },
     PaletteCommand { action: PaletteAction::Route(Route::ForgeFleet), key: "Парк серверов" },
     PaletteCommand { action: PaletteAction::Route(Route::ForgeStore), key: "Магазин программ" },
-    PaletteCommand { action: PaletteAction::Refresh, key: "Перечитать всё" },
+    PaletteCommand { action: PaletteAction::Refresh, key: "Перечитать" },
     PaletteCommand { action: PaletteAction::Console, key: "Показать консоль" },
     PaletteCommand { action: PaletteAction::Route(Route::Settings), key: "Настройки" },
     PaletteCommand { action: PaletteAction::About, key: "О программе" },
@@ -277,10 +277,7 @@ fn palette_visible(labels: &[String], query: &str) -> Vec<usize> {
     labels.iter().enumerate().filter(|(_, label)| palette_matches(label, query)).map(|(index, _)| index).collect()
 }
 
-/// Пункты меню ⚙ шапки — те же, что `top_bar` в egui, кроме отсутствующих
-/// действий read-only каркаса: «Демо оформления…» открывает витрину (её
-/// интеграция — отдельно) и «Открыть anvil.toml» пишет/открывает файл
-/// (рабоний режим — задача 5.4). Пунктов без настоящего вызова здесь нет.
+/// Меню шапки в режиме чтения: настройки, сведения и отдельное окно витрины.
 fn gear_entries() -> Vec<MenuEntry> {
     vec![
         MenuEntry::item(MenuItem::new(anvil_core::i18n::t("Настройки")).icon(Icon::Gear).shortcut("Ctrl+,")),
@@ -728,8 +725,8 @@ struct ShellView {
     // Единственный источник настроек — `config.common` (L1 ревью): переключения
     // темы/языка правят его же, второго клона-настроек в оболочке нет.
     config: Config,
-    /// Входы источников как пришли на старте: `F5` пересчитывает предметы из
-    /// них же (загрузчик config не меняется; в демо пересчёт даёт тот же Пульт).
+    config_path: Option<PathBuf>,
+    refresh_task: Option<Task<()>>,
     inputs: Vec<ProjectInput>,
     snapshot: DeckSnapshot,
     items: Vec<Item>,
@@ -766,6 +763,7 @@ struct ShellView {
     palette_query: String,
     /// Выбранная строка палитры: позиция в видимом списке.
     palette_sel: usize,
+    palette_scroll: gpui::ScrollHandle,
     focus_palette_close: FocusHandle,
     focus_palette_input: FocusHandle,
     focus_palette_rows: Vec<FocusHandle>,
@@ -843,6 +841,8 @@ impl ShellView {
         let mut view = ShellView {
             config,
             inputs,
+            config_path: None,
+            refresh_task: None,
             snapshot,
             items,
             looks,
@@ -871,6 +871,7 @@ impl ShellView {
             palette_text,
             palette_query: String::new(),
             palette_sel: 0,
+            palette_scroll: gpui::ScrollHandle::new(),
             focus_palette_close: tab_stop_handle(cx),
             focus_palette_input,
             focus_palette_rows: PALETTE_COMMANDS.iter().map(|_| tab_stop_handle(cx)).collect(),
@@ -982,11 +983,44 @@ impl ShellView {
         self.arm_toasts(cx);
     }
 
-    /// `F5`/кнопка «Перечитать всё»: пересчитать Пульт из тех же входов, что
-    /// на старте, отметить время и подтвердить тостом. Загрузчик конфига и
-    /// источники не трогаются; в демо результат тот же, в реальном режиме —
-    /// те же прочитанные находки (живого чтения оболочки по-прежнему нет).
+    /// В режиме чтения заново получить данные вне потока окна. Пока идёт
+    /// запрос, второй F5 не запускает ещё один обход тех же каталогов.
     fn refresh_all(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.config_path.clone() else {
+            self.refresh_deck(cx);
+            return;
+        };
+        if self.refresh_task.is_some() {
+            return;
+        }
+        let read = cx.background_executor().spawn(async move {
+            let (config, error) = load_real_config(&path);
+            let inputs = anvil_core::source::project_inputs(&config);
+            (config, inputs, error)
+        });
+        self.refresh_task = Some(cx.spawn(async move |this, cx| {
+            let (mut config, inputs, error) = read.await;
+            let _ = this.update(cx, |this, cx| {
+                this.refresh_task = None;
+                this.load_error = error;
+                if let Some(error) = &this.load_error {
+                    this.push_toast(
+                        format!("{}: {error}", anvil_core::i18n::t("Не удалось прочитать настройки")),
+                        Tone::Danger,
+                        cx,
+                    );
+                    return;
+                }
+                config.common.language = this.config.common.language;
+                config.common.theme = this.config.common.theme;
+                this.config = config;
+                this.inputs = inputs;
+                this.refresh_deck(cx);
+            });
+        }));
+    }
+
+    fn refresh_deck(&mut self, cx: &mut Context<Self>) {
         let now = anvil_core::i18n::now();
         self.items = deck_items(&self.config, &self.inputs);
         self.looks = deck_looks(&self.config, &self.items, &self.snapshot, now);
@@ -1080,8 +1114,7 @@ impl ShellView {
         cx.notify();
     }
 
-    /// Открыть «О программе»: диалог запомнит сфокусированный элемент
-    /// (фокус вернётся на него при закрытии).
+    /// Витрина получает копию настроек окна.
     fn open_gallery(&self, cx: &mut Context<Self>) {
         let settings = gpui_kit_gallery::GallerySettings {
             theme: theme_gpui(self.config.common.theme),
@@ -1107,6 +1140,7 @@ impl ShellView {
     /// аренда того же вида паникует; приём из примера диалогов набора).
     fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.palette_state.open(window, cx);
+        self.palette_scroll.scroll_to_item(0);
         self.palette_sel = 0;
         self.palette_text.borrow_mut().clear();
         let field = self.palette_field.clone();
@@ -1186,6 +1220,7 @@ impl ShellView {
                 cx.stop_propagation();
                 if visible_len > 0 {
                     self.palette_sel = (self.palette_sel + 1) % visible_len;
+                    self.palette_scroll.scroll_to_item(self.palette_sel);
                 }
                 cx.notify();
             }
@@ -1193,6 +1228,7 @@ impl ShellView {
                 cx.stop_propagation();
                 if visible_len > 0 {
                     self.palette_sel = (self.palette_sel + visible_len - 1) % visible_len;
+                    self.palette_scroll.scroll_to_item(self.palette_sel);
                 }
                 cx.notify();
             }
@@ -1529,7 +1565,7 @@ impl Render for ShellView {
         // Шапка как в egui (`top_bar`): бренд, сегменты режима, поле палитры;
         // справа — перечитать, меню ⚙, тема и язык. Поле палитры широкое
         // (в egui 340): здесь оно гибкое и уступает место при сужении окна.
-        let mode_name = format!("{} / {}", anvil_core::i18n::t("Пульт"), anvil_core::i18n::t("Кузница"));
+        let mode_name = anvil_core::i18n::t("Пульт / Кузница");
         let launcher_hint = anvil_core::i18n::t("Найти или запустить…");
         let gear_trigger = div().on_children_prepainted(self.gear_menu.capture()).child(
             IconButton::new(palette, "shell-gear", Icon::Gear, anvil_core::i18n::t("Меню"))
@@ -1685,7 +1721,15 @@ impl Render for ShellView {
                 .content(side_content);
             body_row = body_row.child(side);
         }
-        body_row = body_row.child(self.content(palette, cx));
+        body_row = body_row.child(
+            div()
+                .id("shell-content")
+                .flex_1()
+                .min_w(px(0.))
+                .min_h(px(0.))
+                .overflow_y_scroll()
+                .child(self.content(palette, cx)),
+        );
 
         // Панель консоли каркаса: заданий у read-only оболочки нет — пустое
         // состояние тем же текстом, что журнал egui без заданий (задачи — 3.4).
@@ -1778,6 +1822,7 @@ impl Render for ShellView {
         if query_now != self.palette_query {
             self.palette_query = query_now;
             self.palette_sel = 0;
+            self.palette_scroll.scroll_to_item(0);
         }
 
         let mut root = div()
@@ -1849,8 +1894,14 @@ impl Render for ShellView {
             if visible.is_empty() {
                 body = body.child(Note::decorative(palette, anvil_core::i18n::t("Ничего не нашлось.")));
             } else {
+                let mut results = div()
+                    .id("shell-palette-results")
+                    .w_full()
+                    .max_h(px((f32::from(window.viewport_size().height) - 220.).max(120.)))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.palette_scroll);
                 for (position, &index) in visible.iter().enumerate() {
-                    body = body.child(
+                    results = results.child(
                         ListRow::at(palette, ElementId::named_usize("shell-palette-row", index), labels[index].clone())
                             .selected(position == self.palette_sel)
                             .focus(self.focus_palette_rows[index].clone())
@@ -1860,6 +1911,7 @@ impl Render for ShellView {
                             }),
                     );
                 }
+                body = body.child(results);
             }
             root = root.child(
                 Dialog::new(palette, lang, "shell-palette", anvil_core::i18n::t("Найти или запустить…"), 560.0)
@@ -1884,7 +1936,7 @@ impl Render for ShellView {
                     AppInfo {
                         name: "Anvil",
                         icon: Icon::Hive,
-                        version: env!("CARGO_PKG_VERSION"),
+                        version: env!("ANVIL_APP_VERSION"),
                         tagline: anvil_core::i18n::t("Пульт и кузница моих программ"),
                         // У пакета оболочки своего `repository` нет: без ключа
                         // в манифесте `env!("CARGO_PKG_REPOSITORY")` не собирается,
@@ -1936,15 +1988,15 @@ fn main() {
         KitFocus::install(cx);
         anvil_gpui::set_language(cx, lang_gpui(lang));
         // Сочетания каркаса — те же, что `shortcuts` у egui: F5, Ctrl+,, Ctrl+K,
-        // Ctrl+0, Ctrl+1/2, Ctrl+L. `secondary-` на Windows значит Ctrl.
+        // Ctrl+0, Ctrl+1/2, Ctrl+L. KeyBinding::new требует явный модификатор.
         cx.bind_keys([
             KeyBinding::new("f5", ShellRefresh, None),
-            KeyBinding::new("secondary-,", ShellSettings, None),
-            KeyBinding::new("secondary-k", ShellPalette, None),
-            KeyBinding::new("secondary-0", ShellToggleView, None),
-            KeyBinding::new("secondary-1", ShellModeDeck, None),
-            KeyBinding::new("secondary-2", ShellModeForge, None),
-            KeyBinding::new("secondary-l", ShellConsole, None),
+            KeyBinding::new("ctrl-,", ShellSettings, None),
+            KeyBinding::new("ctrl-k", ShellPalette, None),
+            KeyBinding::new("ctrl-0", ShellToggleView, None),
+            KeyBinding::new("ctrl-1", ShellModeDeck, None),
+            KeyBinding::new("ctrl-2", ShellModeForge, None),
+            KeyBinding::new("ctrl-l", ShellConsole, None),
         ]);
         apply_system_motion(cx);
         let bounds = gpui::Bounds::centered(None, gpui::size(px(sizes::WINDOW_W), px(sizes::WINDOW_H)), cx);
@@ -1959,10 +2011,14 @@ fn main() {
                 window_min_size: Some(gpui::size(px(sizes::WINDOW_MIN_W), px(sizes::WINDOW_MIN_H))),
                 ..Default::default()
             },
-            move |_window, cx| {
+            move |window, cx| {
                 let weak_slot: WeakSlot = Rc::new(RefCell::new(None));
-                let entity =
-                    cx.new(|cx| ShellView::with(cx, config, inputs, load_error, snapshot, Rc::clone(&weak_slot)));
+                let entity = cx.new(|cx| {
+                    let mut view = ShellView::with(cx, config, inputs, load_error, snapshot, Rc::clone(&weak_slot));
+                    view.config_path = cli.config_path;
+                    window.focus(&view.focus_launcher, cx);
+                    view
+                });
                 *weak_slot.borrow_mut() = Some(entity.downgrade());
                 entity
             },
@@ -2170,9 +2226,8 @@ mod tests {
             "Настройки пока заглушка. Тема и язык уже работают: переключатели справа в шапке окна.",
             "Шапка окна",
             "Разделы Anvil",
-            "Разделы",
+            "Пульт / Кузница",
             "Оболочка GPUI: каркас и Пульт на данных ядра — только чтение, экраны разделов — заглушки.",
-            "заглушка",
             "Строка состояния",
             "только чтение · без сохранения",
             "Пульт",
@@ -2294,8 +2349,6 @@ mod tests {
 
     #[test]
     fn gear_menu_has_only_real_read_only_items() {
-        // Каркас 4.2: только «Настройки» и «О программе» — пункты без настоящего
-        // вызова (витрина, открыть конфиг) в меню не появляются.
         let entries = gear_entries();
         assert_eq!(entries.len(), 3);
         let labels: Vec<String> = entries
@@ -2305,7 +2358,7 @@ mod tests {
                 MenuEntry::Separator => None,
             })
             .collect();
-        assert_eq!(labels, ["Настройки", "О программе"]);
+        assert_eq!(labels, ["Настройки", "О программе", "Демо оформления…"]);
     }
 
     #[test]

@@ -7,9 +7,9 @@
 //!
 //! `cargo run -p gpui-kit-gallery -- --dark --ru [--motion] [--reduced]`
 
-use anvil_gpui::motion::apply_system_motion;
+use anvil_gpui::motion::apply_system_motion_now;
 use anvil_gpui::{KitFocus, Lang, ThemeChoice, system_language};
-use gpui::App;
+use gpui::{App, TaskExt};
 use gpui_kit_gallery::{GallerySettings, open_gallery};
 use gpui_platform::application;
 
@@ -30,18 +30,13 @@ fn main() {
             other => eprintln!("unknown argument: {other}"),
         }
     }
-    let settings = GallerySettings {
-        theme,
-        lang,
-        page,
-        reduced_motion: reduced.then_some(true),
-    };
+    let settings = GallerySettings { theme, lang, page, reduced_motion: reduced.then_some(true) };
     application().run(move |cx: &mut App| {
         // Установка уровня приложения, а не окна: цикл Tab и системное
         // движение ставит только пример; библиотека витрины их не трогает
         // (в shell это делает сам shell ещё до открытия витрины).
         KitFocus::install(cx);
-        apply_system_motion(cx);
+        apply_system_motion_now(cx);
         open_gallery(cx, settings).detach_and_log_err(cx);
         cx.activate(true);
     });

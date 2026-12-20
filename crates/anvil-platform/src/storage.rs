@@ -10,9 +10,7 @@ pub fn disk_space(letter: char) -> Option<(u64, u64)> {
 }
 
 #[cfg(not(windows))]
-pub fn disk_space(_: char) -> Option<(u64, u64)> {
-    None
-}
+pub use unsupported::{disk_space, smart_json};
 
 #[cfg(windows)]
 pub fn smart_json() -> Result<String, String> {
@@ -32,7 +30,19 @@ pub fn smart_json() -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-#[cfg(not(windows))]
-pub fn smart_json() -> Result<String, String> {
-    Err("SMART is read on Windows only".to_owned())
+#[cfg(any(not(windows), test))]
+mod unsupported {
+    pub fn disk_space(_: char) -> Option<(u64, u64)> {
+        None
+    }
+
+    pub fn smart_json() -> Result<String, String> {
+        Err("SMART is read on Windows only".to_owned())
+    }
+
+    #[test]
+    fn missing_storage_is_not_an_empty_disk() {
+        assert_eq!(disk_space('E'), None);
+        assert!(smart_json().is_err());
+    }
 }

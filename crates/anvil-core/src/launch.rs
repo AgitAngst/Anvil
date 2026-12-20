@@ -175,14 +175,18 @@ impl History {
     }
 
     /// Запуск начался: запись в конце истории.
-    pub fn apply_started(&mut self, run: RunRecord) {
+    pub fn apply_started(&mut self, run: RunRecord) -> bool {
+        if self.runs.iter().any(|r| r.id == run.id) {
+            return false;
+        }
         self.runs.push(run);
+        true
     }
 
     /// Процесс кончился: код и время — в запись, итог решает `EndKind::from_exit`.
     /// Неизвестный id — `None`: оболочка ничего не показывает и не сохраняет.
     pub fn apply_exited(&mut self, id: u64, code: Option<u32>, at: i64) -> Option<ExitedOutcome> {
-        let run = self.runs.iter_mut().find(|r| r.id == id)?;
+        let run = self.runs.iter_mut().find(|r| r.id == id && r.running())?;
         run.ended = Some(at);
         run.code = code;
         run.end = EndKind::from_exit(run.stopping, code);
@@ -297,12 +301,12 @@ impl History {
 /// Можно ли принудительно остановить именно тот процесс: PID мог достаться
 /// другому после выхода нашего. `now_started` — когда запущен процесс с этим
 /// PID по текущему снимку процессов, `run_started` — из истории; оба в секундах
-/// Unix. Снимка нет — останавливать нельзя; время неизвестно с обеих сторон —
+/// Unix. PID нет — останавливать нельзя; время неизвестно хотя бы с одной стороны —
 /// можно (других сведений нет, а процесс по снимку есть).
-pub fn force_allowed(now_started: Option<i64>, run_started: Option<i64>) -> bool {
+pub fn force_allowed(now_started: Option<Option<i64>>, run_started: Option<i64>) -> bool {
     match (now_started, run_started) {
         (None, _) => false,
-        (Some(Some(now)), Some(started)) => (now - started).abs() <= 3,
+        (Some(Some(now)), Some(started)) => now.abs_diff(started) <= 3,
         (Some(_), _) => true,
     }
 }
@@ -469,14 +473,16 @@ mod tests {
     #[test]
     fn crash_is_unseen_until_seen_and_repeat_uses_latest_profile() {
         let mut history = History::new();
-        history.apply_started(record(1, "k", 7, false, false));
+        assert!(history.apply_started(record(1, "k", 7, false, false)));
+        assert!(!history.apply_started(record(1, "k", 7, false, false)));
         let out = history.apply_exited(1, Some(101), 200).unwrap();
+        assert!(history.apply_exited(1, Some(0), 201).is_none());
         assert_eq!(out, ExitedOutcome { end: EndKind::Crashed, crashed: true });
         assert_eq!(history.unseen_crash("k").map(|r| r.id), Some(1));
         assert!(history.any_unseen_crash());
 
         assert!(history.mark_seen("k"));
-        assert!(!history.unseen_crash("k").is_some());
+        assert!(history.unseen_crash("k").is_none());
         assert!(!history.mark_seen("k"), "повторное гашение ничего не меняет");
 
         // «Запустить снова» из уведомления о падении берёт профиль последнего запуска.

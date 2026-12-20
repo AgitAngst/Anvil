@@ -86,42 +86,47 @@ pub struct Hotkey {
     combo: Arc<Mutex<Option<Combo>>>,
     /// Поток с очередью сообщений: ему шлётся «перерегистрировать». Идентификатор известен
     /// до возврата из `spawn` — поток уже создал очередь, и сообщения не теряются.
-    #[cfg(windows)]
     thread: Option<u32>,
 }
 
 impl Hotkey {
     /// Запустить поток. `wake` зовётся после каждого нажатия и смены состояния — разбудить окно
     /// (оно может быть спрятано в трей).
+    #[cfg(windows)]
     pub fn spawn(combo: Option<Combo>, wake: Arc<dyn Fn() + Send + Sync + 'static>) -> Hotkey {
         let (tx, pressed) = std::sync::mpsc::channel();
         let state = Arc::new(Mutex::new(if combo.is_some() { State::Pending } else { State::Invalid }));
         let combo = Arc::new(Mutex::new(combo));
-        #[cfg(windows)]
-        {
-            // Рукопожатие: поток создаёт очередь сообщений (`PeekMessageW`), шлёт свой
-            // идентификатор — и только потом регистрирует сочетание и зовёт `wake`.
-            // Поэтому `spawn` ждёт лишь создания очереди, не дожидаясь `wake`, а
-            // `set`/`Drop` после возврата всегда постят в существующую очередь.
-            let (ready_tx, ready_rx) = std::sync::mpsc::channel();
-            let (s, c) = (state.clone(), combo.clone());
-            let spawned = std::thread::Builder::new()
-                .name("anvil-hotkey".into())
-                .spawn(move || imp::run(tx, ready_tx, s, c, wake));
-            let thread = match spawned {
-                Ok(_) => ready_rx.recv().ok(),
-                Err(_) => None,
-            };
-            if thread.is_none() {
-                *state.lock().unwrap_or_else(|e| e.into_inner()) = State::Invalid;
-            }
-            Hotkey { pressed, state, combo, thread }
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = (tx, wake);
+        // Рукопожатие: поток создаёт очередь сообщений (`PeekMessageW`), шлёт свой
+        // идентификатор — и только потом регистрирует сочетание и зовёт `wake`.
+        // Поэтому `spawn` ждёт лишь создания очереди, не дожидаясь `wake`, а
+        // `set`/`Drop` после возврата всегда постят в существующую очередь.
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let (s, c) = (state.clone(), combo.clone());
+        let spawned =
+            std::thread::Builder::new().name("anvil-hotkey".into()).spawn(move || imp::run(tx, ready_tx, s, c, wake));
+        let thread = match spawned {
+            Ok(_) => ready_rx.recv().ok(),
+            Err(_) => None,
+        };
+        if thread.is_none() {
             *state.lock().unwrap_or_else(|e| e.into_inner()) = State::Invalid;
-            Hotkey { pressed, state, combo }
+        }
+        Hotkey { pressed, state, combo, thread }
+    }
+
+    #[cfg(not(windows))]
+    pub fn spawn(combo: Option<Combo>, _: Arc<dyn Fn() + Send + Sync + 'static>) -> Hotkey {
+        Self::unsupported(combo)
+    }
+
+    #[cfg(any(not(windows), test))]
+    fn unsupported(combo: Option<Combo>) -> Hotkey {
+        Hotkey {
+            pressed: std::sync::mpsc::channel().1,
+            state: Arc::new(Mutex::new(State::Invalid)),
+            combo: Arc::new(Mutex::new(combo)),
+            thread: None,
         }
     }
 
@@ -139,7 +144,7 @@ impl Hotkey {
             *c = combo;
         }
         // Не на Windows регистрировать некому — как в `spawn`, сразу «не задано».
-        let next = if cfg!(windows) && combo.is_some() { State::Pending } else { State::Invalid };
+        let next = if self.thread.is_some() && combo.is_some() { State::Pending } else { State::Invalid };
         if let Ok(mut s) = self.state.lock() {
             *s = next;
         }
@@ -270,6 +275,7 @@ mod tests {
     #[cfg(windows)]
     use std::time::{Duration, Instant};
 
+    #[cfg(windows)]
     fn noop_wake() -> Arc<dyn Fn() + Send + Sync + 'static> {
         Arc::new(|| {})
     }
@@ -288,11 +294,10 @@ mod tests {
         assert_eq!(Combo::parse("Ctrl+Enter"), None);
     }
 
-    #[cfg(not(windows))]
     #[test]
     fn unsupported_platform_is_invalid_and_never_presses() {
         let combo = Combo::parse("Ctrl+Alt+Space").unwrap();
-        let hotkey = Hotkey::spawn(Some(combo), noop_wake());
+        let hotkey = Hotkey::unsupported(Some(combo));
         assert_eq!(hotkey.state(), State::Invalid);
         hotkey.set(Some(Combo::parse("Ctrl+Alt+F24").unwrap()));
         assert_eq!(hotkey.state(), State::Invalid);

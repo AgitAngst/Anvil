@@ -622,7 +622,7 @@ kinds = ['rust']",
     #[test]
     fn broken_and_duplicate_key_files_block_guarded_save() {
         // 3.2: повреждённый файл и дубли ключей TOML — ошибка видна, байты целы, запись запрещена.
-        let dir = temp_dir("broken");
+        let dir = temp_dir("guarded-broken");
         for (name, text) in [("broken.toml", "roots = [oops\n"), ("dup.toml", "roots = []\nroots = []\n")] {
             let path = dir.join(name);
             std::fs::write(&path, text).unwrap();

@@ -6,3 +6,7 @@
 - Moved Windows sign-in startup registration into the crate. Anvil keeps its existing `Anvil` registry value, quoted executable path, `--tray` flag and Task Manager override handling.
 - Moved foreground-window detection into the crate. Anvil still decides when to send notifications and excludes the console and hidden tray windows from foreground detection.
 - Added shared Linux and macOS stubs. Queries report unavailable functionality separately from a negative result, and startup changes return an error without modifying system settings.
+- Protected unreadable or malformed configuration files from automatic saves, including the first close-to-tray hint. Read-only profiles use the same parser and migrations without writing back.
+- Moved global shortcuts, optional tray support, WinRT notifications, single-instance activation, process control, credential storage and disk queries behind `anvil-platform`. Existing portable command fallbacks remain available.
+- Shared navigation, profile selection, launch tracking, crash history and background event handling through `anvil-core`. Duplicate launch events no longer create a second history record.
+- Expanded the experimental GPUI shell with keyboard navigation, a command palette, status bar, About dialog and a separate component gallery. The shell uses the core translation dictionary and remains read-only; egui is still the default.

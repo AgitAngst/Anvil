@@ -23,19 +23,22 @@ pub fn write(service: &str, user: &str, value: Option<&str>) -> Result<(), Strin
 }
 
 #[cfg(not(windows))]
-pub fn read(_: &str, _: &str) -> Result<Option<String>, String> {
-    Err("own token storage is available on Windows only".into())
-}
+pub use unsupported::{read, write};
 
-#[cfg(not(windows))]
-pub fn write(_: &str, _: &str, _: Option<&str>) -> Result<(), String> {
-    Err("own token storage is available on Windows only".into())
-}
+#[cfg(any(not(windows), test))]
+mod unsupported {
+    pub fn read(_: &str, _: &str) -> Result<Option<String>, String> {
+        Err("own token storage is available on Windows only".into())
+    }
 
-#[cfg(all(test, not(windows)))]
-#[test]
-fn unsupported_store_never_acknowledges_a_write() {
-    assert!(read("example", "user").is_err());
-    assert!(write("example", "user", Some("example")).is_err());
-    assert!(write("example", "user", None).is_err());
+    pub fn write(_: &str, _: &str, _: Option<&str>) -> Result<(), String> {
+        Err("own token storage is available on Windows only".into())
+    }
+
+    #[test]
+    fn unsupported_store_never_acknowledges_a_write() {
+        assert!(read("example", "user").is_err());
+        assert!(write("example", "user", Some("example")).is_err());
+        assert!(write("example", "user", None).is_err());
+    }
 }

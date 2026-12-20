@@ -5,7 +5,7 @@ const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 /// Где Диспетчер задач и «Параметры» отмечают, что автозапуск выключен.
 const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 
-fn command(flag: &str) -> Option<String> {
+fn startup_command(flag: &str) -> Option<String> {
     let exe = std::env::current_exe().ok()?;
     Some(format!("\"{}\" {flag}", exe.display()))
 }
@@ -44,7 +44,7 @@ pub(super) fn enabled(name: &str, flag: &str) -> Option<bool> {
 
 fn is_enabled(name: &str, flag: &str) -> bool {
     use windows_sys::Win32::System::Registry::{RRF_RT_REG_BINARY, RRF_RT_REG_SZ};
-    let Some(expected) = command(flag) else { return false };
+    let Some(expected) = startup_command(flag) else { return false };
     let Some(bytes) = read(RUN, name, RRF_RT_REG_SZ) else { return false };
     let words: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
     if !String::from_utf16_lossy(&words).trim_end_matches('\0').eq_ignore_ascii_case(&expected) {
@@ -59,7 +59,7 @@ fn is_enabled(name: &str, flag: &str) -> bool {
 pub(super) fn set(name: &str, flag: &str, on: bool) -> Result<(), String> {
     use windows_sys::Win32::System::Registry::{REG_SZ, RegDeleteValueW, RegSetValueExW};
     let value = wide(name);
-    let data = if on { Some(wide(&command(flag).ok_or("current_exe")?)) } else { None };
+    let data = if on { Some(wide(&startup_command(flag).ok_or("current_exe")?)) } else { None };
     with_key(RUN, |key| match &data {
         // SAFETY: ключ открыт; строки оканчиваются нулём и живут до конца вызова.
         Some(data) => unsafe {
@@ -202,7 +202,7 @@ fn command(program: &str, dir: &std::path::Path) -> std::process::Command {
     cmd
 }
 
-fn spawn(mut cmd: std::process::Command) -> Result<(), String> {
+fn spawn(cmd: &mut std::process::Command) -> Result<(), String> {
     cmd.spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 

@@ -71,7 +71,7 @@ pub enum Event {
     /// Найденные проекты, в порядке поиска. Пришедших раньше, но пропавших — убрать.
     Found(Generation, Vec<(PathBuf, Kind)>),
     Project(Generation, Box<Project>),
-    Procs(Generation, Snapshot),
+    Procs(Generation),
     /// Чем поток сейчас занят; `None` — ничем.
     Busy(Generation, Option<Busy>),
     /// Итог опроса origin: сколько проектов не ответило и первая ошибка.
@@ -85,7 +85,7 @@ pub enum Event {
 impl Event {
     pub fn generation(&self) -> Generation {
         match self {
-            Event::Found(g, _) | Event::Project(g, _) | Event::Procs(g, _) | Event::Busy(g, _) => *g,
+            Event::Found(g, _) | Event::Project(g, _) | Event::Procs(g) | Event::Busy(g, _) => *g,
             Event::Fetched { generation, .. } => *generation,
         }
     }
@@ -139,8 +139,8 @@ impl Worker {
         loop {
             if last_procs.elapsed() >= PROCS_EVERY {
                 let snapshot = procs::snapshot();
-                self.procs_slot.publish(self.stamp, snapshot.clone());
-                self.send(Event::Procs(self.stamp, snapshot));
+                self.procs_slot.publish(self.stamp, snapshot);
+                self.send(Event::Procs(self.stamp));
                 last_procs = Instant::now();
             }
             if last_git.elapsed() >= GIT_EVERY && !self.found.is_empty() {

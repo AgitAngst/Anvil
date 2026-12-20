@@ -1,4 +1,5 @@
 /target
+/crates/anvil-gpui/target/
 
 # Android (android/)
 /android/.gradle/

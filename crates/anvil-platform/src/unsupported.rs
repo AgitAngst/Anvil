@@ -56,7 +56,7 @@ fn command(program: &str, dir: &Path) -> Command {
 }
 
 #[cfg(not(windows))]
-fn spawn(mut cmd: Command) -> Result<(), String> {
+fn spawn(cmd: &mut Command) -> Result<(), String> {
     cmd.spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
@@ -73,7 +73,7 @@ pub(super) fn open_file(path: &Path) -> Result<(), String> {
 
 #[cfg(not(windows))]
 pub(super) fn open_terminal(path: &Path) -> Result<(), String> {
-    spawn(command("x-terminal-emulator", path))
+    spawn(&mut command("x-terminal-emulator", path))
 }
 
 #[cfg(not(windows))]

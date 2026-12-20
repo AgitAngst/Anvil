@@ -7,9 +7,9 @@
 //! имя «Anvil», значок из папки кеша).
 
 use std::path::PathBuf;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::Mutex;
 use std::time::Duration;
 
 use anvil_platform::notification::{Clicks, Identity, Toast};

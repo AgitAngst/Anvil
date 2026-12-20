@@ -19,6 +19,7 @@ pub struct Toast {
 
 /// Кто показывает уведомление: AUMID и его описание для Windows (имя и значок).
 #[derive(Clone)]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub struct Identity {
     aumid: String,
     display_name: String,
@@ -28,7 +29,12 @@ pub struct Identity {
 
 impl Identity {
     /// `icon_png` — байты PNG, записываемые в `icon_path`, если файла ещё нет.
-    pub fn new(aumid: impl Into<String>, display_name: impl Into<String>, icon_path: PathBuf, icon_png: &'static [u8]) -> Self {
+    pub fn new(
+        aumid: impl Into<String>,
+        display_name: impl Into<String>,
+        icon_path: PathBuf,
+        icon_png: &'static [u8],
+    ) -> Self {
         let (aumid, display_name) = (aumid.into(), display_name.into());
         assert!(!aumid.is_empty() && !aumid.contains('\0'));
         assert!(!display_name.is_empty() && !display_name.contains('\0'));
@@ -40,6 +46,13 @@ impl Identity {
 /// затем вызывающая сторона разбудится; без `clicks` уведомление просто показывается.
 pub fn show(toast: &Toast, identity: &Identity, clicks: Option<Clicks>) -> Result<(), String> {
     imp(toast, identity, clicks)
+}
+
+#[cfg(any(windows, test))]
+fn deliver(tx: &Sender<String>, wake: &dyn Fn(), arg: String) {
+    if tx.send(arg).is_ok() {
+        wake();
+    }
 }
 
 #[cfg(windows)]
@@ -64,14 +77,14 @@ fn imp(toast: &Toast, identity: &Identity, clicks: Option<Clicks>) -> Result<(),
                     .and_then(|a| a.Arguments().ok())
                     .map(|h| h.to_string_lossy())
                     .unwrap_or_default();
-                let _ = tx.send(arg);
-                wake();
+                deliver(&tx, &*wake, arg);
                 Ok(())
             },
         );
         note.Activated(&handler).map_err(err)?;
     }
-    let notifier = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(identity.aumid.as_str())).map_err(err)?;
+    let notifier =
+        ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(identity.aumid.as_str())).map_err(err)?;
     notifier.Show(&note).map_err(err)?;
     if let Ok(mut live) = LIVE.lock() {
         live.push_back(note);
@@ -83,7 +96,10 @@ fn imp(toast: &Toast, identity: &Identity, clicks: Option<Clicks>) -> Result<(),
 }
 
 #[cfg(not(windows))]
-fn imp(_toast: &Toast, _identity: &Identity, _clicks: Option<Clicks>) -> Result<(), String> {
+use unsupported_show as imp;
+
+#[cfg(any(not(windows), test))]
+fn unsupported_show(_toast: &Toast, _identity: &Identity, _clicks: Option<Clicks>) -> Result<(), String> {
     Err("notifications are Windows only".to_owned())
 }
 
@@ -170,6 +186,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn activation_is_queued_before_waking() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        for id in ["log:demo", "again:demo"] {
+            deliver(&tx, &|| assert_eq!(rx.try_recv().unwrap(), id), id.into());
+            assert!(rx.try_recv().is_err());
+        }
+        drop(rx);
+        deliver(&tx, &|| panic!("closed receiver"), "show".into());
+    }
+
+    #[test]
     fn escapes_xml() {
         assert_eq!(escape(r#"a < b & "c""#), "a &lt; b &amp; &quot;c&quot;");
     }
@@ -193,11 +220,13 @@ mod tests {
         assert!(!xml.contains("<b>"), "{xml}");
     }
 
-    #[cfg(not(windows))]
     #[test]
     fn unsupported_show_is_not_success() {
-        let toast = Toast { title: "t".to_owned(), body: "b".to_owned(), launch: "show".to_owned(), buttons: Vec::new() };
+        let toast =
+            Toast { title: "t".to_owned(), body: "b".to_owned(), launch: "show".to_owned(), buttons: Vec::new() };
         let identity = Identity::new("Example.App", "Example", PathBuf::from("icon.png"), b"");
-        assert!(show(&toast, &identity, None).is_err());
+        let (tx, rx) = std::sync::mpsc::channel();
+        assert!(unsupported_show(&toast, &identity, Some((tx, Arc::new(|| panic!())))).is_err());
+        assert!(rx.try_recv().is_err());
     }
 }

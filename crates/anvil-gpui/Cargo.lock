@@ -191,10 +191,10 @@ checksum = "6c7a9e344b352bef7873e51ff425c2f90d5aa2a252db2b84289c93ff30beb3d7"
 name = "anvil-core"
 version = "0.1.0"
 dependencies = [
+ "anvil-platform",
  "serde",
  "serde_json",
  "toml 0.9.12+spec-1.1.0",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -219,7 +219,16 @@ dependencies = [
  "anvil-core",
  "anvil-gpui",
  "gpui",
+ "gpui-kit-gallery",
  "gpui_platform",
+]
+
+[[package]]
+name = "anvil-platform"
+version = "0.1.0"
+dependencies = [
+ "windows 0.62.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
