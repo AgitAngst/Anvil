@@ -26,7 +26,7 @@ use anvil_gpui::{Badge, Button, Divider, Dot, IconButton, Mono, Note, Progress, 
 use gpui::prelude::*;
 use gpui::{ClipboardItem, Context, Div, ElementId, FocusHandle, Task as GpuiTask, Window, div, px};
 
-use super::{ShellView, col, project_label};
+use super::{Route, ShellView, col, project_label};
 
 /// Строка словаря ядра, как принято в оболочке.
 fn t(ru: &'static str) -> &'static str {
@@ -106,7 +106,7 @@ impl ShellView {
             while wake_rx.recv().await.is_ok() {
                 if this
                     .update(cx, |view, cx| {
-                        view.forge_jobs_drain();
+                        view.forge_jobs_drain(cx);
                         cx.notify();
                     })
                     .is_err()
@@ -118,12 +118,46 @@ impl ShellView {
         self.forge_jobs.runner = Some(Runner { cmd, events, _listener: listener });
     }
 
-    /// Разобрать накопленные события исполнителя в очередь экрана.
-    fn forge_jobs_drain(&mut self) {
-        let Some(runner) = &self.forge_jobs.runner else { return };
-        while let Ok(event) = runner.events.try_recv() {
-            self.forge_jobs.queue.apply(event);
+    /// Разобрать накопленные события исполнителя в очередь экрана. Переход задачи
+    /// в завершённое состояние — одна точка уведомления о долгой задаче (`desktop_notify.rs`):
+    /// событие применено один раз, повторный разбор завершённую задачу не уведомит.
+    fn forge_jobs_drain(&mut self, cx: &mut Context<Self>) {
+        let mut finished: Vec<Job> = Vec::new();
+        {
+            let Some(runner) = &self.forge_jobs.runner else { return };
+            while let Ok(event) = runner.events.try_recv() {
+                let id = match &event {
+                    jobs::Event::Started(id)
+                    | jobs::Event::Lines(id, _)
+                    | jobs::Event::Units(id, _)
+                    | jobs::Event::Diag(id, _)
+                    | jobs::Event::Finished(id, _) => *id,
+                };
+                let was_finished = self.forge_jobs.queue.job(id).is_some_and(|job| job.finished.is_some());
+                self.forge_jobs.queue.apply(event);
+                if !was_finished
+                    && let Some(job) = self.forge_jobs.queue.job(id).cloned().filter(|job| job.finished.is_some())
+                {
+                    finished.push(job);
+                }
+            }
         }
+        for job in &finished {
+            self.desktop_notify_job(job, cx);
+        }
+    }
+
+    /// Щелчок по уведомлению о задаче: проект задачи, вкладка заданий и журнал именно её.
+    pub(super) fn desktop_notify_open_job(&mut self, id: JobId, cx: &mut Context<Self>) {
+        self.forge_jobs_drain(cx);
+        if let Some(project) = self.forge_jobs.queue.job(id).map(|job| job.project.clone()) {
+            self.forge_project.tabs.insert(project.to_string_lossy().to_lowercase(), super::forge_project::Tab::Jobs);
+            self.forge_selection = Some(project);
+        }
+        self.forge_jobs.queue.select(id);
+        self.forge_jobs.tab = 1;
+        self.forge_jobs.log_tab = 0;
+        self.goto(Route::ForgeProject, cx);
     }
 
     /// Отменить задачу: исполнитель сам снимет её с очереди или убьёт дерево
@@ -177,7 +211,7 @@ impl ShellView {
     /// Экран Кузницы «Сборки и проверки»: панель команд, вкладки «Задачи» и
     /// «Журнал» выбранного проекта (`forge_project_path` даёт оболочка).
     pub(super) fn forge_jobs(&mut self, palette: Palette, _window: &mut Window, cx: &mut Context<Self>) -> Div {
-        self.forge_jobs_drain();
+        self.forge_jobs_drain(cx);
         let editable = self.can_edit();
         let project = self.forge_project_path();
         let has_project = project.is_some();

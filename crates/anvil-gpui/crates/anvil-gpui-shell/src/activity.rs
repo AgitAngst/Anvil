@@ -62,6 +62,8 @@ impl ShellView {
                                     run.end = runs::end_of(result.end);
                                     if result.crashed {
                                         run.seen = false;
+                                        let crashed = run.clone();
+                                        view.desktop_notify_crash(&crashed, cx);
                                     }
                                 }
                             }
@@ -142,6 +144,9 @@ impl ShellView {
     }
 
     pub(super) fn open_program(&mut self, index: usize, cx: &mut Context<Self>) {
+        // Обычный переход снова показывает последний запуск; журнал нужного запуска
+        // ставит обработчик уведомления уже после этого перехода.
+        self.desktop_notify_clear_log();
         let Some(key) = self.items.get(index).map(|item| item.key.clone()) else { return };
         self.goto(Route::Deck, cx);
         self.selected_program = Some(index);
