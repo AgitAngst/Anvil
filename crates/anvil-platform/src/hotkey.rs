@@ -84,9 +84,10 @@ pub struct Hotkey {
     pub pressed: Receiver<()>,
     state: Arc<Mutex<State>>,
     combo: Arc<Mutex<Option<Combo>>>,
-    /// Поток с очередью сообщений: ему шлётся «перерегистрировать».
+    /// Поток с очередью сообщений: ему шлётся «перерегистрировать». Идентификатор известен
+    /// до возврата из `spawn` — поток уже создал очередь, и сообщения не теряются.
     #[cfg(windows)]
-    thread: Arc<Mutex<Option<u32>>>,
+    thread: Option<u32>,
 }
 
 impl Hotkey {
@@ -98,11 +99,22 @@ impl Hotkey {
         let combo = Arc::new(Mutex::new(combo));
         #[cfg(windows)]
         {
-            let thread = Arc::new(Mutex::new(None));
-            let (s, c, t) = (state.clone(), combo.clone(), thread.clone());
-            let _ = std::thread::Builder::new()
+            // Рукопожатие: поток создаёт очередь сообщений (`PeekMessageW`), шлёт свой
+            // идентификатор — и только потом регистрирует сочетание и зовёт `wake`.
+            // Поэтому `spawn` ждёт лишь создания очереди, не дожидаясь `wake`, а
+            // `set`/`Drop` после возврата всегда постят в существующую очередь.
+            let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+            let (s, c) = (state.clone(), combo.clone());
+            let spawned = std::thread::Builder::new()
                 .name("anvil-hotkey".into())
-                .spawn(move || imp::run(tx, s, c, t, wake));
+                .spawn(move || imp::run(tx, ready_tx, s, c, wake));
+            let thread = match spawned {
+                Ok(_) => ready_rx.recv().ok(),
+                Err(_) => None,
+            };
+            if thread.is_none() {
+                *state.lock().unwrap_or_else(|e| e.into_inner()) = State::Invalid;
+            }
             Hotkey { pressed, state, combo, thread }
         }
         #[cfg(not(windows))]
@@ -132,7 +144,7 @@ impl Hotkey {
             *s = next;
         }
         #[cfg(windows)]
-        if let Some(thread) = self.thread.lock().ok().and_then(|t| *t) {
+        if let Some(thread) = self.thread {
             imp::reregister(thread);
         }
     }
@@ -142,7 +154,7 @@ impl Hotkey {
 #[cfg(windows)]
 impl Drop for Hotkey {
     fn drop(&mut self) {
-        if let Some(thread) = self.thread.lock().ok().and_then(|t| *t) {
+        if let Some(thread) = self.thread {
             imp::stop(thread);
         }
     }
@@ -160,7 +172,9 @@ mod imp {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey, UnregisterHotKey,
     };
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetMessageW, MSG, PostThreadMessageW, WM_APP, WM_HOTKEY};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetMessageW, MSG, PeekMessageW, PostThreadMessageW, WM_APP, WM_HOTKEY,
+    };
 
     const ID: i32 = 1;
     /// «Перерегистрировать»: сочетание сменили в настройках.
@@ -170,19 +184,27 @@ mod imp {
 
     pub fn run(
         tx: Pressed,
+        ready: std::sync::mpsc::Sender<u32>,
         state: Arc<Mutex<State>>,
         combo: Arc<Mutex<Option<Combo>>>,
-        thread: Arc<Mutex<Option<u32>>>,
         wake: Arc<dyn Fn() + Send + Sync + 'static>,
     ) {
         // SAFETY: у потока своя очередь сообщений; регистрация и снятие — в этом же потоке.
         unsafe {
-            if let Ok(mut t) = thread.lock() {
-                *t = Some(GetCurrentThreadId());
-            }
+            // Создать очередь до рукопожатия: `PostThreadMessageW` в поток без очереди
+            // отклоняется, и «перерегистрировать»/«остановиться» терялись навсегда.
+            // Сразу после этого `spawn` получает идентификатор, а все сообщения
+            // вызовов `set`/`Drop` уже встают в очередь.
+            let mut peek: MSG = std::mem::zeroed();
+            let _ = PeekMessageW(&mut peek, std::ptr::null_mut(), 0, 0, 0);
+            let _ = ready.send(GetCurrentThreadId());
             let register = || {
                 UnregisterHotKey(std::ptr::null_mut(), ID);
-                let result = match combo.lock().ok().and_then(|c| *c) {
+                // Замок сочетания держится через регистрацию и запись состояния: `set`
+                // либо успевает до снимка (регистрируется новое), либо ждёт и пишет
+                // `Pending` уже после `Ready` — ложного «готово» со старым сочетанием нет.
+                let guard = combo.lock().unwrap_or_else(|e| e.into_inner());
+                let result = match *guard {
                     Some(c) => {
                         let mut mods = MOD_NOREPEAT;
                         for (on, flag) in
@@ -344,5 +366,37 @@ mod tests {
             drop(again);
             std::thread::sleep(Duration::from_millis(50));
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn immediate_drop_frees_the_combo() {
+        // Владелец уничтожен сразу после `spawn`, до первой регистрации.
+        let combo = Combo::parse("Ctrl+Alt+Shift+F20").unwrap();
+        drop(Hotkey::spawn(Some(combo), noop_wake()));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let again = Hotkey::spawn(Some(combo), noop_wake());
+            if wait_state(&again, State::Ready, Duration::from_millis(200)) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "combo still busy after immediate drop: {:?}", again.state());
+            drop(again);
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn immediate_set_registers_the_latest_combo() {
+        // Смена до первой регистрации: в итоге активно новое, старое свободно.
+        let old = Combo::parse("Ctrl+Alt+Shift+F19").unwrap();
+        let new = Combo::parse("Ctrl+Alt+Shift+F18").unwrap();
+        let hotkey = Hotkey::spawn(Some(old), noop_wake());
+        hotkey.set(Some(new));
+        assert!(wait_state(&hotkey, State::Ready, Duration::from_secs(5)), "set: {:?}", hotkey.state());
+        assert_eq!(hotkey.combo(), Some(new));
+        let again = Hotkey::spawn(Some(old), noop_wake());
+        assert!(wait_state(&again, State::Ready, Duration::from_secs(5)), "old again: {:?}", again.state());
     }
 }
