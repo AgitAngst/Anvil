@@ -41,6 +41,8 @@ use gpui_platform::application;
 
 // Экран настроек и его секции — отдельной реализацией `ShellView` (задача 5.4).
 mod settings;
+// Страница программы — отдельной реализацией `ShellView` (задача 6.3).
+mod program;
 
 fn col(color: gpui::Rgba) -> gpui::Hsla {
     color.into()
@@ -795,6 +797,17 @@ struct ShellView {
     /// пишет сюда (приём поля палитры), экран применяет в конфиг при уходе
     /// с вкладки/экрана, а не на каждую букву (как `flush` в egui).
     settings_alias_texts: Rc<RefCell<HashMap<String, String>>>,
+    // Страница программы (`program.rs`, задача 6.3): подтверждение остановки
+    // (имя, PID, служба — для текста диалога; сам остановку делает оболочка
+    // по индексу предмета), фильтр журнала «только ошибки» и снимок установки
+    // одного предмета (`anvil_core::installs::scan`, ключ — ключ предмета):
+    // скан диска на каждый кадр не зовётся, пересчитывается при смене предмета.
+    program_stop: Option<(String, u32, bool)>,
+    program_stop_state: DialogState,
+    _guard_program_stop: gpui::Subscription,
+    program_log_errors: bool,
+    program_installed: Option<(String, Option<anvil_core::installs::Installed>)>,
+    program_dyn_focus: HashMap<String, FocusHandle>,
 }
 
 impl ShellView {
@@ -852,6 +865,8 @@ impl ShellView {
         let guard_about = install_key_guard(about_state.clone(), cx);
         let palette_state = DialogState::new();
         let guard_palette = install_key_guard(palette_state.clone(), cx);
+        let program_stop_state = DialogState::new();
+        let guard_program_stop = install_key_guard(program_stop_state.clone(), cx);
         let focus_gear = tab_stop_handle(cx);
         let mut gear_menu = MenuState::new();
         gear_menu.bind_trigger_focus(focus_gear.clone());
@@ -946,6 +961,12 @@ impl ShellView {
             settings_dyn_focus: HashMap::new(),
             settings_alias_fields: HashMap::new(),
             settings_alias_texts: Rc::new(RefCell::new(HashMap::new())),
+            program_stop: None,
+            program_stop_state,
+            _guard_program_stop: guard_program_stop,
+            program_log_errors: false,
+            program_installed: None,
+            program_dyn_focus: HashMap::new(),
         };
         if let Some(text) = startup_error {
             view.toasts.push(text, Tone::Warning);
@@ -1021,7 +1042,7 @@ impl ShellView {
     /// (перехватчик клавиш диалога фону и так не даёт хода — проверка в
     /// обработчиках второй рубеж, как в примере диалогов набора).
     fn any_dialog_open(&self) -> bool {
-        self.about_state.is_open() || self.palette_state.is_open()
+        self.about_state.is_open() || self.palette_state.is_open() || self.program_stop_state.is_open()
     }
 
     /// Перейти на маршрут: режим сегментов шапки следует маршруту, кроме
