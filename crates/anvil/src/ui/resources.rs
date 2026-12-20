@@ -9,19 +9,14 @@ use eframe::egui::{self, RichText, Ui};
 use crate::app::App;
 use crate::i18n::{self, t};
 use crate::resources::{Build, Disk, Smart};
+
+/// Размер байтами словами; сама функция — в ядре (`anvil_core::resources`).
+pub use crate::resources::bytes_text;
 use crate::worker::display_name;
 
 enum Action {
     Refresh,
     Clean(PathBuf),
-}
-
-/// `12,3 ГБ`, `640 МБ`.
-pub fn bytes_text(bytes: u64) -> String {
-    const GB: f64 = 1024.0 * 1024.0 * 1024.0;
-    const MB: f64 = 1024.0 * 1024.0;
-    let b = bytes as f64;
-    if b >= GB { format!("{:.1} {}", b / GB, t("ГБ")) } else { format!("{:.0} {}", b / MB, t("МБ")) }
 }
 
 pub fn show(app: &mut App, ui: &mut Ui) {
