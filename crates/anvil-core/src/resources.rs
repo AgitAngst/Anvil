@@ -63,6 +63,10 @@ pub struct Snapshot {
 pub struct Input {
     pub letters: Vec<char>,
     pub builds: Vec<(PathBuf, PathBuf)>,
+    /// SMART не читать (PowerShell не запускать): просмотр `--config`
+    /// должен обходиться без побочных действий; снимок честно показывает
+    /// «Windows не отдала сведения о дисках».
+    pub skip_smart: bool,
 }
 
 pub fn read(input: &Input) -> Snapshot {
@@ -79,7 +83,8 @@ pub fn read(input: &Input) -> Snapshot {
         .map(|(project, target)| Build { project: project.clone(), target: target.clone(), bytes: dir_size(target) })
         .collect();
     builds.sort_by_key(|b| std::cmp::Reverse(b.bytes));
-    Snapshot { disks, smart: read_smart(), builds, read: crate::i18n::now() }
+    let smart = if input.skip_smart { Err("skipped".to_owned()) } else { read_smart() };
+    Snapshot { disks, smart, builds, read: crate::i18n::now() }
 }
 
 /// Буква диска пути (`E:\…` → `E`).
@@ -193,7 +198,7 @@ mod tests {
         std::fs::write(dir.join("a").join("b").join("two.bin"), vec![0u8; 234]).unwrap();
         assert_eq!(dir_size(&dir), 1234);
         assert_eq!(dir_size(&dir.join("missing")), 0);
-        let snapshot = read(&Input { letters: vec![], builds: vec![(PathBuf::from("p"), dir.clone())] });
+        let snapshot = read(&Input { letters: vec![], builds: vec![(PathBuf::from("p"), dir.clone())], skip_smart: true });
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(snapshot.builds[0].bytes, 1234);
     }
