@@ -234,8 +234,6 @@ impl ShellView {
                 this.config.roots.push(dir);
                 if this.save_settings(cx) {
                     this.refresh_all(cx);
-                } else {
-                    this.config.roots.pop();
                 }
             });
         })
@@ -406,8 +404,6 @@ impl ShellView {
                                     this.config.deck.pinned.swap(a, b);
                                     if this.save_settings(cx) {
                                         this.refresh_deck(cx);
-                                    } else {
-                                        this.config.deck.pinned.swap(a, b);
                                     }
                                 }
                             }
@@ -433,8 +429,6 @@ impl ShellView {
                                     this.config.deck.pinned.swap(a, b);
                                     if this.save_settings(cx) {
                                         this.refresh_deck(cx);
-                                    } else {
-                                        this.config.deck.pinned.swap(a, b);
                                     }
                                 }
                             }
@@ -609,11 +603,9 @@ impl ShellView {
                         let Some(index) = this.config.deck.removed.iter().position(|k| *k == restore_key) else {
                             return;
                         };
-                        let removed = this.config.deck.removed.remove(index);
+                        this.config.deck.removed.remove(index);
                         if this.save_settings(cx) {
                             this.refresh_deck(cx);
-                        } else {
-                            this.config.deck.removed.insert(index, removed);
                         }
                     }),
                 ),
@@ -990,11 +982,9 @@ impl ShellView {
                         let Some(index) = this.config.roots.iter().position(|r| *r == remove_path) else {
                             return;
                         };
-                        let removed = this.config.roots.remove(index);
+                        this.config.roots.remove(index);
                         if this.save_settings(cx) {
                             this.refresh_all(cx);
-                        } else {
-                            this.config.roots.insert(index, removed);
                         }
                     }),
                 ),
@@ -1028,11 +1018,9 @@ impl ShellView {
                             let Some(index) = this.config.hidden.iter().position(|p| *p == restore_path) else {
                                 return;
                             };
-                            let removed = this.config.hidden.remove(index);
+                            this.config.hidden.remove(index);
                             if this.save_settings(cx) {
                                 this.refresh_deck(cx);
-                            } else {
-                                this.config.hidden.insert(index, removed);
                             }
                         }),
                     ),

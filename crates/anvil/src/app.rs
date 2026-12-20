@@ -145,46 +145,7 @@ fn runs_tag(tag: &anvil_core::launch::Tag) -> crate::runs::Tag {
     }
 }
 
-/// Запись системной истории → запись истории ядра (для решений ядра).
-fn record_of(run: &crate::runs::Run) -> anvil_core::launch::RunRecord {
-    use anvil_core::launch::{EndKind, RunRecord};
-    let end = match run.end {
-        crate::runs::End::Running => EndKind::Running,
-        crate::runs::End::Closed => EndKind::Closed,
-        crate::runs::End::Crashed => EndKind::Crashed,
-        crate::runs::End::Stopped => EndKind::Stopped,
-        crate::runs::End::Lost => EndKind::Lost,
-    };
-    RunRecord {
-        id: run.id,
-        key: run.key.clone(),
-        name: run.name.clone(),
-        profile: run.profile.clone(),
-        source: run.source.clone(),
-        pid: run.pid,
-        started: run.started,
-        ended: run.ended,
-        code: run.code,
-        end,
-        log: run.log.clone(),
-        service: run.service,
-        from_code: run.from_code,
-        seen: run.seen,
-        stopping: run.stopping,
-    }
-}
-
-/// Итог ядра → итог системного слоя (для списка отрисовки и `runs.json`).
-fn end_of(kind: anvil_core::launch::EndKind) -> crate::runs::End {
-    use anvil_core::launch::EndKind;
-    match kind {
-        EndKind::Running => crate::runs::End::Running,
-        EndKind::Closed => crate::runs::End::Closed,
-        EndKind::Crashed => crate::runs::End::Crashed,
-        EndKind::Stopped => crate::runs::End::Stopped,
-        EndKind::Lost => crate::runs::End::Lost,
-    }
-}
+use anvil_core::runs::{end_of, record_of};
 
 /// Что вышло из остановки, начатой окном.
 pub enum StopNote {

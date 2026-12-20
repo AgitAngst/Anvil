@@ -2,8 +2,12 @@
 //! `--working PATH` для работы с отдельным файлом настроек.
 //! Только рабочая сессия занимает профиль и принимает повторную активацию.
 //! Экран «Настройки» (`settings.rs`, задача 5.4) сохраняет через рабочую
-//! сессию; запуск программ Пульта в этой оболочке ещё недоступен.
+//! сессию; только она подключает журнал и управление процессами.
 
+mod activity;
+mod live;
+mod program;
+mod runtime;
 mod profile;
 mod working;
 use profile::{Mode, Profile};
@@ -700,6 +704,11 @@ struct ShellView {
     config: Config,
     config_path: Option<PathBuf>,
     working: Option<Working>,
+    activity: Option<activity::Activity>,
+    runs: Vec<anvil_core::runs::Run>,
+    history: anvil_core::launch::History,
+    launch_guard: anvil_core::launch::LaunchGuard,
+    program_key: Option<String>,
     sync_appearance: bool,
     refresh_task: Option<Task<()>>,
     inputs: Vec<ProjectInput>,
@@ -866,6 +875,11 @@ impl ShellView {
             inputs,
             config_path: None,
             working: None,
+            activity: None,
+            runs: Vec::new(),
+            history: Default::default(),
+            launch_guard: anvil_core::launch::LaunchGuard::new(),
+            program_key: None,
             sync_appearance: false,
             refresh_task: None,
             snapshot,
@@ -1032,6 +1046,7 @@ impl ShellView {
         if self.route == Route::Settings && route != Route::Settings {
             self.settings_flush_aliases(cx);
         }
+        self.program_key = None;
         self.route = route;
         if let Some(mode) = route.mode() {
             self.mode = mode;
@@ -1112,7 +1127,10 @@ impl ShellView {
 
     fn refresh_deck(&mut self, cx: &mut Context<Self>) {
         let now = anvil_core::i18n::now();
+        let selected = self.selected_item().map(|item| item.key.clone());
         self.items = deck_items(&self.config, &self.inputs);
+        self.selected_program = selected.and_then(|key| self.items.iter().position(|item| item.key == key));
+        self.refresh_live(cx);
         self.focus_programs.resize_with(self.items.len(), || tab_stop_handle(cx));
         self.focus_chips.resize_with(self.items.len(), || tab_stop_handle(cx));
         self.focus_sidebar_projects.resize_with(distinct_projects(&self.items).len(), || tab_stop_handle(cx));
@@ -1625,6 +1643,12 @@ impl ShellView {
     /// Основная область по маршруту: Пульт и «Настройки» — настоящие экраны,
     /// Кузница целиком — заглушки каркаса (их наполнение — задача 7.x).
     fn content(&mut self, palette: Palette, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        if self.route == Route::Deck && let Some(key) = &self.program_key {
+            if let Some(index) = self.items.iter().position(|item| &item.key == key) {
+                return self.program_content(index, palette, cx);
+            }
+            self.program_key = None;
+        }
         match self.route {
             Route::Deck => self.deck_content(palette, cx),
             Route::ForgeProject => {
@@ -1888,9 +1912,8 @@ impl Render for ShellView {
                 }
                 trailing = trailing.child(chip.on_click(cx, move |this, _w, cx| {
                     if let Some(i) = this.items.iter().position(|item| item.key == key) {
-                        this.selected_program = Some(i);
+                        this.open_program(i, cx);
                     }
-                    this.goto(Route::Deck, cx);
                 }));
             }
             trailing =
@@ -2056,6 +2079,12 @@ impl Render for ShellView {
 }
 
 fn main() {
+    #[cfg(windows)]
+    if std::env::args().nth(1).as_deref() == Some("--ctrl-break") {
+        let ok = std::env::args().nth(2).and_then(|arg| arg.parse::<u32>().ok())
+            .filter(|pid| *pid > 0).is_some_and(anvil_platform::process::ctrl_break);
+        std::process::exit(i32::from(!ok));
+    }
     let cli = parse_cli(&std::env::args().skip(1).collect::<Vec<_>>()).unwrap_or_else(|err| {
         eprintln!("{err}");
         std::process::exit(2);

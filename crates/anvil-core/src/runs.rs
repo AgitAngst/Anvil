@@ -443,7 +443,48 @@ pub fn log_level(line: &str) -> LogLevel {
     }
 }
 
-/// История запусков: `runs.json` рядом с `anvil.toml`. Хранится последних 200.
+/// Запись системной истории → запись истории ядра (для решений ядра).
+pub fn record_of(run: &Run) -> crate::launch::RunRecord {
+    use crate::launch::{EndKind, RunRecord};
+    let end = match run.end {
+        End::Running => EndKind::Running,
+        End::Closed => EndKind::Closed,
+        End::Crashed => EndKind::Crashed,
+        End::Stopped => EndKind::Stopped,
+        End::Lost => EndKind::Lost,
+    };
+    RunRecord {
+        id: run.id,
+        key: run.key.clone(),
+        name: run.name.clone(),
+        profile: run.profile.clone(),
+        source: run.source.clone(),
+        pid: run.pid,
+        started: run.started,
+        ended: run.ended,
+        code: run.code,
+        end,
+        log: run.log.clone(),
+        service: run.service,
+        from_code: run.from_code,
+        seen: run.seen,
+        stopping: run.stopping,
+    }
+}
+
+/// Итог ядра → итог системного слоя (для списка отрисовки и `runs.json`).
+pub fn end_of(kind: crate::launch::EndKind) -> End {
+    use crate::launch::EndKind;
+    match kind {
+        EndKind::Running => End::Running,
+        EndKind::Closed => End::Closed,
+        EndKind::Crashed => End::Crashed,
+        EndKind::Stopped => End::Stopped,
+        EndKind::Lost => End::Lost,
+    }
+}
+
+/// История запусков: последние 200 записей в `cache/runs.json`.
 pub fn load(path: &Path) -> Vec<Run> {
     std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }

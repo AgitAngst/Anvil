@@ -76,6 +76,7 @@ impl ShellView {
             _activation: activation,
         });
         if self.load_error.is_none() {
+            self.start_activity(path, cx);
             self.scan_working(cx);
         }
     }
@@ -100,6 +101,7 @@ impl ShellView {
             self.push_toast(format!("{}: {error}", anvil_core::i18n::t("Настройки не сохранены")), Tone::Danger, cx);
             return false;
         }
+        anvil_core::runs::set_force_after(self.config.runs.force_after);
         cx.notify();
         true
     }
@@ -118,6 +120,10 @@ impl ShellView {
             return;
         }
         self.config = work.display_config();
+        let path = work.path.clone();
+        self.start_activity(&path, cx);
+        self.settings_alias_fields.clear();
+        self.settings_alias_texts.borrow_mut().clear();
         self.sync_appearance = true;
         self.scan_working(cx);
         cx.notify();
