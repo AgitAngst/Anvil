@@ -1,6 +1,6 @@
 # Changelog
 
-## Anvil 1.4.0 — Unreleased
+## Anvil 1.5.0 — Unreleased
 
 - Introduced `anvil-platform` 0.1.0, a shared Rust crate for desktop integrations with no GUI dependencies.
 - Moved Windows sign-in startup registration into the crate. Anvil keeps its existing `Anvil` registry value, quoted executable path, `--tray` flag and Task Manager override handling.
@@ -9,4 +9,5 @@
 - Protected unreadable or malformed configuration files from automatic saves, including the first close-to-tray hint. Read-only profiles use the same parser and migrations without writing back.
 - Moved global shortcuts, optional tray support, WinRT notifications, single-instance activation, process control, credential storage and disk queries behind `anvil-platform`. Existing portable command fallbacks remain available.
 - Shared navigation, profile selection, launch tracking, crash history and background event handling through `anvil-core`. Duplicate launch events no longer create a second history record.
-- Expanded the experimental GPUI shell with keyboard navigation, a command palette, status bar, About dialog and a separate component gallery. The shell uses the core translation dictionary and remains read-only; egui is still the default.
+- Expanded the experimental GPUI shell with keyboard navigation, a command palette, status bar, About dialog and a separate component gallery. The shell uses the core translation dictionary; egui is still the default.
+- Added an explicit GPUI working profile (`--working <anvil.toml>`): one owner between the egui and GPUI shells, second-launch activation, guarded settings saves, and a full settings screen. `--config` stays read-only and demos stay in memory; launching programs in the GPUI shell is not connected yet.
