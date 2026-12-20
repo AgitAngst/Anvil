@@ -6,8 +6,11 @@
 //! этого среза, честно и без имитации:
 //! - остановка — через страницу предмета (6.3): в меню строки её нет, у
 //!   работающей копии есть «К окну», а страница уже доступна пунктом выше;
-//! - папок и открытия Godot в меню нет: у оболочки пока нет ни открытия
-//!   папок, ни выбора редактора (см. пояснения вкладок настроек);
+//! - папок в меню нет (открытия папок у оболочки пока нет); открытие Godot
+//!   в редакторе, игра из исходников и выбор пути Godot — `engines.rs`
+//!   (приёмка 10.9): «Открыть в Godot/Unity», «Играть из исходников» и
+//!   «Путь к Godot…» в этом меню есть, экспорт из кода идёт через
+//!   «Экспортировать и играть» туда же, а не в Кузницу;
 //! - «Профили…» открывает вкладку «Пульт» настроек, где профили предметов
 //!   выбираются сейчас; редактор пресетов (`presets.rs` egui) — отдельный
 //!   диалог той же задачи 6.2 и придёт своим куском.
@@ -59,7 +62,15 @@ enum RowMenuAction {
     Profiles,
     /// Запуск как в egui: из кода — свежая сборка (`Ctrl+Enter`, у Godot —
     /// экспорт и игра), иначе — установленное/экспорт/редактор движка.
+    /// Исполняет `engine_run_item` (`engines.rs`), не голый `run_item`:
+    /// у движков свой путь (экспорт, редактор Unity).
     Run { from_code: bool },
+    /// Играть из исходников (Godot): редактор с `--path`, в обход экспорта.
+    PlaySource,
+    /// Открыть проект в редакторе движка (Godot `-e`, Unity `-projectPath`).
+    OpenEditor,
+    /// «Путь к Godot…»: выбрать exe редактора в настройках (только `can_edit()`).
+    GodotPath,
     /// Страница предмета (`Alt+Enter`).
     Page,
     /// Открыть проект в Кузнице (`Shift+Enter`): предмета — выбранным.
@@ -287,18 +298,26 @@ impl ShellView {
                 ));
                 specs.push(spec(
                     "play-source",
-                    RowMenuAction::Run { from_code: false },
+                    RowMenuAction::PlaySource,
                     MenuEntry::item(MenuItem::new(t("Играть из исходников")).icon(Icon::Play)),
                 ));
-                // «Открыть в Godot» и «Путь к Godot…» egui требуют редактора
-                // и выбора файла: методов в этом срезе нет (страница 6.3).
+                specs.push(spec(
+                    "open-editor",
+                    RowMenuAction::OpenEditor,
+                    MenuEntry::item(MenuItem::new(t("Открыть в Godot")).icon(Icon::Pencil)),
+                ));
+                specs.push(spec(
+                    "godot-path",
+                    RowMenuAction::GodotPath,
+                    MenuEntry::item(MenuItem::new(t("Путь к Godot…")).icon(Icon::Folder).disabled(!editable)),
+                ));
             }
             Kind::Unity => {
                 // Запуск Unity-предмета и есть открытие редактора (как
                 // `launch_item` в egui: проект — в своей версии движка).
                 specs.push(spec(
                     "editor",
-                    RowMenuAction::Run { from_code: false },
+                    RowMenuAction::OpenEditor,
                     MenuEntry::item(MenuItem::new(t("Открыть в Unity")).icon(Icon::Pencil)),
                 ));
             }
@@ -465,13 +484,20 @@ impl ShellView {
                     }
                     return;
                 }
-                self.run_item(index, from_code, false, cx);
+                self.engine_run_item(index, from_code, false, cx);
             }
             RowMenuAction::Profiles => {
                 self.settings_tab = 1;
                 self.goto(Route::Settings, cx);
             }
-            RowMenuAction::Run { from_code } => self.run_item(index, from_code, false, cx),
+            RowMenuAction::Run { from_code } => self.engine_run_item(index, from_code, false, cx),
+            RowMenuAction::PlaySource => self.engine_play_from_source(index, cx),
+            RowMenuAction::OpenEditor => self.open_engine_editor(index, cx),
+            RowMenuAction::GodotPath => {
+                if self.can_edit() {
+                    self.choose_godot_editor(cx);
+                }
+            }
             RowMenuAction::Page => self.open_program(index, cx),
             RowMenuAction::Forge => {
                 self.selected_program = Some(index);

@@ -2,7 +2,8 @@
 //! разделы egui-страницы программы (`crates/anvil/src/ui/page.rs`) —
 //! экземпляры, профили запуска, журнал, версии и история запусков.
 //! Запуск, остановку, повтор и переключение к окну делает сама оболочка
-//! (`run_item`/`stop_item`/`repeat_item`/`switch_item` в `main.rs`), страница
+//! (`run_item`/`stop_item`/`repeat_item`/`switch_item` в `main.rs`, движки —
+//! диспетчер `engine_run_item` в `engines.rs`), страница
 //! только показывает снимки (`runs`, `history`, установки через
 //! `anvil_core::installs::scan`) и собирает кнопки. Вне рабочего режима
 //! (`can_edit()` ложен) все действия отключены, а выбор профиля не пишется.
@@ -549,6 +550,14 @@ impl ShellView {
             match look.main {
                 MainAction::Launch => (format!("{} · {}", t("Запустить"), chosen_profile.label()), MainAct::Run(false)),
                 MainAction::FromCode => (t("Собрать и запустить").to_owned(), MainAct::Run(true)),
+                // Движки (как egui-`primary`): у Godot главная — «Играть»
+                // (экспорт или исходники), у Unity — открыть в своей версии.
+                MainAction::Editor if item.kind == Kind::Godot => (t("Играть").to_owned(), MainAct::Run(false)),
+                MainAction::Editor if item.kind == Kind::Unity => {
+                    let text =
+                        if look.hint.is_empty() { t("Открыть в Unity").to_owned() } else { look.hint.clone() };
+                    (text, MainAct::Run(false))
+                }
                 MainAction::Focus(_) => (t("К окну").to_owned(), MainAct::Switch),
                 MainAction::Journal => (t("Журнал").to_owned(), MainAct::None),
                 MainAction::Install | MainAction::Editor | MainAction::Nothing => {
@@ -575,7 +584,9 @@ impl ShellView {
                         return;
                     }
                     match main_act {
-                        MainAct::Run(from_code) => this.run_item(index, from_code, false, cx),
+                        // Движки — через `engines`: Godot из кода — экспорт,
+                        // Unity — редактор своей версии; Rust делегируется туда же.
+                        MainAct::Run(from_code) => this.engine_run_item(index, from_code, false, cx),
                         MainAct::Switch => match same_profile_running {
                             Some(pid) => this.switch_instance(index, pid, cx),
                             None => this.switch_item(index, cx),
@@ -594,6 +605,44 @@ impl ShellView {
                     .on_click(cx, move |this, _window, cx| {
                         if this.can_edit() {
                             this.switch_item(index, cx);
+                        }
+                    }),
+            );
+        }
+        // Движковые кнопки страницы (egui: «Открыть в Godot», «Из исходников»,
+        // «Путь к Godot…»): все через `engines.rs`, вне рабочего режима отключены
+        // вместе с остальными действиями страницы.
+        if item.kind == Kind::Godot && !item.is_self() {
+            let focus = self.program_focus(cx, "godot-open");
+            actions = actions.child(
+                Button::secondary(palette, "shell-program-godot-open", t("Открыть в Godot"))
+                    .disabled(!editable)
+                    .focus(focus)
+                    .on_click(cx, move |this, _window, cx| {
+                        if this.can_edit() {
+                            this.open_engine_editor(index, cx);
+                        }
+                    }),
+            );
+            let focus = self.program_focus(cx, "godot-source");
+            actions = actions.child(
+                Button::ghost(palette, "shell-program-godot-source", t("Играть из исходников"))
+                    .disabled(!editable)
+                    .focus(focus)
+                    .on_click(cx, move |this, _window, cx| {
+                        if this.can_edit() {
+                            this.engine_play_from_source(index, cx);
+                        }
+                    }),
+            );
+            let focus = self.program_focus(cx, "godot-path");
+            actions = actions.child(
+                Button::ghost(palette, "shell-program-godot-path", t("Путь к Godot…"))
+                    .disabled(!editable)
+                    .focus(focus)
+                    .on_click(cx, move |this, _window, cx| {
+                        if this.can_edit() {
+                            this.choose_godot_editor(cx);
                         }
                     }),
             );
@@ -908,7 +957,7 @@ impl ShellView {
                                 return;
                             }
                             this.program_choose_profile(&item_for_run, &run_name, cx);
-                            this.run_item(index, from_code, false, cx);
+                            this.engine_run_item(index, from_code, false, cx);
                         }),
                     );
                 }

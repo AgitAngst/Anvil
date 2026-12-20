@@ -50,11 +50,11 @@ pub(super) fn snapshot(
 
     // Движки: только Godot/Unity; у остальных предметов записи нет (как `engine = None` в egui).
     let mut engines: HashMap<PathBuf, ds::EngineState> = HashMap::new();
-    let mut godot_without_export = false;
+    let mut has_godot = false;
     for item in items {
         if matches!(item.kind, Kind::Godot | Kind::Unity) && !engines.contains_key(&item.project) {
             let state = engine_state(&item.project, item.kind);
-            godot_without_export |= item.kind == Kind::Godot && state.exported_at.is_none();
+            has_godot |= item.kind == Kind::Godot;
             engines.insert(item.project.clone(), state);
         }
     }
@@ -82,8 +82,8 @@ pub(super) fn snapshot(
             }
         }
     }
-    // Редактор Godot нужен виду строки лишь когда экспорта нет; ищем лениво, как egui кэширует.
-    let godot_found = godot_without_export && godot_editor_found(config.godot.as_deref());
+    // Настройки показывают редактор и для уже экспортированных проектов.
+    let godot_found = has_godot && super::engines::godot_editor_path(config.godot.as_deref()).is_some();
 
     // Сборки из кода: `target` из cargo-метаданных проекта и время release-exe.
     // Хеш из `builds.json` сюда не завезён (пути конфига у снимка нет) — метка честно
@@ -196,21 +196,7 @@ fn engine_state(dir: &Path, kind: Kind) -> ds::EngineState {
     }
 }
 
-/// `export_path` первого пресета под Windows (`platform="Windows Desktop"`), путь относительно проекта.
-fn windows_export_path(presets: &str) -> Option<String> {
-    let mut windows = false;
-    for line in presets.lines().map(str::trim) {
-        if line.starts_with("[preset.") && !line.contains(".options") {
-            windows = false;
-        } else if let Some(platform) = line.strip_prefix("platform=") {
-            windows = platform.trim_matches('"') == "Windows Desktop";
-        } else if windows && let Some(path) = line.strip_prefix("export_path=") {
-            let path = path.trim_matches('"').trim_start_matches("res://");
-            return (!path.is_empty()).then(|| path.replace('/', std::path::MAIN_SEPARATOR_STR));
-        }
-    }
-    None
-}
+use super::engines::windows_export_path;
 
 fn modified(path: &Path) -> Option<i64> {
     let time = std::fs::metadata(path).ok()?.modified().ok()?;
@@ -234,21 +220,6 @@ fn unity_roots() -> Vec<PathBuf> {
         }
     }
     roots
-}
-
-/// Редактор Godot: путь из настроек (`godot = "…"`), иначе первый `godot*.exe` в `PATH`.
-fn godot_editor_found(configured: Option<&Path>) -> bool {
-    if let Some(path) = configured {
-        return path.is_file();
-    }
-    let Some(paths) = std::env::var_os("PATH") else { return false };
-    std::env::split_paths(&paths).any(|dir| {
-        let Ok(entries) = std::fs::read_dir(dir) else { return false };
-        entries.flatten().map(|e| e.path()).any(|p| {
-            let name = p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
-            name.starts_with("godot") && name.ends_with(".exe") && !name.contains("console")
-        })
-    })
 }
 
 #[cfg(test)]

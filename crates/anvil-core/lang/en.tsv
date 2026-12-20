@@ -1012,11 +1012,13 @@ Anvil — оболочка GPUI	Anvil — GPUI shell
 Настройки сейчас нельзя менять: оболочка работает без сохранения (демо или файл настроек недоступен для записи).	Settings cannot be changed right now: the shell runs without saving (demo mode, or the settings file is not writable).
 Автозапуск оболочка GPUI пока не подключает: запись в реестре не читается и не пишется.	The GPUI shell does not wire up autostart yet: the registry entry is neither read nor written.
 Открытие папок оболочка GPUI пока не выполняет.	The GPUI shell does not open folders yet.
-Выбор редактора Godot оболочка GPUI пока не выполняет: обнаружение движков придёт с экранами Кузницы.	The GPUI shell does not pick the Godot editor yet: engine detection arrives with the Forge screens.
-Список редакторов из Unity Hub оболочка GPUI пока не читает.	The GPUI shell does not read the Unity Hub editors list yet.
+Редактор Godot	Godot editor
+Запуск проекта Godot	Running a Godot project
+Экспорт не удался	Export failed
+Экспорт этого предмета уже идёт	This item is already being exported
+Экспортировать и играть, играть из исходников и открыть в редакторе — на странице предмета и в меню строки Пульта.	Use the item page or the Deck row menu to export and play, play from source or open the editor.
 Открыть файл слов и перечитать правила оболочка GPUI пока не умеет: это действие egui-версии.	The GPUI shell cannot open the words file or re-check the rules yet: that is an egui-version action.
 Токен: github_pat_…	Token: github_pat_…
-Токен хранится в хранилище ключей Windows. Оболочка GPUI его пока не подключает: ввести и сохранить токен можно в egui-версии (Настройки → Кузница).	The token is stored in the Windows credential store. The GPUI shell does not wire it up yet: enter and save the token in the egui version (Settings → Forge).
 Повторить запуск	Retry launch
 Поиск программ	Search programs
 Очистить поиск	Clear search
@@ -1120,7 +1122,9 @@ GitHub	GitHub
 Проект не выбран: выберите проект на Пульте, чтобы увидеть его GitHub.	No project selected: choose a project on the Deck to see its GitHub.
 Сведения о GitHub ещё не загружены.	GitHub details have not been loaded yet.
 Способ добавления проекта	How to add the project
-Токен GitHub берётся автоматически — хранилище Windows или git, тот же, что в egui-версии; здесь его задать пока нельзя.	The GitHub token is taken automatically — Windows credential storage or git, the same as in the egui build; it cannot be set here yet.
+Токен GitHub берётся из хранилища Windows или Git. Изменить его можно в настройках Кузницы.	The GitHub token comes from Windows Credential Manager or Git. Change it in Forge settings.
+Не удалось удалить токен GitHub	Could not remove the GitHub token
+О токене GitHub	About the GitHub token
 У этого проекта нет origin на GitHub.	This project has no origin on GitHub.
 Сборка amber-admin…	Building amber-admin…
 удалена	removed
@@ -1135,3 +1139,10 @@ GitHub	GitHub
 Источник недоступен	Source unavailable
 Чтение ~/.claude доступно только в рабочем профиле.	Reading ~/.claude requires a working profile.
 Папка .claude не найдена: нет USERPROFILE/HOME.	The .claude folder was not found: no USERPROFILE/HOME.
+Подождите: команда ещё готовится	Wait: the command is still being prepared
+Не удалось поставить задачу в очередь	Could not queue the task
+Не удалось отменить задачу	Could not cancel the task
+Недопустимое место диагностики	Invalid diagnostic location
+Место диагностики вне проекта	Diagnostic location is outside the project
+Файл диагностики не найден	Diagnostic file not found
+Мастер выпуска	Release wizard

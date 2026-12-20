@@ -13,6 +13,7 @@
 //! и без записи `Cargo.lock`), как в `runtime.rs`.
 
 use std::collections::HashMap;
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use anvil_core::jobs::{self, Job, JobId, Level, LineKind, Task};
@@ -59,8 +60,12 @@ struct Runner {
 /// Сколько строк журнала рисуем: хвост, как журнал запуска на странице программы.
 const LOG_SHOWN: usize = 500;
 
-/// Тон точки и бейджа состояния задачи — как `state` в egui (`ui/jobs.rs`).
+/// Тон точки и бейджа состояния задачи — как `state` в egui (`ui/jobs.rs`):
+/// задача в очереди нейтральна, идущая — акцентная.
 fn state_tone(job: &Job) -> Tone {
+    if job.queued() {
+        return Tone::Neutral;
+    }
     match &job.finished {
         None => Tone::Accent,
         Some((outcome, _)) if outcome.cancelled => Tone::Neutral,
@@ -69,20 +74,93 @@ fn state_tone(job: &Job) -> Tone {
     }
 }
 
-fn tone_is_queued(job: &Job) -> bool {
-    job.queued()
-}
-
 fn elapsed_text(job: &Job) -> String {
     anvil_core::i18n::span(job.elapsed().as_secs() as i64)
 }
 
 fn units_text(job: &Job) -> String {
     match job.spec.expected_units {
+        // Скачивание: ход в килобайтах — показать мегабайты, как строка состояния egui.
+        Some(total) if job.spec.bytes => {
+            let mb = |kb: u32| format!("{:.1}", kb as f32 / 1024.0);
+            format!("{}/{} {}", mb(job.units.min(total)), mb(total), t("МБ"))
+        }
         Some(total) => format!("{}/{}", job.units.min(total), total),
         None if job.units > 0 => job.units.to_string(),
         None => String::new(),
     }
+}
+
+/// Чем место диагностики не годится для перехода в редактор.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DiagOpenError {
+    /// Пустой путь, нулевая строка/столбец или символы, опасные для командной строки редактора.
+    Invalid,
+    /// Путь уходит за корень проекта (`..`, чужой абсолютный путь) — вне проекта.
+    Outside,
+}
+
+/// Лексическая нормализация пути без файловой системы: `.` убирается,
+/// `..` снимает предыдущий компонент; выход за корень — `None`.
+fn normalized_path(path: &Path) -> Option<PathBuf> {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    return None;
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    Some(out)
+}
+
+/// Компоненты равны с учётом регистра там, где так устроены пути (Windows).
+fn same_component(a: Component<'_>, b: Component<'_>) -> bool {
+    if cfg!(windows) {
+        a.as_os_str().to_string_lossy().eq_ignore_ascii_case(&b.as_os_str().to_string_lossy())
+    } else {
+        a.as_os_str() == b.as_os_str()
+    }
+}
+
+/// Лежит ли `candidate` внутри `base` (по компонентам, без обращений к диску).
+fn path_within(candidate: &Path, base: &Path) -> bool {
+    let mut rest = candidate.components();
+    for part in base.components() {
+        match rest.next() {
+            Some(next) if same_component(next, part) => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// Куда поведёт переход из диагностики: путь файла строго внутри проекта,
+/// строка и столбец от 1, без символов командной оболочки (`" % & | < > ^`
+/// и управляющих) — платформенный запуск передаёт путь одним аргументом
+/// через `cmd /C code -g`, и эти символы там обязаны быть запрещены заранее.
+fn editor_target(project: &Path, file: &Path, line: u32, col: u32) -> Result<(PathBuf, u32, u32), DiagOpenError> {
+    if line == 0 || col == 0 || file.as_os_str().is_empty() {
+        return Err(DiagOpenError::Invalid);
+    }
+    let joined = if file.is_absolute() { file.to_path_buf() } else { project.join(file) };
+    let name = joined.to_string_lossy();
+    if name.chars().any(|c| c.is_control() || matches!(c, '"' | '%' | '&' | '|' | '<' | '>' | '^')) {
+        return Err(DiagOpenError::Invalid);
+    }
+    let Some(target) = normalized_path(&joined) else { return Err(DiagOpenError::Outside) };
+    let Some(base) = normalized_path(project) else { return Err(DiagOpenError::Outside) };
+    if path_within(&target, &base) && path_within(&base, &target) {
+        return Err(DiagOpenError::Invalid);
+    }
+    if !path_within(&target, &base) {
+        return Err(DiagOpenError::Outside);
+    }
+    Ok((target, line, col))
 }
 
 impl ShellView {
@@ -162,14 +240,48 @@ impl ShellView {
     }
 
     /// Отменить задачу: исполнитель сам снимет её с очереди или убьёт дерево
-    /// процессов, итог придёт обычным `Finished`.
-    fn forge_cancel(&mut self, id: JobId) {
+    /// процессов, итог придёт обычным `Finished`. Завершённую не трогаем,
+    /// отказ канала показываем тостом, а не теряем молча.
+    fn forge_cancel(&mut self, id: JobId, cx: &mut Context<Self>) {
         if !self.can_edit() {
             return;
         }
-        if let Some(runner) = &self.forge_jobs.runner {
-            let _ = runner.cmd.send(jobs::Cmd::Cancel(id));
+        if self.forge_jobs.queue.job(id).is_none_or(|job| job.finished.is_some()) {
+            return;
         }
+        let sent = self.forge_jobs.runner.as_ref().is_some_and(|runner| runner.cmd.send(jobs::Cmd::Cancel(id)).is_ok());
+        if !sent {
+            self.push_toast(t("Не удалось отменить задачу").to_owned(), Tone::Danger, cx);
+        }
+    }
+
+    /// Перейти из диагностики в редактор (`code -g файл:строка:столбец`), как
+    /// клик по месту в egui. Путь обязан лежать внутри проекта задачи и быть
+    /// безопасным для командной строки (`editor_target`); отсутствующий файл
+    /// и отказ запуска — тостом с ошибкой, а не молча.
+    fn forge_open_diag(&mut self, project: &Path, file: &Path, line: u32, col: u32, cx: &mut Context<Self>) {
+        if !self.can_edit() {
+            return;
+        }
+        let reason = match editor_target(project, file, line, col) {
+            Ok((target, line, col)) if target.is_file() => {
+                if !project
+                    .canonicalize()
+                    .is_ok_and(|root| target.canonicalize().is_ok_and(|path| path.starts_with(root)))
+                {
+                    self.push_toast(t("Место диагностики вне проекта").to_owned(), Tone::Danger, cx);
+                    return;
+                }
+                match anvil_platform::open_code_at(&target, line, col, project) {
+                    Ok(()) => return,
+                    Err(error) => error,
+                }
+            }
+            Ok(_) => t("Файл диагностики не найден").to_owned(),
+            Err(DiagOpenError::Invalid) => t("Недопустимое место диагностики").to_owned(),
+            Err(DiagOpenError::Outside) => t("Место диагностики вне проекта").to_owned(),
+        };
+        self.push_toast(format!("{}: {reason}", t("Открыть в VS Code")), Tone::Danger, cx);
     }
 
     /// Поставить проверку/сборку выбранного проекта в очередь. Метаданные для
@@ -180,6 +292,7 @@ impl ShellView {
         }
         self.forge_ensure_runner(cx);
         if self.forge_jobs.meta_task.is_some() {
+            self.push_toast(t("Подождите: команда ещё готовится").to_owned(), Tone::Warning, cx);
             return;
         }
         let Some(project) = self.forge_project_path() else {
@@ -195,13 +308,23 @@ impl ShellView {
             let _ = this.update(cx, |this, cx| {
                 this.forge_jobs.meta_task = None;
                 if !this.can_edit() {
+                    this.push_toast(
+                        t("данные только для чтения: запуск и сохранение отключены").to_owned(),
+                        Tone::Warning,
+                        cx,
+                    );
                     return;
                 }
                 let spec = jobs::spec(&project, meta.as_ref(), &task, release, build_jobs);
                 let id = this.forge_jobs.queue.enqueue(spec);
+                let mut send_failed = true;
                 if let (Some(runner), Some(job)) = (&this.forge_jobs.runner, this.forge_jobs.queue.job(id)) {
                     let run_spec = job.spec.clone();
-                    let _ = runner.cmd.send(jobs::Cmd::Run(id, Box::new(run_spec)));
+                    send_failed = runner.cmd.send(jobs::Cmd::Run(id, Box::new(run_spec))).is_err();
+                }
+                if send_failed {
+                    this.forge_jobs.queue.apply(jobs::Event::Finished(id, jobs::Outcome::default()));
+                    this.push_toast(t("Не удалось поставить задачу в очередь").to_owned(), Tone::Danger, cx);
                 }
                 this.forge_jobs.tab = 0;
                 cx.notify();
@@ -288,6 +411,7 @@ impl ShellView {
             status = status
                 .child(Dot::decorative(palette, state_tone(&shown)))
                 .child(div().child(project_label(&shown.project)))
+                .child(Mono::decorative(palette, shown.spec.title.clone()).color(palette.weak))
                 .child(Badge::decorative(palette, state_tone(&shown), shown.state_text()))
                 .child(Mono::decorative(palette, elapsed_text(&shown)).color(palette.weak));
             if shown.running() || shown.queued() {
@@ -302,6 +426,44 @@ impl ShellView {
                 if !units.is_empty() {
                     status = status.child(Mono::decorative(palette, units).color(palette.weak));
                 }
+            }
+            // Идущую задачу из строки состояния отменяют, завершённую — открывают журнал,
+            // как клик по итогу в egui (`ui/jobs.rs::status`).
+            let shown_id = shown.id;
+            if shown.finished.is_none() {
+                let cancel_focus = self.jobs_focus(cx, &format!("status-cancel-{shown_id}"));
+                status = status.child(
+                    IconButton::at(
+                        palette,
+                        ElementId::named_usize("shell-forge-status-cancel", shown_id as usize),
+                        Icon::Stop,
+                        t("Отменить задачу"),
+                    )
+                    .tooltip(t("Отменить задачу"))
+                    .disabled(!editable)
+                    .focus(cancel_focus)
+                    .on_click(cx, move |this, _window, cx| {
+                        this.forge_cancel(shown_id, cx);
+                        cx.notify();
+                    }),
+                );
+            } else {
+                let open_focus = self.jobs_focus(cx, &format!("status-open-{shown_id}"));
+                status = status.child(
+                    Button::ghost_at(
+                        palette,
+                        ElementId::named_usize("shell-forge-status-open", shown_id as usize),
+                        t("Журнал"),
+                    )
+                    .label(t("Журнал"))
+                    .focus(open_focus)
+                    .on_click(cx, move |this, _window, cx| {
+                        this.forge_jobs.queue.select(shown_id);
+                        this.forge_jobs.tab = 1;
+                        this.forge_jobs.log_tab = 0;
+                        cx.notify();
+                    }),
+                );
             }
             let queued = self.forge_jobs.queue.queued_count();
             if queued > 0 {
@@ -363,13 +525,13 @@ impl ShellView {
             if is_selected {
                 row = row.bg(col(palette.soft(palette.accent)));
             }
-            row =
-                row.child(Dot::decorative(palette, if tone_is_queued(job) { Tone::Neutral } else { state_tone(job) }))
-                    .child(
-                        div().flex().flex_col().child(div().child(project_label(&job.project))).child(
-                            Mono::decorative(palette, job.spec.title.clone()).color(palette.weak).truncate(true),
-                        ),
-                    );
+            row = row.child(Dot::decorative(palette, state_tone(job))).child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(div().child(project_label(&job.project)))
+                    .child(Mono::decorative(palette, job.spec.title.clone()).color(palette.weak).truncate(true)),
+            );
             if job.finished.is_none() {
                 let units = units_text(job);
                 row = row.child(Progress::at(
@@ -415,7 +577,7 @@ impl ShellView {
                     .disabled(!editable)
                     .focus(cancel_focus)
                     .on_click(cx, move |this, _window, cx| {
-                        this.forge_cancel(job_id);
+                        this.forge_cancel(job_id, cx);
                         cx.notify();
                     }),
                 );
@@ -458,7 +620,7 @@ impl ShellView {
                     .disabled(!editable)
                     .focus(focus)
                     .on_click(cx, move |this, _window, cx| {
-                        this.forge_cancel(job_id);
+                        this.forge_cancel(job_id, cx);
                         cx.notify();
                     }),
             );
@@ -510,7 +672,8 @@ impl ShellView {
                 let mut diags: Vec<&jobs::Diag> = job.diags.iter().collect();
                 diags.sort_by_key(|d| d.level != Level::Error);
                 let mut body = div().flex().flex_col().gap(px(sizes::GAP_Y));
-                for diag in diags {
+                let diag_project = job.project.clone();
+                for (n, diag) in diags.iter().enumerate() {
                     let (label, tone) = match diag.level {
                         Level::Error => (t("ошибка"), Tone::Danger),
                         Level::Warning => (t("предупреждение"), Tone::Warning),
@@ -518,9 +681,26 @@ impl ShellView {
                     let mut row = div().flex().flex_row().items_center().gap(px(sizes::GAP_X));
                     row = row.child(Badge::decorative(palette, tone, label));
                     if let Some((file, line, column)) = &diag.place {
+                        // Место в коде — переход в редактор, как клик в egui; путь
+                        // проверяется в `forge_open_diag` (`editor_target`).
+                        let place = format!("{}:{line}:{column}", file.display());
+                        let diag_file = file.clone();
+                        let diag_line = *line;
+                        let diag_col = *column;
+                        let open_project = diag_project.clone();
+                        let open_focus = self.jobs_focus(cx, &format!("diag-open-{job_id}-{n}"));
                         row = row.child(
-                            Mono::decorative(palette, format!("{}:{line}:{column}", file.display()))
-                                .color(palette.accent_text),
+                            Button::ghost_at(
+                                palette,
+                                ElementId::named_usize("shell-forge-diag-open", n),
+                                place.clone(),
+                            )
+                            .label(place)
+                            .disabled(!editable)
+                            .focus(open_focus)
+                            .on_click(cx, move |this, _window, cx| {
+                                this.forge_open_diag(&open_project, &diag_file, diag_line, diag_col, cx);
+                            }),
                         );
                     }
                     row = row.child(div().flex_1().min_w(px(0.0)).child(div().child(diag.message.clone())));
@@ -562,5 +742,121 @@ impl ShellView {
             view = view.child(Note::decorative(palette, t("Показаны последние 500 строк журнала.")));
         }
         view
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn job_after(events: &[jobs::Event]) -> Job {
+        let mut queue = jobs::Queue::new();
+        let id = queue.enqueue(jobs::spec(Path::new("p"), None, &Task::Build, false, 0));
+        for event in events {
+            queue.apply(match event {
+                jobs::Event::Started(_) => jobs::Event::Started(id),
+                jobs::Event::Finished(_, outcome) => jobs::Event::Finished(id, outcome.clone()),
+                _ => continue,
+            });
+        }
+        queue.jobs()[0].clone()
+    }
+
+    #[test]
+    fn queued_tone_is_neutral_like_egui() {
+        assert_eq!(state_tone(&job_after(&[])), Tone::Neutral, "в очереди — нейтральная, как в egui");
+        assert_eq!(state_tone(&job_after(&[jobs::Event::Started(0)])), Tone::Accent, "идущая — акцентная");
+    }
+
+    #[test]
+    fn finished_tones_match_outcome() {
+        let ok = job_after(&[
+            jobs::Event::Started(0),
+            jobs::Event::Finished(0, jobs::Outcome { ok: true, code: Some(0), ..jobs::Outcome::default() }),
+        ]);
+        assert_eq!(state_tone(&ok), Tone::Success);
+        let cancelled = job_after(&[
+            jobs::Event::Started(0),
+            jobs::Event::Finished(0, jobs::Outcome { cancelled: true, ..jobs::Outcome::default() }),
+        ]);
+        assert_eq!(state_tone(&cancelled), Tone::Neutral);
+        let failed = job_after(&[
+            jobs::Event::Started(0),
+            jobs::Event::Finished(0, jobs::Outcome { code: Some(2), ..jobs::Outcome::default() }),
+        ]);
+        assert_eq!(state_tone(&failed), Tone::Danger);
+    }
+
+    #[test]
+    fn units_count_and_bytes_share_the_status_row() {
+        anvil_core::i18n::set_english(false);
+        let mut job = job_after(&[]);
+        job.spec.expected_units = Some(4);
+        job.units = 3;
+        assert_eq!(units_text(&job), "3/4", "единицы сборки — дробь, как в egui");
+        job.spec.bytes = true;
+        job.spec.expected_units = Some(2048);
+        job.units = 1024;
+        assert_eq!(units_text(&job), "1.0/2.0 МБ", "байты — в мегабайтах, как в egui");
+    }
+
+    #[test]
+    fn editor_target_accepts_relative_path_inside_project() {
+        let project = Path::new("demo-project");
+        assert_eq!(
+            editor_target(project, Path::new("src/main.rs"), 12, 3),
+            Ok((PathBuf::from("demo-project").join("src/main.rs"), 12, 3))
+        );
+        // `..` внутри проекта нормализуется и остаётся внутри.
+        assert_eq!(
+            editor_target(project, Path::new("src/../src/lib.rs"), 1, 1),
+            Ok((PathBuf::from("demo-project").join("src/lib.rs"), 1, 1))
+        );
+    }
+
+    #[test]
+    fn editor_target_rejects_paths_escaping_the_project() {
+        let project = Path::new("demo-project");
+        assert_eq!(editor_target(project, Path::new("../outside.rs"), 1, 1), Err(DiagOpenError::Outside));
+        assert_eq!(editor_target(project, Path::new("src/../../outside.rs"), 1, 1), Err(DiagOpenError::Outside));
+        // Сам корень проекта — не место в коде.
+        assert_eq!(editor_target(project, Path::new("."), 1, 1), Err(DiagOpenError::Invalid));
+    }
+
+    #[test]
+    fn editor_target_rejects_unsafe_names_and_zero_coordinates() {
+        let project = Path::new("demo-project");
+        for file in ["src/100%.rs", "src/a&b.rs", "src/a|b.rs", "src/a\"b.rs", ""] {
+            assert_eq!(
+                editor_target(project, Path::new(file), 1, 1),
+                Err(DiagOpenError::Invalid),
+                "путь {file:?} обязан отклоняться"
+            );
+        }
+        assert_eq!(
+            editor_target(project, Path::new("src/main.rs"), 0, 1),
+            Err(DiagOpenError::Invalid),
+            "строка 0 не открывает редактор"
+        );
+        assert_eq!(
+            editor_target(project, Path::new("src/main.rs"), 1, 0),
+            Err(DiagOpenError::Invalid),
+            "столбец 0 не открывает редактор"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn editor_target_handles_absolute_windows_paths() {
+        let project = Path::new(r"E:\Demo\Lantern");
+        let inside = editor_target(project, Path::new(r"e:\demo\lantern\src\main.rs"), 7, 2)
+            .expect("абсолютный путь внутри проекта (регистр не важен) принимается");
+        assert_eq!(inside.0.file_name().map(|n| n.to_string_lossy().into_owned()), Some("main.rs".to_owned()));
+        assert_eq!((inside.1, inside.2), (7, 2));
+        assert_eq!(
+            editor_target(project, Path::new(r"E:\other\src\main.rs"), 7, 2),
+            Err(DiagOpenError::Outside),
+            "чужой абсолютный путь отклоняется"
+        );
     }
 }

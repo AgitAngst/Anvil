@@ -169,12 +169,13 @@ impl ShellView {
         } else if !self.can_edit() || !self.live || look.this {
             self.open_program(index, cx);
         } else if ctrl {
-            self.run_item(index, true, false, cx);
+            // Движки — через `engines` (Godot из кода = экспорт, Unity = редактор).
+            self.engine_run_item(index, true, false, cx);
         } else {
             match look.main {
                 Focus(pid) => self.switch_instance(index, pid, cx),
-                Launch | Editor => self.run_item(index, false, false, cx),
-                FromCode => self.run_item(index, true, false, cx),
+                Launch | Editor => self.engine_run_item(index, false, false, cx),
+                FromCode => self.engine_run_item(index, true, false, cx),
                 Install | Journal | Nothing => self.open_program(index, cx),
             }
         }

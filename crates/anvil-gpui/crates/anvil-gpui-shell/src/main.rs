@@ -10,6 +10,7 @@ mod desktop_quick;
 mod desktop_settings;
 mod desktop_tray;
 mod desktop_update;
+mod engines;
 mod forge_fleet;
 mod forge_jobs;
 mod forge_overview;
@@ -20,6 +21,7 @@ mod forge_sources;
 mod forge_special;
 mod forge_store;
 mod forge_work;
+mod github_token;
 mod live;
 mod profile;
 mod server_actions;
@@ -972,7 +974,18 @@ struct ShellView {
     focus_guard_enabled: FocusHandle,
     focus_guard_block: FocusHandle,
     focus_add_root: FocusHandle,
-    settings_token_field: Entity<TextInput>,
+    /// Поле своего токена GitHub: создаётся лениво при первом показе секции
+    /// «Кузница» (`settings.rs`), чтобы `disabled` совпадал с `can_edit()` на
+    /// этот момент; текст держит общий холдер (`settings_token_text`).
+    settings_token_field: Option<Entity<TextInput>>,
+    /// Текущий текст поля токена: пишет `on_change` поля, читают «Сохранить»
+    /// и доступность кнопок при рендере. Значение — только в памяти экрана.
+    settings_token_text: Rc<RefCell<String>>,
+    /// Есть ли свой токен в хранилище ОС; `None` — ещё не читали. Обновляется
+    /// после сохранения/удаления; сам секрет сюда не попадает.
+    settings_token_own: Option<bool>,
+    settings_token_help: bool,
+    settings_godot_help: bool,
     settings_dyn_focus: HashMap<String, FocusHandle>,
     settings_alias_fields: HashMap<String, Entity<TextInput>>,
     /// Текущий текст полей псевдонимов по ключу предмета: `on_change` полей
@@ -1074,17 +1087,9 @@ impl ShellView {
                 })
             })
         };
-        // Поле токена GitHub экрана настроек — настоящая сущность ввода, но
-        // отключённая всегда: хранилище ключей оболочка GPUI пока не подключает
-        // (секция «Кузница» в `settings.rs` это поясняет, а не имитирует ввод).
-        let focus_token = tab_stop_handle(cx);
-        let settings_token_field = cx.new(|_cx| {
-            TextInput::new(palette0, anvil_core::i18n::t("Токен GitHub"), focus_token.clone())
-                .element_id(ElementId::from("shell-settings-token"))
-                .placeholder(anvil_core::i18n::t("Токен: github_pat_…"))
-                .mono(true)
-                .disabled(true)
-        });
+        // Поле токена GitHub создаётся лениво в `settings.rs` при первом
+        // показе секции «Кузница»: здесь рабочего профиля ещё нет, поэтому
+        // `can_edit()` будущего поля в момент создания не известен.
         // Перехватчики клавиш диалогов: по одному на состояние, подписки — в виде.
         let about_state = DialogState::new();
         let guard_about = install_key_guard(about_state.clone(), cx);
@@ -1221,7 +1226,11 @@ impl ShellView {
             focus_guard_enabled: tab_stop_handle(cx),
             focus_guard_block: tab_stop_handle(cx),
             focus_add_root: tab_stop_handle(cx),
-            settings_token_field,
+            settings_token_field: None,
+            settings_token_text: Rc::new(RefCell::new(String::new())),
+            settings_token_own: None,
+            settings_token_help: false,
+            settings_godot_help: false,
             settings_dyn_focus: HashMap::new(),
             settings_alias_fields: HashMap::new(),
             settings_alias_texts: Rc::new(RefCell::new(HashMap::new())),
@@ -1268,7 +1277,9 @@ impl ShellView {
         let palette = self.palette(window);
         self.palette_field.update(cx, |field, cx| field.set_palette(palette, cx));
         self.deck_search_field.update(cx, |field, cx| field.set_palette(palette, cx));
-        self.settings_token_field.update(cx, |field, cx| field.set_palette(palette, cx));
+        if let Some(field) = &self.settings_token_field {
+            field.update(cx, |field, cx| field.set_palette(palette, cx));
+        }
         for field in self
             .settings_alias_fields
             .values()
@@ -1341,7 +1352,9 @@ impl ShellView {
         // Поля экрана настроек: имя и подсказка на новом языке.
         let token_name = anvil_core::i18n::t("Токен GitHub");
         let token_hint = anvil_core::i18n::t("Токен: github_pat_…");
-        self.settings_token_field.update(cx, |field, cx| field.set_localization(token_name, token_hint, cx));
+        if let Some(field) = &self.settings_token_field {
+            field.update(cx, |field, cx| field.set_localization(token_name, token_hint, cx));
+        }
         let alias_hint = anvil_core::i18n::t("псевдоним");
         use anvil_core::i18n::t;
         for (field, name, hint) in [
@@ -1402,6 +1415,7 @@ impl ShellView {
         // Уход с экрана настроек сначала записывает псевдонимы, набранные
         // без отдельной фиксации (как закрытие диалога в egui, `flush`).
         if self.route == Route::Settings && route != Route::Settings {
+            self.discard_token_input();
             self.desktop_settings_cancel_capture(cx);
             self.settings_flush_aliases(cx);
         }

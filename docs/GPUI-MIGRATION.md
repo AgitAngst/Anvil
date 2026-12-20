@@ -416,20 +416,20 @@ GPUI по-прежнему не повторяют; живой источник 
 | `add_project.rs` | `open_add_project` | `forge_sources` | 7.2 | Папка, URL и GitHub без токена и сети |
 | `amber.rs` | Сводки проекта и обзора | `forge_special`, `forge_overview` | 7.1 | Есть данные / источник недоступен |
 | `deck.rs` | `Mode::Deck` | чтение и выбор | 6.1–6.4 | T1–T14, Enter с модификаторами, прокрутка 1000 строк |
-| `demo.rs` | `open_demo` | только отдельный пример | 4.4 | Закрыть витрину без изменения основной темы |
+| `demo.rs` | `open_demo` | `ShellView::open_gallery`, отдельное окно `gpui_kit_gallery` | 4.4 | Закрыть витрину без изменения основной темы |
 | `deps.rs` | `Tab::Deps`, подтверждение | `forge_project`, `anvil_core::deps` | 7.3 | Запрос, отмена, код выхода и журнал |
 | `dialogs.rs` | Модальные подтверждения | диалоги и подтверждения в карточках | 4.2 | Отменить остановку, очистку и установку без последствий |
 | `fleet.rs` | `View::Fleet`, диалоги | `forge_fleet` | 7.6 | Закрытый порт и отмена команды |
-| `github.rs` | `Tab::Ci`, `Tab::Releases`, настройки | `forge_sources`, `forge_overview` | 7.2–7.3 | Ошибка сети, токена и разбора ответа |
-| `guard.rs` | `Tab::Rules`, настройки | первый шаг `forge_release` | 7.4 | Предупреждение и запрет выпуска |
-| `install.rs` | `Tab::Install` | `forge_store`, страница программы | 7.5 | Смена версии, откат, занятый файл |
-| `jobs.rs` | Панель Ctrl+L, статус | `forge_jobs`, вкладка проекта | 7.3 | Завершить скрытую задачу и открыть журнал |
+| `github.rs` | `Tab::Ci`, `Tab::Releases`, настройки | `forge_sources`, `forge_overview`, `github_token` | 7.2–7.3, 10.8 | Ошибка сети, токена и разбора ответа |
+| `guard.rs` | `Tab::Rules`, настройки | вкладка проекта и отдельная проверка мастера `forge_release` | 7.4, 10.6 | Предупреждение и запрет выпуска |
+| `install.rs` | `Tab::Install` | вкладка проекта, `forge_store`, страница программы | 7.5, 10.6 | Смена версии, откат, занятый файл |
+| `jobs.rs` | Панель Ctrl+L, статус | `forge_jobs`, вкладка проекта, переход в VS Code | 7.3, 10.7 | Завершить скрытую задачу и открыть журнал |
 | `mod.rs` | `Mode::Deck`, `Mode::Forge`, скрытие, шапка | каркас, разделы, `desktop_tray`, `desktop_notify`, `desktop_update` | 3.1, 4.2, 9.1 | Ctrl+1/2, F5, фокус после Esc, возврат из трея |
 | `overview.rs` | `View::Overview` | `forge_overview` | 7.1 | Ctrl+0 при пустом и полном списке |
 | `page.rs` | `open_page`, `deck_view.page` | `program` | 6.3 | T15, остановка, повтор, журнал и версии |
 | `palette.rs` | Ctrl+K, `quick` | палитра команд и программ, `desktop_quick` | 4.2, 9.2 | Одно окно, Esc возвращает фокус и рамку |
 | `presets.rs` | `presets_for` | выбор и редактор на странице программы (`program.rs`) | 6.2 | Добавить профиль, сменить источник, отменить, сохранить, удалить |
-| `project.rs` | `View::Project`: Commits, Changes, Ci, Releases, Install, Deps, Rules, Notes | `forge_project`, пять вкладок для Rust | 7.3 | Восстановить проект и вкладку |
+| `project.rs` | `View::Project`: Commits, Changes, Ci, Releases, Install, Deps, Rules, Notes | `forge_project`, 4 + 8 вкладок (Install и Deps только для Rust) | 7.3, 10.6 | Восстановить проект и вкладку |
 | `release.rs` | Мастер выпуска | `forge_release` | 7.4 | Пройти до запрета без публикации |
 | `resources.rs` | `View::Resources` | `forge_resources` | 7.1 | Нет SMART, папка сборки отсутствует |
 | `servers.rs` | `View::Servers`, диалоги | `ForgeServers`, `server_*`, общее ядро `anvil_core::servers` | 8.1–8.3 | Обрыв соединения, журнал без пароля; [стенд](SERVERS.md) |

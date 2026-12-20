@@ -280,6 +280,13 @@ pub(super) struct State {
     target_dir: PathBuf,
     bins: Vec<(String, String, bool)>,
     report: Option<Report>,
+    /// Отдельная проверка стража для вкладки «Правила» проекта: свои путь,
+    /// отчёт и задача. Не зовёт `forge_release_reset` и не трогает черновик
+    /// мастера (план, заметки, custom-текст, проверки сборки).
+    guard_path: Option<PathBuf>,
+    guard_report: Option<Report>,
+    guard_loading: bool,
+    guard_task: Option<Task<()>>,
     token_present: Option<bool>,
     mode: Option<Mode>,
     tag_taken: Option<(String, bool)>,
@@ -321,6 +328,10 @@ impl Default for State {
             target_dir: PathBuf::new(),
             bins: Vec::new(),
             report: None,
+            guard_path: None,
+            guard_report: None,
+            guard_loading: false,
+            guard_task: None,
             token_present: None,
             mode: None,
             tag_taken: None,
@@ -349,7 +360,7 @@ impl Default for State {
     }
 }
 
-fn severity_label(severity: Severity) -> &'static str {
+pub(super) fn severity_label(severity: Severity) -> &'static str {
     match severity {
         Severity::Violation => t("нарушение"),
         Severity::Warning => t("предупреждение"),
@@ -357,7 +368,7 @@ fn severity_label(severity: Severity) -> &'static str {
     }
 }
 
-fn tone_of(severity: Severity) -> Tone {
+pub(super) fn tone_of(severity: Severity) -> Tone {
     match severity {
         Severity::Violation => Tone::Danger,
         Severity::Warning => Tone::Warning,
@@ -366,7 +377,7 @@ fn tone_of(severity: Severity) -> Tone {
 }
 
 /// Заголовок и пояснение найденного стража (тексты — `ui/guard.rs` egui-версии).
-fn describe(kind: &GuardKind) -> (String, String) {
+pub(super) fn describe(kind: &GuardKind) -> (String, String) {
     use GuardKind as K;
     match kind {
         K::VersionInvalid(v) => (t("Версия не по схеме").to_owned(), format!("{v} — {}", t("нужно X.Y.Z"))),
@@ -428,6 +439,69 @@ impl ShellView {
         self.config.project(path).visibility.map(|v| v == Visibility::Private)
     }
 
+    /// Снимок стража для вкладки «Правила» проекта (`forge_project`):
+    /// проект отдельной проверки, её последний отчёт и идёт ли проверка.
+    /// Загрузка мастера сюда не входит: у отдельной проверки своё состояние.
+    pub(super) fn forge_guard_snapshot(&self) -> (Option<PathBuf>, Option<Report>, bool) {
+        (
+            self.forge_release.guard_path.clone(),
+            self.forge_release.guard_report.clone(),
+            self.forge_release.guard_loading,
+        )
+    }
+
+    /// Фоновая проверка правил только чтением (метаданные `--locked` и
+    /// `guard::check`), без сброса мастера: `forge_release_reset` не зовётся,
+    /// черновик выпуска (план, заметки, поля) не трогается. Повторный вызов
+    /// при идущей проверке молчит; без `force` готовый отчёт того же проекта
+    /// повторно не считается. В демо не зовётся вовсе.
+    pub(super) fn forge_guard_check(&mut self, path: &Path, cx: &mut Context<Self>, force: bool) {
+        if self.demo_mode() || self.forge_release.guard_loading {
+            return;
+        }
+        let same = self.forge_release.guard_path.as_deref().is_some_and(|p| anvil_core::source::same_dir(p, path));
+        if !force && same && self.forge_release.guard_report.is_some() {
+            return;
+        }
+        if !same {
+            self.forge_release.guard_report = None;
+        }
+        self.forge_release.guard_path = Some(path.to_path_buf());
+        self.forge_release.guard_loading = true;
+        let private = self.forge_private(path);
+        let words = self.forge_words();
+        let wanted = path.to_path_buf();
+        let dir = path.to_path_buf();
+        let task = cx.background_executor().spawn(async move {
+            let meta = anvil_core::meta::meta_locked(&dir).ok();
+            let target_dir = meta
+                .as_ref()
+                .map(|m| m.target_dir.clone())
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| dir.join("target"));
+            anvil_core::guard::check(&GuardInput {
+                path: dir,
+                version: meta.and_then(|m| m.version),
+                private,
+                target_dir: Some(target_dir),
+                words,
+            })
+        });
+        self.forge_release.guard_task = Some(cx.spawn(async move |this, cx| {
+            let report = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.forge_release.guard_task = None;
+                // Проверка завершена всегда снимает флаг, даже если проект
+                // сменился: иначе экран «Правил» зависнет в «Проверяю…».
+                this.forge_release.guard_loading = false;
+                if this.forge_release.guard_path.as_deref().is_some_and(|p| anvil_core::source::same_dir(p, &wanted)) {
+                    this.forge_release.guard_report = Some(report);
+                }
+                cx.notify();
+            });
+        }));
+    }
+
     /// Слова стража из файла рядом с рабочим конфигом (путь — без чтения содержимого здесь).
     fn forge_words(&self) -> Vec<String> {
         match self.working_path() {
@@ -478,7 +552,7 @@ impl ShellView {
 
     /// Фоновая загрузка проекта: сброс прежнего отчёта сразу, результат применяется
     /// только если проект всё ещё выбранный. В демо не зовётся вовсе.
-    fn forge_release_start_load(&mut self, path: &PathBuf, cx: &mut Context<Self>, force: bool) {
+    pub(super) fn forge_release_start_load(&mut self, path: &PathBuf, cx: &mut Context<Self>, force: bool) {
         if self.demo_mode() {
             return;
         }
@@ -1273,6 +1347,13 @@ mod tests {
 
     fn report(findings: Vec<GuardKind>) -> Report {
         Report { checked: 0, findings }
+    }
+
+    #[test]
+    fn guard_only_state_starts_empty_and_separate_from_wizard_report() {
+        let state = State::default();
+        assert!(state.guard_path.is_none() && state.guard_report.is_none() && !state.guard_loading);
+        assert!(state.guard_task.is_none() && state.report.is_none() && state.bound_path.is_none());
     }
 
     #[test]

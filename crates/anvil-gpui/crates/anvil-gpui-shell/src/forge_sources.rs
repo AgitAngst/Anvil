@@ -263,7 +263,7 @@ impl ShellView {
 
     /// Спросить сведения GitHub выбранного проекта в фоне (только рабочий режим, по явному запросу).
     /// Токен — тот же `find_token` ядра; без него запросы публичные, список аккаунта не затронут.
-    fn forge_refresh_remote(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn forge_refresh_remote(&mut self, cx: &mut Context<Self>) {
         if !self.can_edit() || self.forge_sources.remote_loading {
             return;
         }
@@ -297,6 +297,18 @@ impl ShellView {
             });
         });
         self.forge_sources.tasks.insert("remote".to_owned(), task);
+    }
+
+    /// Снимок сведений GitHub для вкладок проекта (`forge_project`): смена
+    /// проекта сбрасывает прежние сведения, как на маршруте источников, —
+    /// чужие прогоны и выпуски не показываются. Только чтение состояния.
+    pub(super) fn forge_remote_snapshot(&mut self, path: &Path) -> (Option<Remote>, bool) {
+        if self.forge_sources.remote_path.as_deref() != Some(path) {
+            self.forge_sources.remote = None;
+            self.forge_sources.auth = None;
+            self.forge_sources.remote_path = Some(path.to_path_buf());
+        }
+        (self.forge_sources.remote.clone(), self.forge_sources.remote_loading)
     }
 
     /// Клонировать репозиторий в папку клонов в фоне (только рабочий режим).
@@ -768,7 +780,7 @@ impl ShellView {
         }
         body.child(Note::decorative(
             palette,
-            t("Токен GitHub берётся автоматически — хранилище Windows или git, тот же, что в egui-версии; здесь его задать пока нельзя."),
+            t("Токен GitHub берётся из хранилища Windows или Git. Изменить его можно в настройках Кузницы."),
         ))
     }
 
@@ -800,7 +812,7 @@ impl ShellView {
     }
 
     /// Прогоны CI проекта: бейдж итога, задача и шаги у упавших, метка HEAD.
-    fn forge_ci_block(&self, palette: Palette, remote: &Remote) -> Div {
+    pub(super) fn forge_ci_block(&self, palette: Palette, remote: &Remote) -> Div {
         let mut body = div().flex().flex_col().gap(px(sizes::GAP_Y)).child(div().child(t("CI")));
         if remote.runs.is_empty() {
             return body.child(Note::decorative(palette, t("Прогонов нет"))).child(Note::decorative(
@@ -864,7 +876,7 @@ impl ShellView {
     }
 
     /// Выпуски проекта: тег, черновик/пред-выпуск, файлы с размером и скачиваниями.
-    fn forge_releases_block(&self, palette: Palette, remote: &Remote) -> Div {
+    pub(super) fn forge_releases_block(&self, palette: Palette, remote: &Remote) -> Div {
         let mut body = div().flex().flex_col().gap(px(sizes::GAP_Y)).child(div().child(t("Выпуски")));
         if let Some(from) = remote.releases_from.as_deref() {
             body = body.child(Note::decorative(palette, format!("{} {from}", t("Выпуски — из"))));

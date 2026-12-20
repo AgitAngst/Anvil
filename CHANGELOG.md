@@ -1,5 +1,27 @@
 # Changelog
 
+## Anvil 1.9.2 — Unreleased
+
+- Restored commit history, working tree changes, CI, releases, installation,
+  rules and notes alongside the existing dependency tab in the experimental
+  GPUI Forge. Installation and dependencies are Rust-only. The selection
+  follows each project. Switching projects during a read no longer leaves the
+  view busy, and checking rules preserves the release wizard draft.
+- Scoped uninstall confirmation to the project and binary. Read-only sessions
+  cannot open notes or installation folders from these tabs.
+- Added job cancellation and log shortcuts, command names and progress details.
+  Failed submissions now leave the queue's pending state. Compiler locations
+  open in VS Code after checking the file and project boundary.
+- Added masked GitHub token entry and removal using Windows Credential Manager.
+  Leaving the settings section discards pending input. Storage errors no longer
+  propagate backend messages to the UI.
+- Added Godot editor selection, source launch and background Windows export
+  followed by play. Added Unity Hub version matching and project launch.
+  Reject unsafe export paths and invalid Unity version components.
+- Fixed low-contrast editor labels in dark settings and missing English
+  translations. GitHub and Godot help is available from the info buttons.
+  Adding a Unity project recognizes its root-level ProjectSettings directory.
+
 ## Anvil 1.9.1 — Unreleased
 
 - Added a launch profile editor to the experimental GPUI program page. Pick

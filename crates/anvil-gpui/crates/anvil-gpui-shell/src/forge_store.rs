@@ -751,7 +751,7 @@ impl ShellView {
     /// Собрать и поставить программу из кода (подтверждено в карточке):
     /// фоном cargo release + установка; ход и ошибка — как у загрузки.
     /// Только рабочий режим.
-    fn store_local_install(&mut self, project: PathBuf, bin: String, cx: &mut Context<Self>) {
+    pub(super) fn store_local_install(&mut self, project: PathBuf, bin: String, cx: &mut Context<Self>) {
         if !self.can_edit() || matches!(self.forge_store.jobs.get(&bin), Some(Job::Running)) {
             return;
         }
@@ -818,7 +818,7 @@ impl ShellView {
 
     /// Поставить или обновить программу из выпуска: в очередь обновлений.
     /// Только рабочий режим: без `can_edit()` — отказ до любого скачивания.
-    fn store_install(&mut self, program: &Program, cx: &mut Context<Self>) {
+    pub(super) fn store_install(&mut self, program: &Program, cx: &mut Context<Self>) {
         if !self.can_edit() {
             return;
         }
@@ -894,7 +894,7 @@ impl ShellView {
 
     /// Сделать активной другую установленную версию (откат или возврат) — из
     /// списка версий карточки, как вкладка «Установка» в egui.
-    fn store_activate(&mut self, bin: String, version: String, cx: &mut Context<Self>) {
+    pub(super) fn store_activate(&mut self, bin: String, version: String, cx: &mut Context<Self>) {
         if !self.can_edit() {
             return;
         }
@@ -935,10 +935,15 @@ impl ShellView {
     /// в карточке). Запущенную из установки программу не удаляем — как в egui.
     /// Данные программы (`%APPDATA%`) не трогаются никогда.
     fn store_uninstall(&mut self, program: &Program, cx: &mut Context<Self>) {
+        self.store_uninstall_bin(program.bin.clone(), cx);
+    }
+
+    /// То же удаление по одному бинарнику: вкладке «Установка» проекта
+    /// программы каталога может не быть, а бинарник уже известен.
+    pub(super) fn store_uninstall_bin(&mut self, bin: String, cx: &mut Context<Self>) {
         if !self.can_edit() {
             return;
         }
-        let bin = program.bin.clone();
         let root = installs::root(&bin);
         let running =
             self.snapshot.copies.get(&bin).is_some_and(|copies| {
@@ -983,7 +988,7 @@ impl ShellView {
     /// Запустить установленную копию: переиспользуем запуск Пульта по
     /// бинарнику (профиль, история и живой снимок — общие). Предмета Пульта
     /// с таким бинарником нет — запустить нечего, и это сказано честно.
-    fn store_launch(&mut self, bin: &str, cx: &mut Context<Self>) {
+    pub(super) fn store_launch(&mut self, bin: &str, cx: &mut Context<Self>) {
         if !self.can_edit() {
             return;
         }

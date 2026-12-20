@@ -8,7 +8,7 @@
 //! живут и сохраняются через `set_theme`/`set_lang` самого вида).
 //!
 //! Системные функции, которых у GPUI-оболочки ещё нет (автозапуск,
-//! открытие папок, файл слов, хранилище ключей GitHub), показаны
+//! открытие папок, файл слов), показаны
 //! отключёнными со строкой-пояснением рядом: недоступное честно подписано,
 //! а не притворяется рабочим. Трей, глобальное сочетание и уведомления
 //! подключены в этапе 9: переключатель трея зависит от
@@ -73,7 +73,7 @@ fn enable_kind_of(config: &mut Config, dir: &Path) {
         Some("rust")
     } else if dir.join("project.godot").exists() {
         Some("godot")
-    } else if dir.join("Assets").join("ProjectSettings").join("ProjectVersion.txt").exists() {
+    } else if dir.join("ProjectSettings").join("ProjectVersion.txt").is_file() {
         Some("unity")
     } else {
         None
@@ -106,6 +106,7 @@ impl ShellView {
                 // в egui при уходе с вкладки «Пульт» (не на каждую букву).
                 this.settings_flush_aliases(cx);
                 this.settings_tab = index;
+                this.discard_token_input();
                 cx.notify();
             }),
         );
@@ -122,7 +123,7 @@ impl ShellView {
             3 => self.settings_engines(palette, cx),
             _ => self.settings_forge(palette, cx).child(self.server_settings(palette, window, cx)),
         };
-        page.child(body)
+        page.text_color(col(palette.text)).child(body)
     }
 
     /// Ручка фокуса строки списка по стабильному ключу: создаётся один раз
@@ -212,6 +213,44 @@ impl ShellView {
         field.update(cx, |field, cx| field.set_value(current, window, cx));
         self.settings_alias_texts.borrow_mut().entry(item_key.to_owned()).or_insert_with(|| current.to_owned());
         self.settings_alias_fields.insert(item_key.to_owned(), field.clone());
+        field
+    }
+
+    pub(super) fn discard_token_input(&mut self) {
+        // Убираем также историю отмены ввода. set_value вызвал бы on_change повторно.
+        self.settings_token_field = None;
+        self.settings_token_text.borrow_mut().clear();
+        self.settings_token_own = None;
+        self.settings_token_help = false;
+    }
+
+    /// Поле своего токена GitHub (секция «Кузница»): создаётся один раз при
+    /// первом показе — тогда `can_edit()` уже известен, — текст с маской
+    /// (`password`), значение уходит только в холдер поля; без права менять
+    /// настройки поле отключено сразу при создании.
+    fn settings_token_input(&mut self, palette: Palette, cx: &mut Context<Self>) -> Entity<TextInput> {
+        if let Some(field) = &self.settings_token_field {
+            return field.clone();
+        }
+        let disabled = !self.can_edit() || !cfg!(windows);
+        let focus = tab_stop_handle(cx);
+        let texts = Rc::clone(&self.settings_token_text);
+        let owner = cx.entity().downgrade();
+        let field = cx.new(|_cx| {
+            TextInput::new(palette, t("Токен GitHub"), focus)
+                .element_id(ElementId::from("shell-settings-token"))
+                .placeholder(t("Токен: github_pat_…"))
+                .password(true)
+                .mono(true)
+                .clearable(false)
+                .disabled(disabled)
+                .on_change(move |value, _window, cx| {
+                    *texts.borrow_mut() = value.to_owned();
+                    // От доступности «Сохранить» зависит рендер строки токена.
+                    let _ = owner.update(cx, |_, cx| cx.notify());
+                })
+        });
+        self.settings_token_field = Some(field.clone());
         field
     }
 
@@ -872,39 +911,65 @@ impl ShellView {
 
     // ─── Движки: редактор Godot, редакторы Unity из Hub ───
 
-    fn settings_engines(&mut self, palette: Palette, _cx: &mut Context<Self>) -> Div {
+    fn settings_engines(&mut self, palette: Palette, cx: &mut Context<Self>) -> Div {
+        let editable = self.can_edit();
         let mut body = div().flex().flex_col().gap(px(sizes::GAP_SECTIONS));
 
         body = body.child(section(palette, "shell-settings-godot", "Godot"));
         let editor = self.config.godot.clone();
-        let (dot_tone, state) = match &editor {
-            Some(_) => (Tone::Success, t("найден")),
-            None => (Tone::Warning, t("не найден")),
+        let configured_exists = editor.as_deref().is_some_and(|p| p.is_file());
+        // Найденность — как egui: заданный путь работает только существующим
+        // файлом; иначе находка снимка (`godot_found`: заданный путь или PATH,
+        // живой снимок считает в фоне). Вне рабочего режима кнопки отключены,
+        // а сами действия ещё и гейтит `can_edit()` внутри (`engines.rs`).
+        let (dot_tone, state, label) = if configured_exists {
+            let version = editor.as_deref().and_then(super::engines::godot_editor_version).unwrap_or_default();
+            (Tone::Success, t("найден"), format!("Godot {version}").trim().to_owned())
+        } else if editor.is_none() && self.snapshot.godot_found {
+            (Tone::Success, t("найден"), "Godot".to_owned())
+        } else {
+            (Tone::Warning, t("не найден"), "Godot".to_owned())
         };
         let mut godot_line = div()
             .flex()
             .flex_row()
             .items_center()
             .gap(px(sizes::GAP_X))
-            .child(div().child("Godot"))
+            .child(div().child(label))
             .child(Dot::decorative(palette, dot_tone))
             .child(Note::decorative(palette, state));
-        // Выбор exe редактора и поиск в PATH оболочка пока не выполняет:
-        // обнаружение движков — не часть записи настроек (5.4), кнопка
-        // отключена с пояснением ниже, а не открывает мнимый выбор.
         if editor.is_some() {
             godot_line = godot_line.child(
                 Button::ghost(palette, "shell-settings-godot-path", t("Искать в PATH"))
-                    .disabled(true)
-                    .focus(self.focus_godot_path.clone()),
+                    .disabled(!editable)
+                    .focus(self.focus_godot_path.clone())
+                    .on_click(cx, |this, _window, cx| this.reset_godot_editor(cx)),
             );
         }
         godot_line = godot_line.child(
             Button::secondary(palette, "shell-settings-godot-choose", t("Выбрать…"))
-                .disabled(true)
-                .focus(self.focus_godot_choose.clone()),
+                .disabled(!editable)
+                .focus(self.focus_godot_choose.clone())
+                .on_click(cx, |this, _window, cx| this.choose_godot_editor(cx)),
         );
-        body = body.child(godot_line);
+        let help = t("Запуск проекта Godot");
+        body = body.child(
+            godot_line.child(
+                IconButton::new(palette, "shell-settings-godot-help", Icon::Info, help)
+                    .tooltip(help)
+                    .focus(self.settings_focus(cx, "godot:help"))
+                    .on_click(cx, |this, _, cx| {
+                        this.settings_godot_help = !this.settings_godot_help;
+                        cx.notify();
+                    }),
+            ),
+        );
+        if self.settings_godot_help {
+            body = body.child(Note::decorative(
+                palette,
+                t("Экспортировать и играть, играть из исходников и открыть в редакторе — на странице предмета и в меню строки Пульта."),
+            ));
+        }
         if let Some(path) = &editor {
             body = body.child(Mono::decorative(palette, path.display().to_string()));
         }
@@ -920,24 +985,38 @@ impl ShellView {
         if !need.is_empty() {
             body = body.child(Note::decorative(palette, format!("{} {}", t("Нужен для:"), need.join(", "))));
         }
-        body = body.child(Note::decorative(
-            palette,
-            t("Выбор редактора Godot оболочка GPUI пока не выполняет: обнаружение движков придёт с экранами Кузницы."),
-        ));
 
         body = body.child(section(palette, "shell-settings-unity", "Unity"));
-        body = body.child(Note::decorative(palette, t("Список редакторов из Unity Hub оболочка GPUI пока не читает.")));
+        let installed = self.engine_unity_editors();
+        let hub_text = if installed.is_empty() { t("не найдены").to_owned() } else { installed.join(" · ") };
+        body = body.child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(sizes::GAP_X))
+                .child(div().child(t("Редакторы из Unity Hub")))
+                .child(div().flex_1().min_w(px(0.0)).child(Mono::decorative(palette, hub_text))),
+        );
         body = body.child(Note::decorative(palette, t("Проект открывается в версии из его ProjectVersion.txt.")));
         for project in self.inputs.iter().filter(|p| p.kind == Kind::Unity) {
-            let Some(version) = project.engine_version.as_ref().and_then(|v| v.clone()) else { continue };
+            let version = self.engine_unity_version(&project.path, Some(project));
+            if version.is_empty() || installed.contains(&version) {
+                continue;
+            }
             body = body.child(
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
                     .gap(px(sizes::GAP_X))
-                    .child(div().child(project_label(&project.path)))
-                    .child(Mono::decorative(palette, version)),
+                    .child(Dot::decorative(palette, Tone::Warning))
+                    .child(div().child(format!(
+                        "{}: {} {version} — {}",
+                        project_label(&project.path),
+                        t("нужен"),
+                        t("не установлен")
+                    ))),
             );
         }
         body
@@ -1164,14 +1243,87 @@ impl ShellView {
             t("Открыть файл слов и перечитать правила оболочка GPUI пока не умеет: это действие egui-версии."),
         ));
 
-        // GitHub: токен хранится в хранилище ключей ОС — оболочка его пока
-        // не подключает, поэтому поле ввода отключено всегда, а не только
-        // без прав: вводить «в никуда» экран не даёт.
+        // GitHub: свой токен — в хранилище учётных данных ОС, та же запись,
+        // что у egui (`github_token.rs`): поле с маской, «Сохранить» только с
+        // непустым вводом, «Забыть» — когда свой токен уже есть. Без
+        // `can_edit()` поле и кнопки отключены, а обработчики дополнительно
+        // отказывают сами — вводить «в никуда» экран не даёт. Значение живёт
+        // только в холдере поля на время ввода; после сохранения поле
+        // очищается, в конфиг и журналы секрет не попадает.
         body = body.child(section(palette, "shell-settings-github", "GitHub"));
-        body = body.child(div().w_full().child(self.settings_token_field.clone()));
+        let editable = editable && cfg!(windows);
+        let token_field = self.settings_token_input(palette, cx);
+        if self.settings_token_own.is_none() {
+            self.settings_token_own =
+                Some(super::github_token::own_present(&super::github_token::SystemTokenStore, editable));
+        }
+        let has_input = !self.settings_token_text.borrow().trim().is_empty();
+        let mut token_line = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(sizes::GAP_X))
+            .child(div().flex_1().min_w(px(0.0)).child(token_field))
+            .child(
+                Button::secondary(palette, "shell-settings-token-save", t("Сохранить"))
+                    .disabled(!editable || !has_input)
+                    .focus(self.settings_focus(cx, "token:save"))
+                    .on_click(cx, |this, _window, cx| {
+                        let raw = this.settings_token_text.borrow().clone();
+                        match super::github_token::save_token(
+                            &super::github_token::SystemTokenStore,
+                            this.can_edit(),
+                            &raw,
+                        ) {
+                            Ok(()) => {
+                                this.discard_token_input();
+                                this.settings_token_own = Some(true);
+                                this.push_toast(t("Токен GitHub обновлён").to_owned(), Tone::Success, cx);
+                            }
+                            Err(_) => this.push_toast(t("Токен не сохранён").to_owned(), Tone::Danger, cx),
+                        }
+                        cx.notify();
+                    }),
+            );
+        if self.settings_token_own == Some(true) {
+            token_line = token_line.child(
+                Button::ghost(palette, "shell-settings-token-forget", t("Забыть"))
+                    .disabled(!editable)
+                    .focus(self.settings_focus(cx, "token:forget"))
+                    .on_click(cx, |this, _window, cx| {
+                        match super::github_token::delete_token(&super::github_token::SystemTokenStore, this.can_edit())
+                        {
+                            Ok(()) => {
+                                this.discard_token_input();
+                                this.settings_token_own = Some(false);
+                                this.push_toast(t("Токен GitHub обновлён").to_owned(), Tone::Success, cx);
+                            }
+                            Err(_) => {
+                                this.push_toast(t("Не удалось удалить токен GitHub").to_owned(), Tone::Danger, cx)
+                            }
+                        }
+                        cx.notify();
+                    }),
+            );
+        }
+        let help = t("О токене GitHub");
+        body = body.child(
+            token_line.child(
+                IconButton::new(palette, "shell-settings-token-help", Icon::Info, help)
+                    .tooltip(help)
+                    .focus(self.settings_focus(cx, "token:help"))
+                    .on_click(cx, |this, _, cx| {
+                        this.settings_token_help = !this.settings_token_help;
+                        cx.notify();
+                    }),
+            ),
+        );
+        if !self.settings_token_help {
+            return body;
+        }
         body = body.child(Note::decorative(
             palette,
-            t("Токен хранится в хранилище ключей Windows. Оболочка GPUI его пока не подключает: ввести и сохранить токен можно в egui-версии (Настройки → Кузница)."),
+            t("Хватит токена только на чтение (Contents, Actions, Metadata). Он хранится в хранилище учётных данных Windows и уходит только на api.github.com."),
         ));
 
         body
