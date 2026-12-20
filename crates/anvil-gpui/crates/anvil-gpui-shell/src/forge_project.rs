@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use anvil_core::deck::Kind;
-use anvil_core::deps::{ProjectData, Report};
+use anvil_core::deps::{AdvisoryHit, Change, ProjectData, Report};
 use anvil_gpui::a11y::tab_stop_handle;
 use anvil_gpui::choice::{TabOption, Tabs};
 use anvil_gpui::icons::Icon;
@@ -77,6 +77,25 @@ fn restore_tab(saved: Tab, rust: bool) -> Tab {
     if tabs.contains(&saved) { saved } else { tabs[0] }
 }
 
+/// Ключ карты вкладок по проекту: путь папки в нижнем регистре, как ключи
+/// настроек egui (`a|b` у предметов Пульта здесь не нужен — проект один).
+fn tab_key(path: &Path) -> String {
+    path.to_string_lossy().to_lowercase()
+}
+
+/// Вкладка конкретного проекта из карты памяти: своя у каждого проекта,
+/// невидимая виду не показывается, но запомненная не стирается — проект
+/// вернётся, и его вкладка восстановится.
+fn effective_tab(tabs: &HashMap<String, Tab>, path: &Path, rust: bool) -> Tab {
+    let saved = tabs.get(&tab_key(path)).copied().unwrap_or_default();
+    restore_tab(saved, rust)
+}
+
+/// Запомнить выбранную вкладку за проектом (выбор на вкладках экрана).
+fn remember_tab(tabs: &mut HashMap<String, Tab>, path: &Path, tab: Tab) {
+    tabs.insert(tab_key(path), tab);
+}
+
 /// Подпись вкладки с числом внимания: изменения у источников, дубли версий
 /// у зависимостей — как подписи egui-вкладок `Changes`/`Deps`.
 fn tab_label(tab: Tab, rust: bool, changes: usize, attention: usize) -> String {
@@ -95,19 +114,22 @@ fn needs_read(loaded: Option<&Path>, current: &Path, loading: bool) -> bool {
     !loading && !loaded.is_some_and(|path| anvil_core::source::same_dir(path, current))
 }
 
-/// Состояние экрана проекта: выбранная вкладка, прочитанные данные и ручка
-/// фонового чтения. Живёт в `ShellView` между кадрами, поэтому вкладка
-/// восстанавливается при возврате на экран.
+/// Состояние экрана проекта: вкладки по проектам, прочитанные данные и
+/// ручка фонового чтения. Живёт в `ShellView` между кадрами, поэтому вкладка
+/// каждого проекта восстанавливается при возврате на экран и при смене
+/// выбранного проекта туда-обратно.
 #[derive(Default)]
 pub(super) struct State {
-    /// Выбранная вкладка (восстанавливается между визитами на экран).
-    pub(super) tab: Tab,
+    /// Выбранная вкладка по ключу папки проекта (`tab_key`).
+    pub(super) tabs: HashMap<String, Tab>,
     /// Папка, для которой заказано/выполнено чтение.
     pub(super) path: Option<PathBuf>,
     /// Прочитанные данные этой папки, если чтение завершено.
     pub(super) data: Option<ProjectData>,
     /// Идёт фоновое чтение.
     pub(super) loading: bool,
+    /// Идёт сетевая проверка зависимостей (только рабочий профиль).
+    pub(super) checking: bool,
     /// Ручка фоновой задачи: замена отменяет предыдущую.
     pub(super) task: Option<Task<()>>,
     /// Ручки фокуса вкладок по числу видимых (Tab-остановки набора).
@@ -151,6 +173,12 @@ fn demo_data(path: &Path) -> ProjectData {
         duplicates: Vec::new(),
         kit: Some(anvil_core::deps::KitUse { tag: Some("kit-v0.3.0".to_owned()), commit: "0123456".to_owned() }),
         error: None,
+        // Демо: сеть не трогаем и онлайн-поля не выдумываем.
+        updates: Vec::new(),
+        held: Vec::new(),
+        advisories: Vec::new(),
+        online_checked: false,
+        rustsec_error: None,
     };
     ProjectData {
         meta: Ok(anvil_core::meta::Meta {
@@ -196,14 +224,14 @@ impl ShellView {
     }
 
     /// Ручка фокуса контрола экрана по ключу: создаётся один раз и кэшируется.
-    fn forge_focus(&mut self, cx: &mut Context<Self>, key: &str) -> FocusHandle {
+    fn project_focus(&mut self, cx: &mut Context<Self>, key: &str) -> FocusHandle {
         self.forge_project.dyn_focus.entry(key.to_owned()).or_insert_with(|| tab_stop_handle(cx)).clone()
     }
 
     /// Заказать фоновое чтение папки, если его ещё нет. В демо — вымышленные
     /// данные сразу, без диска. Повторный вызов при идущем чтении молчит.
     fn forge_start_read(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        if self.forge_project.loading {
+        if self.forge_project.loading || self.forge_project.checking {
             return;
         }
         if self.forge_demo() {
@@ -231,15 +259,50 @@ impl ShellView {
         }));
     }
 
-    /// Перечитать выбранный проект (кнопка «Проверить»/«Обновить»): только
-    /// чтение, поэтому доступно и вне рабочего режима; задачи не запускает.
+    /// Перечитать выбранный проект (кнопка «Перечитать»): только чтение,
+    /// поэтому доступно и вне рабочего режима; задачи не запускает.
+    /// Офлайн-перечитывание снимок зависимостей сбрасывает — кнопка сети
+    /// «Проверить» для этого не нужна.
     fn forge_project_refresh(&mut self, cx: &mut Context<Self>) {
         let Some(path) = self.forge_project_path() else { return };
         self.forge_project.task = None;
         self.forge_project.loading = false;
+        self.forge_project.checking = false;
         self.forge_project.data = None;
         self.forge_project.path = None;
         self.forge_start_read(path, cx);
+        cx.notify();
+    }
+
+    /// Явная сетевая проверка зависимостей в фоне (кнопка «Проверить»):
+    /// crates.io через `cargo update --dry-run` и база RustSec — только в
+    /// рабочем профиле (`can_edit()`); в демо и `--config` сети нет вообще,
+    /// кнопка там отключена, а метод отказывает до любого запроса.
+    fn forge_start_online(&mut self, cx: &mut Context<Self>) {
+        if !self.can_edit() || self.forge_project.loading || self.forge_project.checking {
+            return;
+        }
+        let Some(path) = self.forge_project_path() else { return };
+        let Some(cache) = self.working.as_ref().map(|working| working.cache_dir()) else { return };
+        self.forge_project.checking = true;
+        let wanted = path.clone();
+        let read = cx.background_executor().spawn(async move {
+            anvil_core::deps::check_online(&path, &cache, &anvil_core::deps::HttpChecker::default())
+        });
+        self.forge_project.task = Some(cx.spawn(async move |this, cx| {
+            let report = read.await;
+            let _ = this.update(cx, |this, cx| {
+                this.forge_project.task = None;
+                this.forge_project.checking = false;
+                // Проект сменился, пока проверяли: чужой отчёт не показываем.
+                if this.forge_project_path().is_some_and(|p| anvil_core::source::same_dir(&p, &wanted))
+                    && let Some(data) = this.forge_project.data.as_mut()
+                {
+                    data.deps = Some(report);
+                }
+                cx.notify();
+            });
+        }));
         cx.notify();
     }
 
@@ -262,8 +325,9 @@ impl ShellView {
         let kind =
             self.inputs.iter().find(|input| anvil_core::source::same_dir(&input.path, &path)).map(|input| input.kind);
         let rust = kind == Some(Kind::Rust) || self.forge_project.data.as_ref().is_some_and(|d| d.meta.is_ok());
-        // Восстановление вкладки: сохранённая видна виду проекта — она и выбрана.
-        self.forge_project.tab = restore_tab(self.forge_project.tab, rust);
+        // Восстановление вкладки каждого проекта: своя запомненная, видимая
+        // виду; уход на другой проект чужую не трогает и не стирает.
+        let tab = effective_tab(&self.forge_project.tabs, &path, rust);
         if needs_read(self.forge_project.path.as_deref(), &path, self.forge_project.loading) {
             self.forge_start_read(path.clone(), cx);
         }
@@ -299,7 +363,7 @@ impl ShellView {
         if let Some(kind) = kind.filter(|k| *k != Kind::Rust) {
             header = header.child(Badge::decorative(palette, Tone::Accent, kind.label().to_owned()));
         }
-        let refresh_focus = self.forge_focus(cx, "refresh");
+        let refresh_focus = self.project_focus(cx, "refresh");
         header = header.child(
             Button::secondary(palette, "shell-forge-project-refresh", t("Перечитать"))
                 .disabled(loading)
@@ -324,7 +388,7 @@ impl ShellView {
         // Вкладки: выбор живёт в `State`, поэтому переживает уход с экрана.
         let visible = tabs_for(rust);
         self.forge_project.focus_tabs.resize_with(visible.len(), || tab_stop_handle(cx));
-        let selected = visible.iter().position(|tab| *tab == self.forge_project.tab).unwrap_or(0);
+        let selected = visible.iter().position(|visible_tab| *visible_tab == tab).unwrap_or(0);
         let options: Vec<TabOption> =
             visible.iter().map(|tab| TabOption::new(tab_label(*tab, rust, changes, attention))).collect();
         page = page.child(
@@ -337,14 +401,14 @@ impl ShellView {
                             || this.forge_project.data.as_ref().is_some_and(|d| d.meta.is_ok())
                     });
                     let tabs = tabs_for(rust);
-                    if let Some(tab) = tabs.get(index) {
-                        this.forge_project.tab = *tab;
+                    if let (Some(path), Some(tab)) = (path, tabs.get(index)) {
+                        remember_tab(&mut this.forge_project.tabs, &path, *tab);
                     }
                     cx.notify();
                 }),
         );
 
-        let body = match self.forge_project.tab {
+        let body = match tab {
             Tab::Summary => self.forge_project_summary(palette, _window, cx, data.as_ref(), kind),
             Tab::Jobs => self.forge_jobs(palette, _window, cx),
             Tab::Release => self.forge_release(palette, _window, cx),
@@ -556,9 +620,10 @@ impl ShellView {
         ))
     }
 
-    /// Вкладка зависимостей по офлайн-отчёту ядра: прямые зависимости из
-    /// lockfile, дубли версий, набор Anvil. Кнопок обновления здесь нет:
-    /// совместимые обновления и проверки запускает вкладка заданий.
+    /// Вкладка зависимостей: офлайн-отчёт ядра (прямые зависимости из lockfile,
+    /// дубли версий, набор Anvil) и, после явной сетевой проверки рабочего
+    /// профиля, совместимые обновления с crates.io и совпадения RustSec.
+    /// Само обновление зависимостей запускает вкладка заданий.
     fn forge_project_deps(
         &mut self,
         palette: Palette,
@@ -566,29 +631,36 @@ impl ShellView {
         data: Option<&ProjectData>,
         loading: bool,
     ) -> Div {
+        let editable = self.can_edit();
+        let checking = self.forge_project.checking;
         let mut body = div().flex().flex_col().gap(px(sizes::GAP_SECTIONS));
         let report = data.and_then(|d| d.deps.as_ref());
         let when = match report {
             Some(r) => format!("{} {}", t("Проверено"), anvil_core::i18n::ago(r.checked)),
-            None if loading => t("Проверяю…").to_owned(),
+            None if loading || checking => t("Проверяю…").to_owned(),
             None => t("Ещё не проверяли").to_owned(),
         };
-        let check_focus = self.forge_focus(cx, "deps-check");
+        let check_focus = self.project_focus(cx, "deps-check");
         let head = div().flex().flex_row().items_center().gap(px(sizes::GAP_X)).child(Note::decorative(palette, when));
-        let head = if loading {
+        let head = if loading || checking {
             head.child(Spinner::new(palette, "shell-forge-project-deps-loading", t("Проверяю…")).size(14.0))
         } else {
             head
         };
+        // Сеть — только по этой кнопке и только в рабочем профиле: в демо и
+        // `--config` она отключена, `forge_start_online` повторно откажет.
         let head = head.child(
             Button::secondary(palette, "shell-forge-project-deps-check", t("Проверить"))
-                .disabled(loading)
+                .disabled(!editable || loading || checking)
                 .focus(check_focus)
                 .on_click(cx, |this, _window, cx| {
-                    this.forge_project_refresh(cx);
+                    this.forge_start_online(cx);
                 }),
         );
         body = body.child(head);
+        if !editable {
+            body = body.child(Note::decorative(palette, t("Проверка в сети доступна только в рабочем профиле.")));
+        }
 
         let Some(report) = report else {
             body = body.child(Note::decorative(palette, t("Зависимости ещё не проверены")));
@@ -597,8 +669,95 @@ impl ShellView {
             return body;
         };
         if let Some(error) = &report.error {
-            body = body.child(Badge::decorative(palette, Tone::Warning, t("Cargo.lock не прочитан")));
+            let heading = if error.starts_with("Cargo.lock") {
+                t("Cargo.lock не прочитан")
+            } else {
+                t("crates.io не ответил")
+            };
+            body = body.child(Badge::decorative(palette, Tone::Warning, heading));
             body = body.child(Note::decorative(palette, error.clone()));
+        }
+        if let Some(error) = &report.rustsec_error {
+            body = body.child(Badge::decorative(palette, Tone::Warning, t("RustSec не обновился")));
+            body = body.child(Note::decorative(palette, error.clone()));
+        }
+
+        // Уязвимости — первыми, как egui-вкладка.
+        if !report.advisories.is_empty() {
+            let mut adv_body = card_body();
+            for hit in &report.advisories {
+                adv_body = adv_body.child(advisory_row(palette, hit));
+            }
+            adv_body = adv_body.child(Note::decorative(
+                palette,
+                t("Обычно помогает «Обновить совместимые»; если исправление только в новой мажорной версии — обновить её руками."),
+            ));
+            body = body.child(project_card(
+                palette,
+                ElementId::from("shell-forge-project-deps-advisories"),
+                "RustSec".to_owned(),
+                Icon::Warning,
+                adv_body,
+            ));
+        }
+
+        // Совместимые обновления с crates.io — только после сетевой проверки.
+        if report.online_checked {
+            let mut upd_body = card_body();
+            if report.updates.is_empty() {
+                upd_body = upd_body.child(Note::decorative(palette, t("Всё уже на последних совместимых версиях.")));
+            }
+            for change in report.updates.iter().filter(|c| c.direct) {
+                upd_body = upd_body.child(change_row(palette, change));
+            }
+            let chained: Vec<&Change> = report.updates.iter().filter(|c| !c.direct).collect();
+            if !chained.is_empty() {
+                upd_body = upd_body.child(Note::decorative(palette, format!("{} {}", t("По цепочке:"), chained.len())));
+                for change in chained {
+                    upd_body = upd_body.child(change_row(palette, change));
+                }
+            }
+            body = body.child(project_card(
+                palette,
+                ElementId::from("shell-forge-project-deps-updates"),
+                t("Совместимые обновления").to_owned(),
+                Icon::Hammer,
+                upd_body,
+            ));
+
+            // Новые мажорные версии и то, что держат требования других пакетов.
+            let held_back: Vec<&Change> = report.held.iter().filter(|c| c.compatible()).collect();
+            if !report.majors().is_empty() || !held_back.is_empty() {
+                let mut held_body = card_body();
+                if report.majors().is_empty() {
+                    held_body =
+                        held_body.child(Note::decorative(palette, t("У прямых зависимостей мажорных обновлений нет.")));
+                } else {
+                    held_body = held_body.child(Note::decorative(
+                        palette,
+                        t("Сами не обновляются: API мог поменяться. Посмотрите, что нового, и поднимите руками."),
+                    ));
+                    for change in report.majors() {
+                        held_body = held_body.child(change_row(palette, change));
+                    }
+                }
+                if !held_back.is_empty() {
+                    held_body = held_body.child(Note::decorative(
+                        palette,
+                        format!("{} {}", t("Держат требования других пакетов:"), held_back.len()),
+                    ));
+                    for change in held_back {
+                        held_body = held_body.child(change_row(palette, change));
+                    }
+                }
+                body = body.child(project_card(
+                    palette,
+                    ElementId::from("shell-forge-project-deps-held"),
+                    t("Новые мажорные версии").to_owned(),
+                    Icon::Rocket,
+                    held_body,
+                ));
+            }
         }
 
         // Прямые зависимости: имя и версия из lockfile, как строки egui-вкладки.
@@ -670,11 +829,57 @@ impl ShellView {
             ));
         }
 
-        body.child(Note::decorative(
-            palette,
-            t("Обновления и уязвимости офлайн не проверяются: совместимые обновления — во вкладке заданий."),
-        ))
+        if report.online_checked {
+            body.child(Note::decorative(palette, t("Обновить совместимые зависимости можно во вкладке заданий.")))
+        } else {
+            body.child(Note::decorative(
+                palette,
+                t("Обновления и уязвимости офлайн не проверяются: совместимые обновления — во вкладке заданий."),
+            ))
+        }
     }
+}
+
+/// Строка совпадения RustSec: вид, пакет с версией, id и что с исправлением.
+fn advisory_row(palette: Palette, hit: &AdvisoryHit) -> Div {
+    let (tone, kind) = match hit.informational.as_deref() {
+        None => (Tone::Danger, t("уязвимость")),
+        Some("unsound") => (Tone::Danger, t("небезопасно")),
+        Some("unmaintained") => (Tone::Warning, t("не поддерживается")),
+        Some(_) => (Tone::Neutral, t("заметка")),
+    };
+    let fixed = if hit.patched.is_empty() {
+        t("исправления пока нет").to_owned()
+    } else {
+        format!("{} {}", t("исправлено:"), hit.patched.join(", "))
+    };
+    let text = if hit.title.is_empty() { fixed } else { format!("{} · {fixed}", hit.title) };
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(sizes::GAP_X))
+                .child(Badge::decorative(palette, tone, kind))
+                .child(div().child(format!("{} {}", hit.package, hit.version)))
+                .child(Mono::decorative(palette, hit.id.clone()).color(palette.weak)),
+        )
+        .child(Note::decorative(palette, text))
+}
+
+/// Строка обновления: имя и `from → to`, как строки egui-вкладки.
+fn change_row(palette: Palette, change: &Change) -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(sizes::GAP_X))
+        .child(div().child(change.name.clone()))
+        .child(Mono::decorative(palette, format!("{} → {}", change.from, change.to)).color(palette.weak))
 }
 
 #[cfg(test)]
@@ -738,7 +943,28 @@ mod tests {
     #[test]
     fn state_default_is_summary_unloaded() {
         let state = State::default();
-        assert_eq!(state.tab, Tab::Summary);
-        assert!(state.path.is_none() && state.data.is_none() && !state.loading);
+        assert!(state.tabs.is_empty());
+        assert!(state.path.is_none() && state.data.is_none() && !state.loading && !state.checking);
+        assert_eq!(effective_tab(&state.tabs, Path::new(r"E:\demo\lantern"), true), Tab::Summary);
+    }
+
+    #[test]
+    fn tab_restoration_is_per_project() {
+        let lantern = Path::new(r"E:\demo\lantern");
+        let mirage = Path::new(r"E:\demo\mirage");
+        let iqube = Path::new(r"E:\demo\iqube");
+        let mut tabs: HashMap<String, Tab> = HashMap::new();
+        // Старого выбора нет — сводка; выбор запоминается за своим проектом.
+        assert_eq!(effective_tab(&tabs, lantern, true), Tab::Summary);
+        remember_tab(&mut tabs, lantern, Tab::Deps);
+        remember_tab(&mut tabs, mirage, Tab::Sources);
+        // Уход на другой проект и возврат — каждый со своей вкладкой, регистр пути не важен.
+        assert_eq!(effective_tab(&tabs, mirage, true), Tab::Sources);
+        assert_eq!(effective_tab(&tabs, Path::new(r"e:\DEMO\Lantern"), true), Tab::Deps);
+        // Не-Rust проект: запомненная Deps невидима — пока сводка, но запись не стерта.
+        remember_tab(&mut tabs, iqube, Tab::Deps);
+        assert_eq!(effective_tab(&tabs, iqube, false), Tab::Summary);
+        assert_eq!(tabs.get(&tab_key(iqube)), Some(&Tab::Deps), "запись пережила показ сводки");
+        assert_eq!(effective_tab(&tabs, lantern, true), Tab::Deps, "чужие проекты не тронуты");
     }
 }

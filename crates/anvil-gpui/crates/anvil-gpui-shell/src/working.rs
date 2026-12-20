@@ -33,6 +33,12 @@ pub(super) struct Working {
 }
 
 impl Working {
+    /// Папка кешей рядом с файлом настроек (`cache\` — как у egui-оболочки):
+    /// кеш runs, база RustSec и прочее, что экраны держат вне настроек.
+    pub(super) fn cache_dir(&self) -> PathBuf {
+        self.path.with_file_name("cache")
+    }
+
     fn display_config(&self) -> Config {
         let mut config = self.profile.config().clone();
         if let Some(theme) = self.theme_override {
