@@ -1,5 +1,20 @@
 # Changelog
 
+## Anvil 1.9.1 — Unreleased
+
+- Added a launch profile editor to the experimental GPUI program page. Pick
+  a project binary, choose a source, edit arguments and readiness conditions,
+  or remove a profile. Save commits the draft; Escape and outside clicks
+  discard it. Failed writes leave the draft available for correction.
+- Preserved the selected profile across combined renames, additions and
+  removals. Empty or duplicate profile names are rejected on save.
+- Applied the Windows high-contrast palette to the shell and its input fields.
+  Window activation refreshes both high contrast and reduced motion.
+- Removed duplicate warnings for an empty global shortcut and the overlapping
+  Unity Hub label in the engine settings.
+- Documented the Windows release comparison and rollback exercise. The
+  standard executable still uses egui pending desktop acceptance.
+
 ## Anvil 1.9.0 — Unreleased
 
 - Added Windows tray support to the experimental GPUI shell. `--working PATH

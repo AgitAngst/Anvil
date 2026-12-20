@@ -21,8 +21,8 @@ use anvil_gpui::icons::Icon;
 use anvil_gpui::palette::Palette;
 use anvil_gpui::sizes;
 use anvil_gpui::{
-    Badge, Button, Card, CardTitle, ConfirmDialog, Dialog, DialogState, Divider, Dot, FieldRow, IconButton, Mono,
-    Note, TextInput, Title, Toggle, Tone, install_key_guard,
+    Badge, Button, Card, CardTitle, ConfirmDialog, Dialog, DialogState, Divider, Dot, FieldRow, IconButton, Mono, Note,
+    TextInput, Title, Toggle, Tone, install_key_guard,
 };
 use gpui::prelude::*;
 use gpui::{Context, Div, ElementId, Entity, FocusHandle, Subscription, Window, div, px};
@@ -72,12 +72,11 @@ fn profile_of_run(run: &Run) -> String {
 }
 
 /// Состояние редактора профилей запуска (диалог, задача 6.2): рабочая копия
-/// списка проекта правится в диалоге и ложится в конфиг при закрытии — как
-/// `presets.rs` egui, где правки видны сразу, а на диск уходят по закрытию.
+/// списка проекта попадает в конфиг только по кнопке «Сохранить».
 /// Живёт в `ShellView` полем `program_presets`.
 #[derive(Default)]
 pub(super) struct PresetsState {
-    dialog: DialogState,
+    pub(super) dialog: DialogState,
     _guard: Option<Subscription>,
     /// Проект, чей список правим; `None` — редактор не открыт.
     project: Option<PathBuf>,
@@ -85,6 +84,8 @@ pub(super) struct PresetsState {
     bins: Vec<String>,
     /// Рабочая копия профилей на время диалога.
     drafts: Vec<Preset>,
+    /// Индекс в исходном списке; у добавленных строк нет предшественника.
+    origins: Vec<Option<usize>>,
     /// Сущности полей по ключу `{поле}-{индекс}` (`name-0`, `args-0`, …).
     pub(super) fields: HashMap<String, Entity<TextInput>>,
     /// Текущий текст полей по тому же ключу (приём холдера текста оболочки).
@@ -139,7 +140,6 @@ fn preset_texts_seed(drafts: &[Preset]) -> HashMap<String, String> {
     let mut texts = HashMap::new();
     for (i, preset) in drafts.iter().enumerate() {
         texts.insert(preset_field_key("name", i), preset.name.clone());
-        texts.insert(preset_field_key("bin", i), preset.bin.clone());
         texts.insert(preset_field_key("args", i), preset.args.clone());
         texts.insert(preset_field_key("ready", i), preset.ready.clone());
     }
@@ -152,9 +152,6 @@ fn apply_preset_texts(drafts: &mut [Preset], texts: &HashMap<String, String>) {
     for (i, preset) in drafts.iter_mut().enumerate() {
         if let Some(value) = texts.get(&preset_field_key("name", i)) {
             preset.name = value.clone();
-        }
-        if let Some(value) = texts.get(&preset_field_key("bin", i)) {
-            preset.bin = value.clone();
         }
         if let Some(value) = texts.get(&preset_field_key("args", i)) {
             preset.args = value.clone();
@@ -193,41 +190,27 @@ fn remove_preset(drafts: &mut Vec<Preset>, index: usize) -> bool {
     }
 }
 
-/// Выбор профиля хранится по имени: переименовали — выбор идёт следом,
-/// удалили — выбор сбрасывается на «обычный» (дословно `follow_renames` из
-/// egui `ui/presets.rs`, только над общим `Config` ядра).
-fn presets_follow_renames(config: &mut Config, path: &Path, before: &[Preset], after: &[Preset]) {
-    let mut renamed: Vec<(String, String, String)> = Vec::new();
-    if before.len() == after.len() {
-        for (old, new) in before.iter().zip(after) {
-            if old.bin == new.bin && old.name != new.name {
-                renamed.push((old.bin.clone(), old.name.clone(), new.name.clone()));
-            }
-        }
-    }
-    for (bin, old, new) in renamed {
-        let key = anvil_core::deck::key(path, &bin);
-        if config.deck.profile.get(&key) == Some(&old) {
-            config.deck.profile.insert(key, new.clone());
-        }
-        let settings = config.project_mut(path);
-        if settings.run.as_deref() == Some(old.as_str()) {
-            settings.run = Some(new);
-        }
-    }
-    // Выбранного профиля больше нет — выбор снимается.
-    let keys: Vec<String> = config
-        .deck
-        .profile
-        .iter()
-        .filter(|(key, name)| {
-            key.starts_with(&format!("{}|", path.to_string_lossy().to_lowercase()))
-                && !after.iter().any(|p| &p.name == *name && key.ends_with(&format!("|{}", p.bin)))
-        })
-        .map(|(key, _)| key.clone())
-        .collect();
-    for key in keys {
-        config.deck.profile.remove(&key);
+/// Сопоставляем строки по исходному индексу: имя и положение могут меняться одновременно.
+fn presets_follow_renames(
+    config: &mut Config,
+    path: &Path,
+    before: &[Preset],
+    after: &[Preset],
+    origins: &[Option<usize>],
+) {
+    let successor = |old: usize| origins.iter().position(|id| *id == Some(old)).and_then(|i| after.get(i));
+    let prefix = anvil_core::deck::key(path, "");
+    config.deck.profile.retain(|key, name| {
+        let Some(bin) = key.strip_prefix(&prefix) else { return true };
+        let Some(index) = before.iter().position(|p| p.bin == bin && p.name == *name) else { return true };
+        let Some(new) = successor(index).filter(|p| p.bin == bin) else { return false };
+        name.clone_from(&new.name);
+        true
+    });
+    if let Some(run) = config.project(path).run
+        && let Some(index) = before.iter().position(|p| p.name == run)
+    {
+        config.project_mut(path).run = successor(index).map(|p| p.name.clone());
     }
 }
 
@@ -274,7 +257,7 @@ impl ShellView {
     }
 
     /// Открыть редактор профилей проекта предмета (диалог 720, как в egui):
-    /// рабочая копия снимется с конфига, поля пере-seed-ятся ею. Вне рабочего
+    /// заполнить поля рабочей копией из настроек. Вне рабочего
     /// режима диалог не открывается вовсе.
     fn program_open_presets(&mut self, item: &Item, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_edit() {
@@ -284,6 +267,8 @@ impl ShellView {
         let presets = self.config.project(&item.project).presets;
         self.program_presets.bins = self.program_preset_bins(item, &presets);
         self.program_presets.project = Some(item.project.clone());
+        self.program_presets.origins = (0..presets.len()).map(Some).collect();
+        self.program_presets.fields.clear();
         self.program_presets.drafts = presets;
         self.program_presets_reseed(window, cx);
         self.program_presets.dialog.open(window, cx);
@@ -320,8 +305,7 @@ impl ShellView {
         palette: Palette,
         cx: &mut Context<Self>,
         key: String,
-        spoken: String,
-        placeholder: String,
+        label: &'static str,
         mono: bool,
         initial: String,
     ) -> Entity<TextInput> {
@@ -331,20 +315,19 @@ impl ShellView {
         let focus = self.program_presets.focus(cx, &format!("preset-{key}"));
         let disabled = !self.can_edit();
         let texts = Rc::clone(&self.program_presets.texts);
-        let owner = cx.entity().downgrade();
         let key_for_change = key.clone();
         let id = format!("shell-program-preset-{key}");
         let field = cx.new(|_cx| {
-            TextInput::new(palette, spoken, focus)
+            TextInput::new(palette, label, focus)
                 .element_id(ElementId::from(id))
-                .placeholder(placeholder)
+                .placeholder(label)
                 .mono(mono)
                 .clearable(false)
                 .value(initial)
                 .disabled(disabled)
-                .on_change(move |value, _window, cx| {
+                .on_change(move |value, _window, _cx| {
+                    // set_value при удалении строки уже выполняется внутри обновления ShellView.
                     texts.borrow_mut().insert(key_for_change.clone(), value.to_owned());
-                    let _ = owner.update(cx, |_, cx| cx.notify());
                 })
         });
         self.program_presets.fields.insert(key, field.clone());
@@ -359,13 +342,14 @@ impl ShellView {
             return;
         }
         self.program_presets_sync();
-        let Some(preset) = new_preset(
-            &self.program_presets.bins.clone(),
-            self.program_presets.drafts.len(),
-            t("профиль"),
-        ) else {
+        let state = &mut self.program_presets;
+        let Some(preset) = (state.drafts.len()..=state.drafts.len() * 2)
+            .filter_map(|n| new_preset(&state.bins, n, t("профиль")))
+            .find(|new| !state.drafts.iter().any(|p| p.name == new.name))
+        else {
             return;
         };
+        self.program_presets.origins.push(None);
         self.program_presets.drafts.push(preset);
         self.program_presets_reseed(window, cx);
         cx.notify();
@@ -378,6 +362,7 @@ impl ShellView {
         }
         self.program_presets_sync();
         if remove_preset(&mut self.program_presets.drafts, index) {
+            self.program_presets.origins.remove(index);
             self.program_presets_reseed(window, cx);
             cx.notify();
         }
@@ -394,26 +379,38 @@ impl ShellView {
         }
     }
 
-    /// Закрытие редактора: тексты — в копию, копия — в конфиг со следованием
+    /// Сохранение: тексты — в копию, копия — в конфиг со следованием
     /// переименований, запись — одним `save_settings`; при отказе записи
     /// прежние значения возвращаются целиком (проект и выбор профилей).
     /// Вне рабочего режима конфиг не трогается вовсе.
-    fn program_presets_apply(&mut self, cx: &mut Context<Self>) {
-        let Some(path) = self.program_presets.project.take() else { return };
+    fn program_presets_apply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.program_presets.project.clone() else { return };
         self.program_presets_sync();
-        let drafts = std::mem::take(&mut self.program_presets.drafts);
-        self.program_presets.texts.borrow_mut().clear();
+        let drafts = self.program_presets.drafts.clone();
         if !self.can_edit() {
             return;
         }
         let before = self.config.project(&path).presets;
+        if drafts.iter().enumerate().any(|(i, p)| {
+            p.name.trim().is_empty() || p.bin.is_empty() || drafts[..i].iter().any(|other| other.name == p.name)
+        }) {
+            self.push_toast(
+                t("Укажите уникальное имя для каждого профиля и выберите бинарник.").to_owned(),
+                Tone::Warning,
+                cx,
+            );
+            return;
+        }
         if drafts == before {
+            self.program_presets.dialog.complete(window, cx);
+            self.program_presets.project = None;
+            cx.notify();
             return;
         }
         let key = path.to_string_lossy().to_lowercase();
         let backup_project = self.config.projects.get(&key).cloned();
         let backup_profiles = self.config.deck.profile.clone();
-        presets_follow_renames(&mut self.config, &path, &before, &drafts);
+        presets_follow_renames(&mut self.config, &path, &before, &drafts, &self.program_presets.origins);
         self.config.project_mut(&path).presets = drafts;
         if !self.save_settings(cx) {
             match backup_project {
@@ -425,6 +422,9 @@ impl ShellView {
                 }
             }
             self.config.deck.profile = backup_profiles;
+        } else {
+            self.program_presets.dialog.complete(window, cx);
+            self.program_presets.project = None;
         }
     }
 
@@ -958,7 +958,7 @@ impl ShellView {
         // Редактор профилей проекта (диалог egui `presets.rs`, задача 6.2):
         // свои профили есть только у бинарников Rust, вне рабочего режима —
         // кнопка отключена, а сам диалог не открывается.
-        if item.kind == Kind::Rust {
+        if item.kind == Kind::Rust && !item.is_self() {
             let item_for_presets = item.clone();
             let focus = self.program_focus(cx, "presets-edit");
             prof_body = prof_body.child(
@@ -1244,7 +1244,7 @@ impl ShellView {
     /// Редактор профилей запуска проекта (диалог egui `ui/presets.rs`):
     /// каждая строка — имя, бинарник, источник, аргументы, готовность и
     /// удаление; внизу — добавление. Правки лежат в рабочей копии состояния
-    /// и уходят в конфиг при закрытии (`program_presets_apply`), как в egui.
+    /// до явного сохранения. Закрытие отменяет изменения.
     pub(super) fn program_presets_overlay(&mut self, mut page: Div, palette: Palette, cx: &mut Context<Self>) -> Div {
         self.program_presets.ensure_guard(cx);
         if !self.program_presets.dialog.is_open() {
@@ -1284,28 +1284,11 @@ impl ShellView {
                 palette,
                 cx,
                 name_key.clone(),
-                t("Название").to_owned(),
-                t("Название").to_owned(),
+                t("Название"),
                 false,
                 text_of(&name_key, &preset.name),
             );
             row = row.child(div().w(px(140.0)).flex_none().child(name_field));
-
-            let bin_key = preset_field_key("bin", i);
-            let bin_focus = self.program_presets.focus(cx, &format!("preset-{bin_key}"));
-            cycle.push(bin_focus.clone());
-            let bin_spoken =
-                if preset.bin.is_empty() { t("Название").to_owned() } else { preset.bin.clone() };
-            let bin_field = self.program_preset_field(
-                palette,
-                cx,
-                bin_key.clone(),
-                bin_spoken.clone(),
-                bin_spoken,
-                true,
-                text_of(&bin_key, &preset.bin),
-            );
-            row = row.child(div().w(px(170.0)).flex_none().child(bin_field));
 
             // Источник копии: текущий — вторичной кнопкой и отключён, второй —
             // ghost-кнопкой; та же пара подписей, что у сегмента в egui.
@@ -1315,16 +1298,20 @@ impl ShellView {
             ] {
                 let active = preset.source == source;
                 let src_focus = self.program_presets.focus(cx, &format!("preset-source-{i}-{id}"));
-                cycle.push(src_focus.clone());
+                if !active {
+                    cycle.push(src_focus.clone());
+                }
                 let button = if active {
                     Button::secondary_at(palette, ElementId::named_usize(id, i), label)
                 } else {
                     Button::ghost_at(palette, ElementId::named_usize(id, i), label)
                 };
-                row = row.child(button.disabled(!editable || active).focus(src_focus).on_click(
-                    cx,
-                    move |this, _window, cx| this.program_preset_set_source(i, source, cx),
-                ));
+                row = row.child(
+                    button
+                        .disabled(!editable || active)
+                        .focus(src_focus)
+                        .on_click(cx, move |this, _window, cx| this.program_preset_set_source(i, source, cx)),
+                );
             }
             row = row.child(div().flex_1().min_w(px(0.0)));
             let delete_focus = self.program_presets.focus(cx, &format!("preset-remove-{i}"));
@@ -1342,6 +1329,33 @@ impl ShellView {
                 .on_click(cx, move |this, window, cx| this.program_preset_remove(i, window, cx)),
             );
             card = card.child(row);
+            let mut bins = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(sizes::GAP_X))
+                .child(Note::decorative(palette, t("Бинарники")));
+            for (j, bin) in self.program_presets.bins.clone().into_iter().enumerate() {
+                let key = format!("preset-bin-{i}-{j}");
+                let focus = self.program_presets.focus(cx, &key);
+                let active = bin == preset.bin;
+                let button = if active {
+                    Button::secondary_at(palette, ElementId::from(key), bin.clone())
+                } else {
+                    cycle.push(focus.clone());
+                    Button::ghost_at(palette, ElementId::from(key), bin.clone())
+                };
+                bins =
+                    bins.child(button.disabled(!editable || active).focus(focus).on_click(cx, move |this, _, cx| {
+                        if this.can_edit()
+                            && let Some(row) = this.program_presets.drafts.get_mut(i)
+                        {
+                            row.bin.clone_from(&bin);
+                            cx.notify();
+                        }
+                    }));
+            }
+            card = card.child(bins);
 
             let args_key = preset_field_key("args", i);
             let args_focus = self.program_presets.focus(cx, &format!("preset-{args_key}"));
@@ -1350,8 +1364,7 @@ impl ShellView {
                 palette,
                 cx,
                 args_key.clone(),
-                t("аргументы, например --profile test").to_owned(),
-                t("аргументы, например --profile test").to_owned(),
+                t("аргументы, например --profile test"),
                 true,
                 text_of(&args_key, &preset.args),
             );
@@ -1362,8 +1375,7 @@ impl ShellView {
                 palette,
                 cx,
                 ready_key.clone(),
-                t("готов: port:18731").to_owned(),
-                t("готов: port:18731").to_owned(),
+                t("готов: port:18731"),
                 true,
                 text_of(&ready_key, &preset.ready),
             );
@@ -1398,6 +1410,14 @@ impl ShellView {
             self.program_presets.focus(cx, &format!("preset-{}", preset_field_key("name", 0)))
         };
         let close_focus = self.program_presets.focus(cx, "preset-close");
+        let save_focus = self.program_presets.focus(cx, "preset-save");
+        cycle.push(save_focus.clone());
+        body = body.child(
+            Button::primary(palette, "shell-program-preset-save", t("Сохранить"))
+                .disabled(!editable)
+                .focus(save_focus)
+                .on_click(cx, |this, window, cx| this.program_presets_apply(window, cx)),
+        );
         let title = format!("{} · {}", t("Профили запуска"), anvil_core::deck::project_display_name(&path));
         page = page.child(
             Dialog::at(palette, lang, ElementId::from("shell-program-presets"), title, 720.0)
@@ -1406,7 +1426,12 @@ impl ShellView {
                 .focus_cycle(cycle)
                 .initial_focus(initial_focus)
                 .child(body)
-                .on_close(cx, |this, _window, cx| this.program_presets_apply(cx)),
+                .on_close(cx, |this, _window, cx| {
+                    this.program_presets.project = None;
+                    this.program_presets.drafts.clear();
+                    this.program_presets.texts.borrow_mut().clear();
+                    cx.notify();
+                }),
         );
         page
     }
@@ -1483,14 +1508,14 @@ mod tests {
         config.project_mut(path).run = Some("старый".to_owned());
         let before = vec![preset("старый", "lantern")];
         let after = vec![preset("новый", "lantern")];
-        presets_follow_renames(&mut config, path, &before, &after);
+        presets_follow_renames(&mut config, path, &before, &after, &[Some(0)]);
         assert_eq!(config.deck.profile.get(&key).map(String::as_str), Some("новый"));
         assert_eq!(config.project(path).run.as_deref(), Some("новый"));
 
         // Смена бинарника — не переименование: выбор не переносится, а
         // несуществующий профиль сбрасывается на «обычный».
         let moved = vec![preset("новый", "other")];
-        presets_follow_renames(&mut config, path, &after, &moved);
+        presets_follow_renames(&mut config, path, &after, &moved, &[Some(0)]);
         assert!(!config.deck.profile.contains_key(&key));
         assert_eq!(config.project(path).run.as_deref(), Some("новый"));
     }
@@ -1507,9 +1532,23 @@ mod tests {
         config.deck.profile.insert(foreign.clone(), "gone".to_owned());
         let before = vec![preset("gone", "lantern"), preset("kept", "other")];
         let after = vec![preset("kept", "other")];
-        presets_follow_renames(&mut config, path, &before, &after);
+        presets_follow_renames(&mut config, path, &before, &after, &[Some(1)]);
         assert!(!config.deck.profile.contains_key(&gone));
         assert_eq!(config.deck.profile.get(&kept_key).map(String::as_str), Some("kept"));
         assert_eq!(config.deck.profile.get(&foreign).map(String::as_str), Some("gone"));
+    }
+
+    #[test]
+    fn simultaneous_delete_rename_and_add_preserve_identity() {
+        let path = Path::new("Lantern");
+        let mut config = Config::default();
+        let key = anvil_core::deck::key(path, "app");
+        config.deck.profile.insert(key.clone(), "b".into());
+        config.project_mut(path).run = Some("b".into());
+        let before = vec![preset("a", "app"), preset("b", "app")];
+        let after = vec![preset("c", "app"), preset("b", "app")];
+        presets_follow_renames(&mut config, path, &before, &after, &[Some(1), None]);
+        assert_eq!(config.deck.profile[&key], "c");
+        assert_eq!(config.project(path).run.as_deref(), Some("c"));
     }
 }

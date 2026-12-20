@@ -134,7 +134,8 @@ impl ShellView {
             ));
         }
         let configured = Combo::parse(self.config.quick.hotkey.trim()).is_some();
-        let combo = if configured {
+        let empty = self.config.quick.hotkey.trim().is_empty();
+        let combo = if !empty {
             self.config.quick.hotkey.clone()
         } else {
             t("Сочетание не задано").to_owned()
@@ -147,6 +148,9 @@ impl ShellView {
                     .on_click(cx, |this, window, cx| this.desktop_settings_start_capture(window, cx)),
             ),
         );
+        if supported && empty {
+            return div().child(row);
+        }
         let status = hotkey_status(&self.desktop_hotkey_state(), configured, supported);
         let (tone, text, is_error) = match status {
             HotkeyStatus::Free => (Tone::Success, t("Свободно — работает из любой программы"), false),

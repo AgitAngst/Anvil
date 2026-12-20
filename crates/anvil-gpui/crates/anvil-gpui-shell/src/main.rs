@@ -113,7 +113,7 @@ fn theme_core(theme: GpuiTheme) -> anvil_core::ThemeChoice {
     }
 }
 
-/// Итоговая тема оболочки (задача 10.2): выбор темы ядра решает светлоте
+/// Итоговая тема оболочки (задача 10.2): выбор темы ядра определяет светлую или тёмную основу
 /// (ручной выбор старше системной), системный флаг высокого контраста ОС —
 /// контрастность; отдельного выбора контраста у оболочки нет, поэтому он
 /// всегда системный ([`GpuiContrast::System`]) — как `KitSettings` по
@@ -1031,7 +1031,12 @@ impl ShellView {
         // Поле палитры — настоящая сущность ввода набора, создаётся один раз:
         // текст уходит в общий холдер, вид будит `on_change` через слабый слот.
         // `on_submit` полю не вешают: Enter ведёт палитра (корень вида).
-        let palette0 = Palette::new(theme_gpui(config.common.theme).is_dark_in(cx), Accent::VIOLET);
+        let applied_kind = shell_theme_kind(
+            config.common.theme,
+            theme_gpui(config.common.theme).is_dark_in(cx),
+            system_high_contrast(),
+        );
+        let palette0 = shell_palette_for_kind(applied_kind);
         let palette_text: SharedText = Rc::new(RefCell::new(String::new()));
         let focus_palette_input = tab_stop_handle(cx);
         let palette_field = {
@@ -1096,11 +1101,6 @@ impl ShellView {
             let first_line = error.lines().next().unwrap_or(error.as_str());
             format!("{}: {first_line}", anvil_core::i18n::t("Настройки не прочитаны"))
         });
-        let applied_kind = shell_theme_kind(
-            config.common.theme,
-            theme_gpui(config.common.theme).is_dark_in(cx),
-            system_high_contrast(),
-        );
         let mut view = ShellView {
             config,
             inputs,
@@ -1251,7 +1251,7 @@ impl ShellView {
 
     fn palette(&self, window: &gpui::Window) -> Palette {
         // Акцент Anvil — фиолетовый, как в egui-версии (`app::ACCENT`), в обычной теме.
-        // Тема ядра решает светлоте (System следует теме окна, явный выбор всегда
+        // Тема ядра задаёт основу (System следует теме окна, явный выбор всегда
         // старше системного), системный высокий контраст ОС — контрастность
         // (своей настройки контраста у оболочки нет: выбор всегда системный).
         shell_palette_for_kind(shell_theme_kind(
@@ -1288,7 +1288,7 @@ impl ShellView {
     /// старше системного флага и действует внутри; флаг контраста ОС тоже
     /// перечитать без троттлинга и, если итоговая тема сменилась, применить
     /// палитру к полям и перерисоваться. Ручная тема при этом не затирается:
-    /// светлоте в контрастной теме — по ней ([`shell_theme_kind`]).
+    /// она задаёт основу контрастной темы ([`shell_theme_kind`]).
     fn refresh_on_activation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !window.is_window_active() {
             return;
@@ -1385,6 +1385,7 @@ impl ShellView {
         self.about_state.is_open()
             || self.palette_state.is_open()
             || self.program_stop_state.is_open()
+            || self.program_presets.dialog.is_open()
             || self.forge_resources.dlg.is_open()
             || self.forge_fleet.ask_state.is_open()
             || self.forge_fleet.form_state.is_open()
@@ -2754,7 +2755,7 @@ mod tests {
         assert_eq!(shell_theme_kind(CoreTheme::System, true, false), Kind::Dark);
         assert_eq!(shell_theme_kind(CoreTheme::System, false, true), Kind::HighContrastLight);
         assert_eq!(shell_theme_kind(CoreTheme::System, true, true), Kind::HighContrastDark);
-        // Ручная тема старше системной светлоте в обычной и контрастной теме:
+        // Ручной выбор старше системной темы при любом контрасте:
         // смена темы ОС итог не двигает, флаг контраста ОС — двигает (светлота ручная).
         for window_dark in [false, true] {
             assert_eq!(shell_theme_kind(CoreTheme::Light, window_dark, false), Kind::Light);

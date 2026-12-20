@@ -926,10 +926,7 @@ impl ShellView {
         ));
 
         body = body.child(section(palette, "shell-settings-unity", "Unity"));
-        body = body.child(
-            FieldRow::new(palette, "shell-settings-row-unity-editors", t("Редакторы из Unity Hub"))
-                .child(Note::decorative(palette, t("Список редакторов из Unity Hub оболочка GPUI пока не читает."))),
-        );
+        body = body.child(Note::decorative(palette, t("Список редакторов из Unity Hub оболочка GPUI пока не читает.")));
         body = body.child(Note::decorative(palette, t("Проект открывается в версии из его ProjectVersion.txt.")));
         for project in self.inputs.iter().filter(|p| p.kind == Kind::Unity) {
             let Some(version) = project.engine_version.as_ref().and_then(|v| v.clone()) else { continue };
