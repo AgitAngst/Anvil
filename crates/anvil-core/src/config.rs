@@ -317,14 +317,74 @@ pub fn path() -> PathBuf {
 /// Текущая версия файла настроек.
 pub const VERSION: u32 = 1;
 
-/// Прочитать настройки. Файла нет — первый запуск: корень угадывается по месту exe.
-/// Файл испорчен — настройки по умолчанию и текст ошибки, файл не трогается до первого сохранения.
-/// Второе в ответе — старый файл дополнен и его стоит сохранить.
-pub fn load(path: &Path) -> (Config, Option<String>, bool) {
-    match std::fs::read_to_string(path) {
-        Ok(text) => parse(&text),
-        Err(_) => (Config { roots: guess_root().into_iter().collect(), ..Config::default() }, None, false),
+/// Результат одной загрузки настроек: значения, ошибка чтения/разбора,
+/// была ли миграция и можно ли писать по этому пути.
+///
+/// Общий безопасный путь для обеих оболочек (3.2): файл, который не удалось
+/// прочитать или разобрать, никогда не помечается разрешённым для записи —
+/// иначе первое же сохранение (включая закрытие в трей) затёрло бы его
+/// значениями по умолчанию. Read-only режимы (явный `--config` у GPUI, демо)
+/// получают `writable: false` даже при успешном чтении и ничего не пишут.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Loaded {
+    pub config: Config,
+    /// Текст ошибки чтения или разбора; `None` — файл прочитан (или его нет).
+    pub error: Option<String>,
+    /// Файл старой версии дополнен миграцией — его стоит сохранить через [`save_guarded`].
+    pub migrated: bool,
+    /// Запись по этому пути разрешена: успешное чтение/разбор или отсутствующий файл.
+    pub writable: bool,
+}
+
+impl Loaded {
+    /// Можно ли писать поверх исходного файла этой загрузки.
+    pub fn can_save(&self) -> bool {
+        self.writable && self.error.is_none()
     }
+
+    fn from_text(text: &str, writable: bool) -> Self {
+        let (config, error, migrated) = parse(text);
+        Self { writable: writable && error.is_none(), config, error, migrated }
+    }
+}
+
+/// Рабочая загрузка (egui): отсутствующий файл — первый запуск, корень
+/// угадывается по месту exe и запись разрешена. Ошибка чтения (не «нет файла»:
+/// права, папка вместо файла, битый UTF-8) и ошибка разбора дают значения по
+/// умолчанию без угаданных корней, видимую ошибку и запрет записи.
+pub fn load_working(path: &Path) -> Loaded {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Loaded::from_text(&text, true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Loaded {
+            config: Config { roots: guess_root().into_iter().collect(), ..Config::default() },
+            error: None,
+            migrated: false,
+            writable: true,
+        },
+        Err(e) => Loaded { config: Config::default(), error: Some(e.to_string()), migrated: false, writable: false },
+    }
+}
+
+/// Явная read-only загрузка (GPUI `--config`): одно чтение явного файла,
+/// угадывания корней нет никогда, запись запрещена всегда — в том числе для
+/// отсутствующего файла (пустые roots без ошибки) и для успешно разобранного.
+pub fn load_readonly(path: &Path) -> Loaded {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Loaded::from_text(&text, false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Loaded { config: Config::default(), error: None, migrated: false, writable: false }
+        }
+        Err(e) => Loaded { config: Config::default(), error: Some(e.to_string()), migrated: false, writable: false },
+    }
+}
+
+/// Прочитать настройки. Совместимая обёртка над [`load_working`]: значения,
+/// текст ошибки и флаг миграции. Файла нет — первый запуск (корень по exe);
+/// файл не читается или испорчен — значения по умолчанию и ошибка, а запись
+/// для такой загрузки запрещена (см. [`Loaded::can_save`]).
+pub fn load(path: &Path) -> (Config, Option<String>, bool) {
+    let loaded = load_working(path);
+    (loaded.config, loaded.error, loaded.migrated)
 }
 
 /// Вторая половина [`load`]: разбор уже прочитанного текста с миграцией.
@@ -363,10 +423,25 @@ pub fn save(path: &Path, config: &Config) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    // Через временный файл: оборванная запись не портит настройки.
+    // Через временный файл: оборванная запись не портит настройки. При ошибке
+    // замены оригинал цел, а временный файл убирается за собой.
     let tmp = path.with_extension("toml.tmp");
     std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.to_string());
+    }
+    Ok(())
+}
+
+/// Защищённая запись рабочей сессии: поверх исходного файла пишет только если
+/// его загрузка разрешена ([`Loaded::can_save`]). При запрете или ошибке
+/// записи исходные байты остаются неизменными.
+pub fn save_guarded(path: &Path, config: &Config, loaded: &Loaded) -> Result<(), String> {
+    if !loaded.can_save() {
+        return Err("settings file was not loaded successfully; refusing to overwrite it".to_owned());
+    }
+    save(path, config)
 }
 
 /// Если exe лежит внутри репозитория Anvil (`…\Anvil\target\release`), проекты — рядом с ним.
@@ -509,6 +584,123 @@ kinds = ['rust']",
         let (config, error, _) = parse("roots = [oops\n");
         assert!(error.is_some());
         assert!(config.roots.is_empty());
+    }
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("anvil-config-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn working_file_round_trip_preserves_duplicates_and_ghosts() {
+        // 3.2: обратное открытие файла — дубли векторов и сиротские записи Пульта целы.
+        let dir = temp_dir("round-trip");
+        let path = dir.join("anvil.toml");
+        let loaded = load_working(&path);
+        assert!(loaded.can_save() && loaded.error.is_none());
+        let ghost = r"e:\demo\ghost|ghost-desktop";
+        let mut config = loaded.config.clone();
+        config.roots = vec![PathBuf::from("C:/src")];
+        config.deck.pinned = vec![ghost.into(), ghost.into()];
+        config.deck.launched.insert(ghost.into(), 7);
+        config.project_mut(Path::new(r"E:\src\x")).presets.push(Preset {
+            name: "t".into(),
+            bin: "x".into(),
+            ..Preset::default()
+        });
+        save_guarded(&path, &config, &loaded).unwrap();
+        let back = load_working(&path);
+        assert!(back.error.is_none() && !back.migrated && back.can_save());
+        assert_eq!(back.config, config);
+        assert_eq!(back.config.deck.pinned.len(), 2);
+        assert_eq!(load_readonly(&path).config, config);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn broken_and_duplicate_key_files_block_guarded_save() {
+        // 3.2: повреждённый файл и дубли ключей TOML — ошибка видна, байты целы, запись запрещена.
+        let dir = temp_dir("broken");
+        for (name, text) in [("broken.toml", "roots = [oops\n"), ("dup.toml", "roots = []\nroots = []\n")] {
+            let path = dir.join(name);
+            std::fs::write(&path, text).unwrap();
+            let loaded = load_working(&path);
+            assert!(loaded.error.is_some() && !loaded.can_save(), "{name}");
+            assert!(loaded.config.roots.is_empty(), "{name}: угаданных корней при ошибке нет");
+            assert!(save_guarded(&path, &loaded.config, &loaded).is_err(), "{name}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text, "{name}: байты не тронуты");
+            let (config, error, migrated) = load(&path);
+            assert!(error.is_some() && !migrated && config.roots.is_empty(), "{name}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn unreadable_path_blocks_guarded_save() {
+        // 3.2: ошибка чтения — не «файла нет»: угадывания нет, запись запрещена, содержимое цело.
+        let dir = temp_dir("unreadable");
+        let path = dir.join("anvil.toml");
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(path.join("sentinel.txt"), "keep").unwrap();
+        let loaded = load_working(&path);
+        assert!(loaded.error.is_some() && !loaded.can_save());
+        assert!(loaded.config.roots.is_empty());
+        assert!(save_guarded(&path, &loaded.config, &loaded).is_err());
+        assert_eq!(std::fs::read_to_string(path.join("sentinel.txt")).unwrap(), "keep");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn missing_file_working_writable_readonly_never_writes() {
+        // 3.2: отсутствующий файл в рабочем пути — первый запуск и запись разрешена;
+        // в read-only пути — пустые roots без ошибки и файл не создаётся никогда.
+        let dir = temp_dir("missing");
+        let working = dir.join("work.toml");
+        let loaded = load_working(&working);
+        assert!(loaded.can_save() && loaded.error.is_none());
+        save_guarded(&working, &loaded.config, &loaded).unwrap();
+        assert!(working.exists());
+
+        let readonly = dir.join("absent.toml");
+        let loaded = load_readonly(&readonly);
+        assert!(loaded.error.is_none() && !loaded.can_save() && loaded.config.roots.is_empty());
+        assert!(save_guarded(&readonly, &loaded.config, &loaded).is_err());
+        assert!(!readonly.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn migrated_file_saves_once_and_reopens_current() {
+        // 3.2: миграция рабочего файла — один раз; после записи файл уже текущей версии.
+        let dir = temp_dir("migrated");
+        let path = dir.join("anvil.toml");
+        std::fs::write(&path, "roots = ['C:/src']\nkinds = ['rust']\n").unwrap();
+        let loaded = load_working(&path);
+        assert!(loaded.migrated && loaded.can_save() && loaded.error.is_none());
+        save_guarded(&path, &loaded.config, &loaded).unwrap();
+        let back = load_working(&path);
+        assert!(!back.migrated && back.error.is_none());
+        assert_eq!(back.config.version, VERSION);
+        assert_eq!(back.config.kinds, ["rust", "godot", "unity"]);
+        assert_eq!(back.config.roots, vec![PathBuf::from("C:/src")]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn replace_error_keeps_original_and_cleans_tmp() {
+        // 3.2: замена не удалась (цель — непустая папка) — оригинал цел, временный файл убран.
+        let dir = temp_dir("replace-error");
+        let path = dir.join("anvil.toml");
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(path.join("sentinel.txt"), "keep").unwrap();
+        let loaded = Loaded { config: Config::default(), error: None, migrated: false, writable: true };
+        assert!(loaded.can_save());
+        assert!(save_guarded(&path, &loaded.config, &loaded).is_err());
+        assert_eq!(std::fs::read_to_string(path.join("sentinel.txt")).unwrap(), "keep");
+        assert!(!path.with_extension("toml.tmp").exists(), "временный файл убран");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
