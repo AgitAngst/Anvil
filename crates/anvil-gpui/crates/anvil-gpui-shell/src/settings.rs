@@ -247,7 +247,7 @@ impl ShellView {
     fn settings_general(&mut self, palette: Palette, cx: &mut Context<Self>) -> Div {
         let editable = self.can_edit();
         let mut body = div().flex().flex_col().gap(px(sizes::GAP_SECTIONS));
-        body = body.child(section(palette, "shell-settings-appearance", "Оформление"));
+        body = body.child(section(palette, "shell-settings-appearance", t("Оформление")));
         body = body.child(
             FieldRow::new(palette, "shell-settings-row-theme", t("Тема")).child(
                 Segmented::new(
@@ -285,7 +285,7 @@ impl ShellView {
         body = body.child(self.settings_switch(
             palette,
             "shell-settings-check-updates",
-            "Проверять при запуске",
+            t("Проверять при запуске"),
             self.config.common.check_updates,
             self.focus_check_updates.clone(),
             !editable,
@@ -301,7 +301,7 @@ impl ShellView {
         body = body.child(self.settings_switch(
             palette,
             "shell-settings-prerelease",
-            "Предлагать пред-выпуски",
+            t("Предлагать пред-выпуски"),
             self.config.common.prerelease,
             self.focus_prerelease.clone(),
             !editable || !self.config.common.check_updates,

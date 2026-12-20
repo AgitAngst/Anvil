@@ -967,7 +967,6 @@ Anvil — оболочка GPUI	Anvil — GPUI shell
 данные только для чтения: запуск и сохранение отключены	read-only data: launching and saving are off
 запущено	running
 Экран Кузницы пока заглушка: проекты, сборка и выпуски появятся на следующих этапах переезда.	The Forge screen is a stub for now: projects, builds and releases arrive in later migration steps.
-Настройки пока заглушка. Тема и язык уже работают: переключатели справа в шапке окна.	Settings are a stub for now. Theme and language already work: the switches at the right of the header.
 Шапка окна	Window header
 Разделы Anvil	Anvil sections
 Пульт / Кузница	Deck / Forge

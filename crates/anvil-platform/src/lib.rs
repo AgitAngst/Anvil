@@ -176,14 +176,12 @@ pub(crate) fn canonical_profile_path(config: &Path) -> PathBuf {
     if let Ok(path) = std::fs::canonicalize(config) {
         return strip_verbatim(path);
     }
-    if let Some(name) = config.file_name() {
-        if let Some(parent) = config.parent() {
-            if !parent.as_os_str().is_empty() {
-                if let Ok(parent) = std::fs::canonicalize(parent) {
-                    return strip_verbatim(parent.join(name));
-                }
-            }
-        }
+    if let Some(name) = config.file_name()
+        && let Some(parent) = config.parent()
+        && !parent.as_os_str().is_empty()
+        && let Ok(parent) = std::fs::canonicalize(parent)
+    {
+        return strip_verbatim(parent.join(name));
     }
     strip_verbatim(lexical_absolute_path(config))
 }
