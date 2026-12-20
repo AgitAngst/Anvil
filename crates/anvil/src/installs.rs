@@ -5,68 +5,12 @@
 //! Данные программ (`%APPDATA%\…`) здесь не живут и не трогаются никогда.
 
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
 
 use crate::run;
 
-/// Установка одного бинарника.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Installed {
-    pub root: PathBuf,
-    /// Активная версия — куда указывает `current`.
-    pub current: Option<String>,
-    /// Все версии, свежие первыми: имя папки и время появления.
-    pub versions: Vec<(String, i64)>,
-}
-
-pub fn programs_dir() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(".")).join("Programs")
-}
-
-pub fn root(bin: &str) -> PathBuf {
-    programs_dir().join(bin)
-}
-
-/// Что установлено для бинарника; `None` — не установлен.
-pub fn scan(bin: &str) -> Option<Installed> {
-    anvil_update::install::sweep_removed(&programs_dir());
-    let root = root(bin);
-    if !root.join("versions").is_dir() {
-        return None;
-    }
-    sweep_leftovers(&root);
-    let versions = anvil_update::install::versions(&root)
-        .into_iter()
-        .map(|(name, time)| (name, time.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)))
-        .collect();
-    Some(Installed { current: anvil_update::install::current_version(&root), versions, root })
-}
-
-/// Убрать забытые временные папки установки (`.anvil-update`, `.stage-…`, `.anvil-stage`).
-/// Только старше десяти минут — свежая может принадлежать идущей прямо сейчас установке.
-fn sweep_leftovers(root: &Path) {
-    let Ok(entries) = std::fs::read_dir(root) else { return };
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let temporary = name == ".anvil-update" || name == ".anvil-stage" || name.starts_with(".stage-");
-        let old = entry
-            .metadata()
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|t| t.elapsed().ok())
-            .is_some_and(|age| age.as_secs() > 600);
-        if temporary && old {
-            let _ = std::fs::remove_dir_all(entry.path());
-        }
-    }
-}
-
-/// Лежит ли путь внутри папки установки (без учёта регистра — Windows так и сравнивает).
-pub fn inside(path: &Path, root: &Path) -> bool {
-    let norm = |p: &Path| p.to_string_lossy().replace('\\', "/").to_lowercase();
-    let (path, root) = (norm(path), norm(root));
-    path.starts_with(&root) && path[root.len()..].starts_with('/')
-}
+// Сканирование установок общее с GPUI-оболочкой — живёт в ядре; здесь только ярлык,
+// локальная метка версии и раскладка свежесобранного exe перед установкой.
+pub use anvil_core::installs::{Installed, inside, programs_dir, root, scan};
 
 /// Имя для людей: `lantern-desktop` → `Lantern Desktop`. Реализация — в ядре.
 pub fn display_name(bin: &str) -> String {
