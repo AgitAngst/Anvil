@@ -300,12 +300,7 @@ fn rust_look(input: &LookInput<'_>) -> Look {
     let built = &input.built_label;
     // Из запущенных копий — сначала своя сборка из кода, потом любая трекаемая, потом первая.
     let tracked = |pid: u32| input.tracked.iter().rev().find(|x| x.pid == pid && x.running);
-    let instance = input
-        .copies
-        .iter()
-        .find(|r| tracked(r.pid).is_some_and(|x| x.from_code))
-        .or_else(|| input.copies.iter().find(|r| tracked(r.pid).is_some()))
-        .or_else(|| input.copies.first());
+    let instance = crate::launch::pick_instance(input.copies, input.tracked);
     let run = instance.and_then(|r| tracked(r.pid));
     let running = instance.map(|r| (r.pid, r.started));
     let offered =

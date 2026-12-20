@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 
+use anvil_core::launch::Executor;
 use anvil_ui::widgets::Toasts;
 use anvil_ui::{Accent, Tone};
 use eframe::egui;
@@ -79,8 +80,6 @@ pub struct DeckView {
     pub order: Vec<String>,
     /// Выбор сдвинули клавишами — прокрутить к нему.
     pub scroll: bool,
-    /// Что и когда запускали: повторный Enter не запускает вторую копию.
-    pub launching: HashMap<String, Instant>,
     /// Открытая страница предмета (ключ); `None` — список Пульта.
     pub page: Option<String>,
     /// Вкладка страницы предмета.
@@ -126,11 +125,94 @@ enum After {
     /// Запустить только что поставленную программу: «Поставить v0.1.0 и запустить».
     Launch(Box<crate::deck::Item>),
     /// Запустить собранный exe: игру после экспорта Godot. Имя — для уведомления об ошибке.
-    LaunchExe(String, PathBuf, Option<crate::runs::Tag>),
+    LaunchExe(String, PathBuf, Option<anvil_core::launch::Tag>),
     /// Запомнить, из какого коммита собран exe.
     Built(PathBuf, crate::builds::Build),
     /// Программа из магазина поставлена (или не вышло): перечитать установку.
     Store(String),
+}
+
+/// Исполнитель команд ядра (`anvil_core::launch::Executor`): системные вызовы
+/// остаются в `runs`/`procs`, ядро решает, что и когда звать.
+#[derive(Debug, Clone, Copy, Default)]
+struct RunsExecutor;
+
+impl Executor for RunsExecutor {
+    fn start(&self, spec: &anvil_core::launch::LaunchSpec) -> Result<u32, String> {
+        crate::launch::start(&crate::launch::Launch {
+            exe: spec.exe.clone(),
+            args: spec.args.clone(),
+            dir: spec.dir.clone(),
+            env: spec.env.clone(),
+            tag: spec.tag.as_ref().map(runs_tag),
+        })
+    }
+
+    fn soft_stop(&self, pid: u32, service: bool) {
+        crate::runs::soft_stop(pid, service);
+    }
+
+    fn force_stop(&self, pid: u32) -> Result<(), String> {
+        crate::runs::force_stop(pid)
+    }
+
+    fn wait_exit(&self, pid: u32, timeout: Duration) -> bool {
+        crate::procs::wait_exit(pid, timeout)
+    }
+}
+
+/// Метка ядра → метка системного слоя: формы одинаковы, имена разные.
+fn runs_tag(tag: &anvil_core::launch::Tag) -> crate::runs::Tag {
+    crate::runs::Tag {
+        key: tag.key.clone(),
+        name: tag.name.clone(),
+        profile: tag.profile.clone(),
+        source: tag.source.clone(),
+        log: tag.log,
+        service: tag.service,
+        from_code: tag.from_code,
+    }
+}
+
+/// Запись системной истории → запись истории ядра (для решений ядра).
+fn record_of(run: &crate::runs::Run) -> anvil_core::launch::RunRecord {
+    use anvil_core::launch::{EndKind, RunRecord};
+    let end = match run.end {
+        crate::runs::End::Running => EndKind::Running,
+        crate::runs::End::Closed => EndKind::Closed,
+        crate::runs::End::Crashed => EndKind::Crashed,
+        crate::runs::End::Stopped => EndKind::Stopped,
+        crate::runs::End::Lost => EndKind::Lost,
+    };
+    RunRecord {
+        id: run.id,
+        key: run.key.clone(),
+        name: run.name.clone(),
+        profile: run.profile.clone(),
+        source: run.source.clone(),
+        pid: run.pid,
+        started: run.started,
+        ended: run.ended,
+        code: run.code,
+        end,
+        log: run.log.clone(),
+        service: run.service,
+        from_code: run.from_code,
+        seen: run.seen,
+        stopping: run.stopping,
+    }
+}
+
+/// Итог ядра → итог системного слоя (для списка отрисовки и `runs.json`).
+fn end_of(kind: anvil_core::launch::EndKind) -> crate::runs::End {
+    use anvil_core::launch::EndKind;
+    match kind {
+        EndKind::Running => crate::runs::End::Running,
+        EndKind::Closed => crate::runs::End::Closed,
+        EndKind::Crashed => crate::runs::End::Crashed,
+        EndKind::Stopped => crate::runs::End::Stopped,
+        EndKind::Lost => crate::runs::End::Lost,
+    }
 }
 
 /// Что вышло из остановки, начатой окном.
@@ -246,6 +328,11 @@ pub struct App {
     pub runs: Vec<crate::runs::Run>,
     runs_path: PathBuf,
     run_events: Receiver<crate::runs::Event>,
+    /// Команды запуска и история ядра (3.3): защита T15 и решения по запускам.
+    /// `runs` рядом — та же история для отрисовки и `runs.json`.
+    launch_guard: anvil_core::launch::LaunchGuard,
+    history: anvil_core::launch::History,
+    exec: RunsExecutor,
     stop_tx: Sender<StopNote>,
     stop_rx: Receiver<StopNote>,
     /// Не закрылся мягко: спросить про принудительную остановку (имя, PID, когда процесс запущен —
@@ -354,6 +441,7 @@ impl App {
         for run in runs.iter().filter(|r| r.running()) {
             crate::runs::watch(run);
         }
+        let history = anvil_core::launch::History::from_records(runs.iter().map(record_of).collect());
         let builds_path = cache.join("builds.json");
         let (stop_tx, stop_rx) = std::sync::mpsc::channel();
         let notifier = Arc::new(crate::notify::Notifier::new(config.notify, config_path.with_file_name("cache")));
@@ -462,6 +550,9 @@ impl App {
             runs,
             runs_path,
             run_events,
+            launch_guard: anvil_core::launch::LaunchGuard::new(),
+            history,
+            exec: RunsExecutor,
             stop_tx,
             stop_rx,
             force_confirm: None,
@@ -1573,12 +1664,12 @@ impl App {
     /// Предмет только что запускали: второй Enter подряд (или повтор клавиши) не запускает копию,
     /// пока снимок процессов не увидел первую.
     pub fn launching(&self, key: &str) -> bool {
-        self.deck_view.launching.get(key).is_some_and(|at| at.elapsed() < Duration::from_secs(4))
+        self.launch_guard.launching(key, Instant::now())
     }
 
     /// Запомнить, что предмет запускали с Пульта: по этому сортируется группа.
     fn mark_launched(&mut self, key: &str) {
-        self.deck_view.launching.insert(key.to_owned(), Instant::now());
+        self.launch_guard.begin(key, Instant::now());
         self.config.deck.launched.insert(key.to_owned(), i18n::now());
         self.save();
     }
@@ -1632,8 +1723,8 @@ impl App {
 
     /// Метка запуска игры: журнал — только при «Писать вывод: Всё» (игра — не служба), профиль
     /// «обычный».
-    fn game_tag(&self, item: &crate::deck::Item, source: String) -> crate::runs::Tag {
-        crate::runs::Tag {
+    fn game_tag(&self, item: &crate::deck::Item, source: String) -> anvil_core::launch::Tag {
+        anvil_core::launch::Tag {
             key: item.key.clone(),
             name: item.name.clone(),
             profile: String::new(),
@@ -1651,9 +1742,9 @@ impl App {
         profile: &crate::deck::Profile,
         source: String,
         from_code: bool,
-    ) -> crate::runs::Tag {
+    ) -> anvil_core::launch::Tag {
         let service = item.group == crate::deck::Group::Services;
-        crate::runs::Tag {
+        anvil_core::launch::Tag {
             key: item.key.clone(),
             name: item.name.clone(),
             profile: profile.name.clone(),
@@ -1676,7 +1767,7 @@ impl App {
         let current = installs::root(&bin).join("current");
         let version =
             self.installs.get(&bin).and_then(Option::as_ref).and_then(|i| i.current.clone()).unwrap_or_default();
-        let launch = crate::launch::Launch {
+        let spec = anvil_core::launch::LaunchSpec {
             exe: current.join(format!("{bin}{}", std::env::consts::EXE_SUFFIX)),
             args: crate::launch::split_args(&crate::launch::expand_env(&profile.args)),
             dir: profile.cwd.clone().unwrap_or(current),
@@ -1684,7 +1775,7 @@ impl App {
             // Источник хранится по-русски: история не зависит от языка (см. `i18n::source_word`).
             tag: Some(self.tag(item, profile, format!("установлена {version}"), false)),
         };
-        match crate::launch::start(&launch) {
+        match self.exec.start(&spec) {
             Ok(_) => true,
             Err(e) => {
                 self.toasts.push(format!("{}: {e}", item.name), Tone::Danger);
@@ -1706,7 +1797,7 @@ impl App {
         let (env, cwd) = (profile.env.clone(), profile.cwd.clone());
         self.start_task_with(&item.project, Task::Run { bin, args }, true, true, move |spec| {
             if let Some(after) = &mut spec.after {
-                after.tag = Some(tag);
+                after.tag = Some(runs_tag(&tag));
                 after.env = env;
                 if let Some(dir) = cwd {
                     after.dir = dir;
@@ -1721,8 +1812,7 @@ impl App {
     pub fn rebuild_restart(&mut self, item: &crate::deck::Item) {
         let Some(bin) = item.bin.clone() else { return };
         // Заменяется только своя сборка из кода: установленную и чужую так не трогаем (§5.12).
-        let Some(run) = self.runs.iter().rev().find(|r| r.key == item.key && r.running() && r.from_code).cloned()
-        else {
+        let Some(run) = self.history.running_from_code(&item.key).cloned() else {
             return;
         };
         if self.rebuilding(&item.key) {
@@ -1755,14 +1845,14 @@ impl App {
             }
             spec.replace = Some(replace);
             if let Some(after) = &mut spec.after {
-                after.tag = Some(tag);
+                after.tag = Some(runs_tag(&tag));
                 after.env = env;
                 if let Some(dir) = cwd {
                     after.dir = dir;
                 }
             }
         });
-        self.deck_view.launching.insert(item.key.clone(), Instant::now());
+        self.launch_guard.begin(&item.key, Instant::now());
     }
 
     /// Предмет сейчас пересобирается с заменой (задача ещё не кончилась).
@@ -1936,11 +2026,12 @@ impl App {
         exe: &Path,
         args: &[String],
         dir: Option<&Path>,
-        tag: Option<crate::runs::Tag>,
+        tag: Option<anvil_core::launch::Tag>,
     ) -> bool {
         let dir = dir.map(Path::to_path_buf).or_else(|| exe.parent().map(Path::to_path_buf)).unwrap_or_default();
-        let launch = crate::launch::Launch { exe: exe.to_path_buf(), args: args.to_vec(), dir, env: Vec::new(), tag };
-        match crate::launch::start(&launch) {
+        let spec =
+            anvil_core::launch::LaunchSpec { exe: exe.to_path_buf(), args: args.to_vec(), dir, env: Vec::new(), tag };
+        match self.exec.start(&spec) {
             Ok(_) => true,
             Err(e) => {
                 self.toasts.push(format!("{name}: {e}"), Tone::Danger);
@@ -2026,7 +2117,7 @@ impl App {
         };
         self.start_task_with(path, task, release, true, move |spec| {
             if let (Some(after), Some((tag, profile))) = (&mut spec.after, tag) {
-                after.tag.get_or_insert(tag);
+                after.tag.get_or_insert(runs_tag(&tag));
                 if after.env.is_empty() {
                     after.env = profile.env;
                 }
@@ -2077,6 +2168,7 @@ impl App {
         // «Закрыть и собрать»: остановка — своя, не падение; у службы — Ctrl+Break.
         for before in &mut spec.before {
             if let jobs::Before::Stop(pid, service) = before {
+                self.history.mark_stopping(*pid);
                 for run in self.runs.iter_mut().filter(|r| r.pid == *pid && r.running()) {
                     run.stopping = true;
                     *service = run.service;
@@ -2142,14 +2234,16 @@ impl App {
     /// Остановить мягко: окно — как крестиком, служба — Ctrl+Break. Не закрылась за 5 с — окно
     /// спросит, остановить ли принудительно (§5.12). Всё — в фоне.
     pub fn stop_run(&mut self, name: String, pid: u32) {
-        let service = self.runs.iter().rev().find(|r| r.pid == pid && r.running()).is_some_and(|r| r.service);
+        let service = self.history.service_of(pid);
+        self.history.mark_stopping(pid);
         for run in self.runs.iter_mut().filter(|r| r.pid == pid && r.running()) {
             run.stopping = true;
         }
+        let exec = self.exec;
         let (tx, wake) = (self.stop_tx.clone(), self.wake.clone());
         std::thread::spawn(move || {
-            crate::runs::soft_stop(pid, service);
-            let note = if crate::procs::wait_exit(pid, crate::runs::force_after()) {
+            exec.soft_stop(pid, service);
+            let note = if exec.wait_exit(pid, crate::runs::force_after()) {
                 StopNote::Stopped(name)
             } else {
                 StopNote::Timeout(name, pid)
@@ -2163,18 +2257,14 @@ impl App {
     /// это всё ещё тот же процесс: иначе PID мог достаться другому.
     pub fn force_stop(&mut self, name: String, pid: u32, started: Option<i64>) {
         let now = self.procs.values().flatten().find(|r| r.pid == pid).map(|r| r.started);
-        let same = match (now, started) {
-            (None, _) => false,
-            (Some(Some(a)), Some(b)) => (a - b).abs() <= 3,
-            (Some(_), _) => true,
-        };
-        if !same {
+        if !anvil_core::launch::force_allowed(now, started) {
             self.toasts.push(format!("{name} {}", t("остановлен")), Tone::Success);
             return;
         }
+        let exec = self.exec;
         let (tx, wake) = (self.stop_tx.clone(), self.wake.clone());
         std::thread::spawn(move || {
-            let note = match crate::runs::force_stop(pid) {
+            let note = match exec.force_stop(pid) {
                 Ok(()) => StopNote::Stopped(name),
                 Err(e) => StopNote::Failed(name, e),
             };
@@ -2186,6 +2276,7 @@ impl App {
     /// Принудительно не останавливать: программа остаётся работать, и её конец снова считается
     /// настоящим (упадёт — будет «упал», а не «остановлен»).
     pub fn cancel_stop(&mut self, pid: u32) {
+        self.history.cancel_stopping(pid);
         for run in self.runs.iter_mut().filter(|r| r.pid == pid && r.running()) {
             run.stopping = false;
         }
@@ -2193,15 +2284,19 @@ impl App {
 
     /// Свой ли это запуск из кода: такой останавливается без вопроса.
     pub fn own_run(&self, pid: u32) -> bool {
-        self.runs.iter().rev().find(|r| r.pid == pid && r.running()).is_some_and(|r| r.from_code)
+        self.history.own_from_code(pid)
     }
 
     // ─── Запуски ───────────────────────────────────────────────────────────────
 
     fn apply_run(&mut self, event: crate::runs::Event) {
         match event {
-            crate::runs::Event::Started(run) => self.runs.push(*run),
+            crate::runs::Event::Started(run) => {
+                self.history.apply_started(record_of(&run));
+                self.runs.push(*run);
+            }
             crate::runs::Event::Exited { id, code, at } => {
+                let Some(outcome) = self.history.apply_exited(id, code, at) else { return };
                 let Some(run) = self.runs.iter_mut().find(|r| r.id == id) else { return };
                 // Процесс закончился сам — спрашивать про принудительную остановку уже незачем.
                 if self.force_confirm.as_ref().is_some_and(|(_, pid, _)| *pid == run.pid) {
@@ -2209,13 +2304,8 @@ impl App {
                 }
                 run.ended = Some(at);
                 run.code = code;
-                run.end = match (run.stopping, code) {
-                    (true, _) => crate::runs::End::Stopped,
-                    (false, Some(0)) => crate::runs::End::Closed,
-                    (false, Some(_)) => crate::runs::End::Crashed,
-                    (false, None) => crate::runs::End::Lost,
-                };
-                if run.end == crate::runs::End::Crashed {
+                run.end = end_of(outcome.end);
+                if outcome.crashed {
                     run.seen = false;
                     let run = run.clone();
                     self.crashed(&run);
@@ -2243,20 +2333,16 @@ impl App {
 
     /// Падение предмета, которое ещё не видели (последнее по времени).
     pub fn unseen_crash(&self, key: &str) -> Option<&crate::runs::Run> {
-        self.runs
-            .iter()
-            .filter(|r| r.key == key && r.end == crate::runs::End::Crashed && !r.seen)
-            .max_by_key(|r| r.ended.unwrap_or(r.started))
+        let id = self.history.unseen_crash(key)?.id;
+        self.runs.iter().find(|r| r.id == id)
     }
 
     /// Падение видели — погасить бейдж «упал».
     pub fn seen(&mut self, key: &str) {
-        let mut changed = false;
-        for run in self.runs.iter_mut().filter(|r| r.key == key && !r.seen) {
-            run.seen = true;
-            changed = true;
-        }
-        if changed {
+        if self.history.mark_seen(key) {
+            for run in self.runs.iter_mut().filter(|r| r.key == key && !r.seen) {
+                run.seen = true;
+            }
             crate::runs::save(&self.runs_path, &self.runs);
         }
     }
@@ -2268,12 +2354,13 @@ impl App {
     fn apply_job(&mut self, ctx: &egui::Context, event: jobs::Event) {
         match event {
             jobs::Event::Stopping(pid) => {
+                self.history.mark_stopping(pid);
                 for run in self.runs.iter_mut().filter(|r| r.pid == pid && r.running()) {
                     run.stopping = true;
                 }
             }
             jobs::Event::StopTimedOut(pid) => {
-                let name = self.runs.iter().rev().find(|r| r.pid == pid && r.running()).map(|r| r.name.clone());
+                let name = self.history.latest_running(pid).map(|r| r.name.clone());
                 let started = self.procs.values().flatten().find(|r| r.pid == pid).and_then(|r| r.started);
                 self.force_confirm = Some((name.unwrap_or_else(|| format!("PID {pid}")), pid, started));
             }
