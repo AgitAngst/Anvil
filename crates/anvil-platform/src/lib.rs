@@ -11,6 +11,9 @@ mod unsupported;
 #[cfg(not(windows))]
 use unsupported as backend;
 
+/// Глобальная горячая клавиша: регистрация, смена и снятие в своём потоке ОС.
+pub mod hotkey;
+
 /// У текущего процесса есть видимое активное окно; `None` — ОС не поддерживается.
 pub fn in_foreground() -> Option<bool> {
     backend::in_foreground()
