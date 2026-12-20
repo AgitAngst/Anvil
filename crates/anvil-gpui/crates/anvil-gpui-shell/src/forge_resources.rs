@@ -5,17 +5,23 @@
 //! экран показывает прежний снимок, пока читается новый; в демо снимок
 //! вымышленный и платформа не трогается.
 //!
-//! Честные отличия среза:
-//! - минуты Actions GPUI-оболочка пока не читает (чтения GitHub нет, как и
-//!   хранилища токена в настройках): виден и правится только бюджет
-//!   `actions_quota`, трата честно подписана недоступной, а не выдумана;
-//! - очистка сборки — `cargo clean` в фоне после того же подтверждения,
-//!   что в egui; работает только при `can_edit()`.
+//! Минуты Actions читаются только по явному действию рабочего профиля
+//! («Спросить минуты Actions», фон, токен — `anvil_core::github::find_token`):
+//! запросы — только на `api.github.com`, редиректы запрещены, токен никуда
+//! не пишется и не печатается. Бюджет `actions_quota` правится ползунком.
+//! Очистка сборки — `cargo clean` в фоне после того же подтверждения, что
+//! в egui; работает только при `can_edit()`, а папка сборки перепроверяется
+//! по свежему снимку Пульта прямо перед запуском.
+//!
+//! Просмотр `--config` — без побочных действий: SMART не читается
+//! (PowerShell не запускается), токен не спрашивается, ничего не пишется.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
+use anvil_core::config::Visibility;
 use anvil_core::deck::project_display_name;
 use anvil_gpui::icons::Icon;
 use anvil_gpui::palette::Palette;
@@ -47,6 +53,12 @@ pub(super) struct State {
     clean: Option<(PathBuf, PathBuf)>,
     clean_task: Option<Task<()>>,
     cleaning: Option<PathBuf>,
+    /// Минуты Actions по проектам (закрытым) в порядке проектов; пусто —
+    /// ещё не спрашивали или закрытых не нашлось (`minutes_done` различает).
+    minutes: Vec<(PathBuf, Result<UsageMinutes, String>)>,
+    minutes_done: bool,
+    minutes_busy: bool,
+    minutes_task: Option<Task<()>>,
     dlg: DialogState,
     guard: Option<Subscription>,
     dyn_focus: HashMap<String, FocusHandle>,
@@ -63,6 +75,10 @@ impl Default for State {
             clean: None,
             clean_task: None,
             cleaning: None,
+            minutes: Vec::new(),
+            minutes_done: false,
+            minutes_busy: false,
+            minutes_task: None,
             dlg: DialogState::new(),
             guard: None,
             dyn_focus: HashMap::new(),
@@ -140,6 +156,9 @@ fn demo_resources_snapshot() -> anvil_core::resources::Snapshot {
 /// `cargo clean` проекта в фоне, как задача `Task::Clean` egui; последняя
 /// непустая строка ошибки — в тост, обрезанная, как у сборки Пульта.
 fn resources_cargo_clean(project: &Path) -> Result<(), String> {
+    if !project.is_dir() {
+        return Err(t("Папка сборки уже изменилась: перечитайте экран.").to_owned());
+    }
     let mut cmd = Command::new("cargo");
     cmd.arg("clean").current_dir(project).stdin(Stdio::null()).env("GIT_TERMINAL_PROMPT", "0");
     anvil_platform::apply_child_options(&mut cmd, anvil_platform::ChildOptions::hidden());
@@ -150,6 +169,239 @@ fn resources_cargo_clean(project: &Path) -> Result<(), String> {
     let stderr = String::from_utf8_lossy(&output.stderr);
     let line = stderr.lines().rev().find(|l| !l.trim().is_empty()).map(str::trim).unwrap_or_default();
     Err(if line.chars().count() > 200 { line.chars().take(200).collect() } else { line.to_owned() })
+}
+
+/// Минуты Actions репозитория за месяц: оценка по длительности завершённых
+/// прогонов, как `Usage` в egui (`crates/anvil/src/github.rs`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct UsageMinutes {
+    runs: u32,
+    minutes: f64,
+    /// Прогонов было больше, чем влезло на страницу: минут не меньше показанного.
+    capped: bool,
+}
+
+/// Один кандидат в минуты: проект и слово владельца о видимости
+/// (None — приватность спросить у API, как egui по слову GitHub).
+struct MinutesTarget {
+    path: PathBuf,
+    visibility: Option<Visibility>,
+}
+
+/// Единственная база запросов минут: только `api.github.com`, пути —
+/// только `/repos/{owner}/{name}/...` с проверенными `owner`/`name`.
+const API: &str = "https://api.github.com";
+
+/// Первое число месяца момента (`2026-09-23` → `2026-09-01`), как egui.
+fn month_start(now: i64) -> String {
+    let z = now.div_euclid(86_400) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-01")
+}
+
+/// `2026-09-23T15:04:05Z` → секунды UNIX, как egui.
+fn parse_time(text: &str) -> Option<i64> {
+    let (date, time) = text.trim_end_matches('Z').split_once('T')?;
+    let mut d = date.split('-').map(|p| p.parse::<i64>().ok());
+    let (y, m, day) = (d.next()??, d.next()??, d.next()??);
+    let mut t = time.split(':').map(|p| p.split('.').next().and_then(|p| p.parse::<i64>().ok()));
+    let (hh, mm, ss) = (t.next()??, t.next()??, t.next()??);
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + day - 1;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86_400 + hh * 3600 + mm * 60 + ss)
+}
+
+fn encode(text: &str) -> String {
+    text.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// `owner/name` из адреса origin, как `github_url`+`Repo::from_slug` egui:
+/// ssh/https формы github.com, ровно два сегмента, без пробелов и слэшей.
+fn slug_from_url(remote: &str) -> Option<String> {
+    let rest = remote
+        .strip_prefix("git@github.com:")
+        .or_else(|| remote.strip_prefix("ssh://git@github.com/"))
+        .or_else(|| remote.strip_prefix("https://github.com/"))
+        .or_else(|| remote.split_once("@github.com/").map(|(_, r)| r))?;
+    let rest = rest.trim_end_matches('/').trim_end_matches(".git");
+    let (owner, name) = rest.split_once('/')?;
+    if name.contains('/') {
+        return None;
+    }
+    let ok = |s: &str| !s.is_empty() && !s.contains(['/', ' ']);
+    (ok(owner) && ok(name)).then(|| format!("{owner}/{name}"))
+}
+
+/// `url` секции `[remote "origin"]` из текста `.git/config`.
+fn origin_url_in(config_text: &str) -> Option<String> {
+    let mut in_origin = false;
+    for line in config_text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_origin = line == "[remote \"origin\"]";
+        } else if in_origin {
+            if let Some(value) = line.strip_prefix("url").and_then(|rest| rest.trim_start().strip_prefix('=')) {
+                let value = value.trim();
+                if !value.is_empty() {
+                    return Some(value.to_owned());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Файл конфига репозитория: `.git/config`, а для linked worktree
+/// (`.git` — файл `gitdir: …`) — конфиг из настоящего каталога git.
+fn git_config_path(project: &Path) -> Option<PathBuf> {
+    let dot = project.join(".git");
+    let text = std::fs::read_to_string(&dot).ok()?;
+    let dir = text.strip_prefix("gitdir:")?.trim();
+    let dir = if Path::new(dir).is_absolute() {
+        PathBuf::from(dir)
+    } else {
+        project.join(dir)
+    };
+    Some(dir.join("config"))
+}
+
+/// Репозиторий проекта (`owner/name`) по его origin; чтение файла.
+fn git_slug(project: &Path) -> Option<String> {
+    let direct = project.join(".git").join("config");
+    let text = std::fs::read_to_string(&direct).ok().filter(|_| direct.is_file());
+    let text = match text {
+        Some(text) => text,
+        None => std::fs::read_to_string(git_config_path(project)?).ok()?,
+    };
+    origin_url_in(&text).and_then(|url| slug_from_url(&url))
+}
+
+/// Путь API репозитория: только `/repos/…`, базис всегда [`API`].
+fn repo_path(slug: &str, tail: &str) -> String {
+    format!("/repos/{slug}{tail}")
+}
+
+/// Путь списка завершённых прогонов с начала месяца, как egui `usage`.
+fn runs_path(slug: &str, since: &str) -> String {
+    repo_path(slug, &format!("actions/runs?per_page=100&status=completed&created={}", encode(&format!(">={since}"))))
+}
+
+/// GET к API текстом: редиректы запрещены клиентом, ошибки — без адреса
+/// и без токена (тексты статусов, как egui `Hub::get`).
+fn api_get_text(client: &reqwest::blocking::Client, token: Option<&str>, path: &str) -> Result<String, String> {
+    debug_assert!(path.starts_with("/repos/"), "минуты ходят только в репозитории: {path}");
+    let mut request = client
+        .get(format!("{API}{path}"))
+        .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2022-11-28");
+    if let Some(token) = token {
+        request = request.bearer_auth(token);
+    }
+    let response = request.send().map_err(|e| e.without_url().to_string())?;
+    let status = response.status();
+    let remaining =
+        response.headers().get("x-ratelimit-remaining").and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok());
+    if status.is_success() {
+        return response.text().map_err(|e| e.without_url().to_string());
+    }
+    Err(match status.as_u16() {
+        401 => "401: token rejected".to_owned(),
+        403 | 429 if remaining == Some(0) => "rate limit".to_owned(),
+        404 => "404: not visible (private repository without a token?)".to_owned(),
+        code => format!("HTTP {code}"),
+    })
+}
+
+/// GET к API одним типизированным ответом поверх [`api_get_text`].
+fn api_get<T: serde::de::DeserializeOwned>(
+    client: &reqwest::blocking::Client,
+    token: Option<&str>,
+    path: &str,
+) -> Result<T, String> {
+    serde_json::from_str(&api_get_text(client, token, path)?).map_err(|e| e.to_string())
+}
+
+#[derive(serde::Deserialize)]
+struct RunsApi {
+    workflow_runs: Vec<ApiRun>,
+}
+
+#[derive(serde::Deserialize)]
+struct ApiRun {
+    updated_at: String,
+    run_started_at: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct RepoInfoApi {
+    private: bool,
+}
+
+/// Оценка минут по ответу API: прогоны без обоих времён пропускаются,
+/// каждый — вверх до минуты и не меньше минуты, как egui.
+fn parse_usage_json(text: &str) -> Result<UsageMinutes, String> {
+    let runs: RunsApi = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let capped = runs.workflow_runs.len() >= 100;
+    let mut usage = UsageMinutes { runs: 0, minutes: 0.0, capped };
+    for run in &runs.workflow_runs {
+        let started = run.run_started_at.as_deref().and_then(parse_time);
+        let Some(secs) = started.and_then(|s| parse_time(&run.updated_at).map(|e| e - s)) else { continue };
+        usage.runs += 1;
+        usage.minutes += (secs.max(0) as f64 / 60.0).ceil().max(1.0);
+    }
+    Ok(usage)
+}
+
+/// Минуты по проектам: origin и приватность читаются здесь же, в фоне;
+/// публичные пропускаются молча (минуты у них бесплатные), неизвестная
+/// приватность без ответа API — тоже пропуск, как egui-цели минут.
+/// Токен спрашивается здесь, в фоне, и наружу не выходит.
+fn minutes_fetch(targets: Vec<MinutesTarget>) -> Vec<(PathBuf, Result<UsageMinutes, String>)> {
+    let (token, _source) = anvil_core::github::find_token();
+    let client = reqwest::blocking::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(30))
+        .build();
+    let Ok(client) = client else {
+        return targets
+            .iter()
+            .filter(|t| t.visibility == Some(Visibility::Private) && git_slug(&t.path).is_some())
+            .map(|t| (t.path.clone(), Err("HTTP client is unavailable".to_owned())))
+            .collect();
+    };
+    let since = month_start(anvil_core::i18n::now());
+    let mut rows = Vec::new();
+    for target in &targets {
+        if target.visibility == Some(Visibility::Public) {
+            continue;
+        }
+        let Some(slug) = git_slug(&target.path) else { continue };
+        let private = match target.visibility {
+            Some(Visibility::Private) => true,
+            _ => matches!(api_get::<RepoInfoApi>(&client, token.as_deref(), &repo_path(&slug, "")), Ok(info) if info.private),
+        };
+        if !private {
+            continue;
+        }
+        let result = api_get_text(&client, token.as_deref(), &runs_path(&slug, &since))
+            .and_then(|text| parse_usage_json(&text));
+        rows.push((target.path.clone(), result));
+    }
+    rows
 }
 
 /// Полужирное имя строки экрана — как `semibold(13.5)` в egui.
@@ -195,7 +447,10 @@ impl ShellView {
             cx.notify();
             return;
         }
-        let input = resources_input_of(&self.resources_pairs());
+        let mut input = resources_input_of(&self.resources_pairs());
+        // Просмотр `--config` — без побочных действий: PowerShell ради
+        // SMART в read-only режиме не запускаем.
+        input.skip_smart = self.config_path.is_some();
         self.forge_resources.busy = true;
         let read_task = cx.background_executor().spawn(async move { anvil_core::resources::read(&input) });
         self.forge_resources.task = Some(cx.spawn(async move |this, cx| {
@@ -210,9 +465,16 @@ impl ShellView {
         cx.notify();
     }
 
-    /// Очистить сборку проекта в фоне; только в рабочем режиме.
-    fn resources_clean_start(&mut self, project: PathBuf, cx: &mut Context<Self>) {
+    /// Очистить сборку проекта в фоне; только в рабочем режиме. Папка
+    /// сборки перепроверяется по свежему снимку Пульта: между снимком
+    /// ресурсов и подтверждением проект мог переехать или измениться.
+    fn resources_clean_start(&mut self, project: PathBuf, target: PathBuf, cx: &mut Context<Self>) {
         if !self.can_edit() {
+            return;
+        }
+        let актуальна = self.resources_pairs().iter().any(|(p, t)| *p == project && *t == target);
+        if !актуальна || !project.is_dir() || !target.is_dir() {
+            self.push_toast(t("Папка сборки уже изменилась: перечитайте экран.").to_owned(), Tone::Danger, cx);
             return;
         }
         let name = project_display_name(&project);
@@ -236,6 +498,33 @@ impl ShellView {
                     ),
                 }
                 view.resources_refresh(cx);
+            });
+        }));
+        cx.notify();
+    }
+
+    /// Спросить минуты Actions: явное действие рабочего профиля —
+    /// цели собираются из видимых проектов, запрос и токен — в фоне.
+    /// Вне рабочего режима и пока предыдущий запрос идёт — отказ.
+    fn resources_minutes_start(&mut self, cx: &mut Context<Self>) {
+        if !self.can_edit() || self.forge_resources.minutes_busy {
+            return;
+        }
+        let targets: Vec<MinutesTarget> = distinct_projects(&self.items)
+            .iter()
+            .map(|path| MinutesTarget { path: path.clone(), visibility: self.config.project(path).visibility })
+            .collect();
+        self.forge_resources.minutes_busy = true;
+        let job =
+            cx.background_executor().spawn(async move { minutes_fetch(targets) });
+        self.forge_resources.minutes_task = Some(cx.spawn(async move |this, cx| {
+            let rows = job.await;
+            let _ = this.update(cx, |view, cx| {
+                view.forge_resources.minutes_busy = false;
+                view.forge_resources.minutes_task = None;
+                view.forge_resources.minutes_done = true;
+                view.forge_resources.minutes = rows;
+                cx.notify();
             });
         }));
         cx.notify();
@@ -286,7 +575,7 @@ impl ShellView {
         if !editable {
             page = page.child(Note::decorative(
                 palette,
-                t("Очистка сборок и бюджет сейчас недоступны: оболочка работает без сохранения (демо или файл настроек недоступен для записи)."),
+                t("Очистка сборок, бюджет и минуты Actions сейчас недоступны: оболочка работает без сохранения (демо или файл настроек недоступен для записи)."),
             ));
         }
 
@@ -438,14 +727,50 @@ impl ShellView {
             page = page.child(row);
         }
 
-        // Бюджет минут Actions: лимит правится ползунком и сохраняется,
-        // сами минуты оболочка GPUI пока не читает — честно подписано.
+        // Минуты Actions закрытых репозиториев за месяц — оценка по
+        // длительности прогонов, как egui. Спрашиваются явным действием
+        // рабочего профиля в фоне; бюджет правится ползунком.
         page = page.child(SectionLabel::new(
             palette,
             "shell-resources-minutes",
             t("Минуты GitHub Actions в этом месяце"),
         ));
         let quota = self.config.actions_quota;
+        let minutes_rows = self.forge_resources.minutes.clone();
+        let minutes_busy = self.forge_resources.minutes_busy;
+        let minutes_done = self.forge_resources.minutes_done;
+        let total: f64 =
+            minutes_rows.iter().filter_map(|(_, row)| row.as_ref().ok()).map(|u| u.minutes).sum();
+        let fetch_focus = self.resources_focus(cx, "minutes-fetch");
+        let mut ask_row = div().flex().flex_row().items_center().gap(px(sizes::GAP_X)).child(
+            Button::secondary(palette, "shell-resources-minutes-ask", t("Спросить минуты Actions"))
+                .disabled(!editable || minutes_busy)
+                .focus(fetch_focus)
+                .on_click(cx, |this, _window, cx| this.resources_minutes_start(cx)),
+        );
+        if minutes_busy {
+            ask_row = ask_row
+                .child(Spinner::new(palette, "shell-resources-minutes-busy", t("Читаю…")))
+                .child(Note::decorative(palette, t("Читаю…")));
+        }
+        page = page.child(ask_row);
+        if minutes_done || minutes_busy {
+            let fraction = if quota == 0 { 0.0 } else { (total / f64::from(quota)) as f32 };
+            page = page.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(sizes::GAP_X))
+                    .child(Progress::new(
+                        palette,
+                        "shell-resources-minutes-progress",
+                        t("Минуты GitHub Actions в этом месяце"),
+                        Some(fraction),
+                    ).width(260.0))
+                    .child(Note::decorative(palette, format!("≈ {total:.0} {} {quota}", t("мин из")))),
+            );
+        }
         let quota_focus = self.resources_focus(cx, "quota");
         page = page.child(
             div()
@@ -485,10 +810,30 @@ impl ShellView {
                 )
                 .child(Note::decorative(palette, format!("{} {}", t("мин из"), quota))),
         );
-        page = page.child(Note::decorative(
-            palette,
-            t("Трату минут оболочка GPUI пока не читает: чтение GitHub не подключено, как и токен в настройках. Лимит выше сохраняется и сработает, когда чтение появится; оценка в egui-версии считается по длительности прогонов."),
-        ));
+        if minutes_done && minutes_rows.is_empty() {
+            page = page.child(Note::decorative(
+                palette,
+                t("Закрытых репозиториев с GitHub не найдено: у публичных минуты бесплатные."),
+            ));
+        }
+        for (path, row) in &minutes_rows {
+            let note = match row {
+                Ok(usage) => {
+                    let more = if usage.capped { "≥ " } else { "" };
+                    format!("{more}{:.0} {} · {} {}", usage.minutes, t("мин"), usage.runs, t("прогонов"))
+                }
+                Err(error) => error.clone(),
+            };
+            page = page.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(sizes::GAP_X))
+                    .child(name_text(palette, project_display_name(path)))
+                    .child(Note::decorative(palette, note)),
+            );
+        }
         page = page.child(Note::decorative(
             palette,
             t("Оценка по длительности прогонов, округлённой вверх до минуты; Windows у GitHub считается за две, здесь — за одну."),
@@ -505,6 +850,7 @@ impl ShellView {
             let focus_cancel = self.resources_focus(cx, "clean-cancel");
             let focus_confirm = self.resources_focus(cx, "clean-confirm");
             let confirm_project = project.clone();
+            let confirm_target = target.clone();
             page = page.child(
                 ConfirmDialog::at(
                     palette,
@@ -526,7 +872,7 @@ impl ShellView {
                 .on_confirm(cx, move |this, _window, cx| {
                     this.forge_resources.clean = None;
                     if this.can_edit() {
-                        this.resources_clean_start(confirm_project.clone(), cx);
+                        this.resources_clean_start(confirm_project.clone(), confirm_target.clone(), cx);
                     }
                 })
                 .on_cancel(cx, |this, _window, cx| {
@@ -568,6 +914,50 @@ mod tests {
         assert_eq!(input.builds.len(), 2, "общая папка сборки считается один раз");
         assert_eq!(input.builds[0].0, PathBuf::from(r"E:\demo\a"));
         assert!(input.letters.contains(&'C') && input.letters.contains(&'E'));
+    }
+
+    #[test]
+    fn rfc3339_and_month_start_match_egui() {
+        assert_eq!(parse_time("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(parse_time("2026-09-23T15:04:05Z"), Some(1_790_175_845));
+        assert_eq!(parse_time("2000-02-29T12:00:00.123Z"), Some(951_825_600));
+        assert_eq!(month_start(1_790_175_845), "2026-09-01");
+        assert_eq!(month_start(0), "1970-01-01");
+    }
+
+    #[test]
+    fn slugs_come_from_origin_urls_only() {
+        assert_eq!(slug_from_url("https://github.com/AgitAngst/Anvil.git").as_deref(), Some("AgitAngst/Anvil"));
+        assert_eq!(slug_from_url("git@github.com:AgitAngst/Anvil.git").as_deref(), Some("AgitAngst/Anvil"));
+        assert_eq!(slug_from_url("https://token@github.com/AgitAngst/Anvil").as_deref(), Some("AgitAngst/Anvil"));
+        assert_eq!(slug_from_url("https://gitlab.com/a/b"), None);
+        assert_eq!(slug_from_url("https://github.com/onlyowner"), None);
+        assert_eq!(slug_from_url("https://github.com/a/b/c"), None);
+        let config = "[core]\n\trepositoryformatversion = 0\n[remote \"upstream\"]\n\turl = https://github.com/x/y.git\n[remote \"origin\"]\n\turl = git@github.com:Owner/Repo.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n";
+        assert_eq!(origin_url_in(config).as_deref(), Some("git@github.com:Owner/Repo.git"));
+    }
+
+    #[test]
+    fn usage_json_is_estimated_like_egui_without_network() {
+        // Подмена ответов API фикстурой: 61 с → 2 мин, 30 с → 1 мин,
+        // прогон без времени старта пропущен, как в egui.
+        let json = r#"{"workflow_runs":[
+            {"updated_at":"2026-09-23T15:05:06Z","run_started_at":"2026-09-23T15:04:05Z"},
+            {"updated_at":"2026-09-23T15:04:35Z","run_started_at":"2026-09-23T15:04:05Z"},
+            {"updated_at":"2026-09-23T15:04:05Z","run_started_at":null}
+        ]}"#;
+        let usage = parse_usage_json(json).unwrap();
+        assert_eq!(usage, UsageMinutes { runs: 2, minutes: 3.0, capped: false });
+        assert!(parse_usage_json("не json").is_err());
+        let mut many = String::from(r#"{"workflow_runs":["#);
+        for _ in 0..100 {
+            many.push_str(r#"{"updated_at":"2026-09-23T15:04:35Z","run_started_at":"2026-09-23T15:04:05Z"},"#);
+        }
+        many.push_str(r#"{"updated_at":"2026-09-23T15:04:35Z","run_started_at":"2026-09-23T15:04:05Z"}]}"#);
+        assert!(parse_usage_json(&many).unwrap().capped, "100 прогонов на странице — потолок");
+        // Запросы строятся только к api.github.com и только в /repos/…
+        assert!(runs_path("Owner/Repo", "2026-09-01").starts_with("/repos/Owner/Repo/actions/runs?"));
+        assert!(runs_path("Owner/Repo", "2026-09-01").contains("%3E%3D2026-09-01"), ">= закодирован");
     }
 
     #[test]
