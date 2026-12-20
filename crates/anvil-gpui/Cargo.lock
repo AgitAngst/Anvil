@@ -246,7 +246,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-gpui-shell"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "anvil-core",
  "anvil-gpui",

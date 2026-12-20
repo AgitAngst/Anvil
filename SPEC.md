@@ -4,6 +4,10 @@
 Системные интеграции переносим по одной: Windows — рабочая реализация, Linux и macOS —
 заглушки до отдельного этапа. Текущие границы — [PLATFORM.md](docs/PLATFORM.md).
 
+Anvil 2.1.0 — [компактная сборка](openspec/changes/compact-anvil-release/tasks.md)
+обоих клиентов Windows. [Профиль release](docs/RELEASES.md#anvil-для-windows)
+задаётся в корнях рабочих пространств. Состав зависимостей и версии наборов прежние.
+
 Этап `migrate-anvil-desktop` — [план OpenSpec](openspec/changes/migrate-anvil-desktop/tasks.md).
 С одобрения владельца в блоке 11 основной запуск Windows переведён на GPUI
 (`anvil.exe`), прежняя оболочка доступна как `anvil-egui.exe` в том же пакете.

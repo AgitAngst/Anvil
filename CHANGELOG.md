@@ -1,5 +1,18 @@
 # Changelog
 
+## Anvil 2.1.0 — Unreleased
+
+- Optimized both Windows executables for size. The GPUI and egui workspaces
+  now use `opt-level = "z"`, fat LTO and one code generation unit for release
+  builds. Full optimization across crates may increase build time.
+- Reduced the locally built Windows x64 ZIP from 25.70 MiB in 2.0.0 to
+  15.31 MiB in 2.1.0 (40.42%). The GPUI executable went from 37.73 to
+  19.44 MiB and the egui fallback from 31.93 to 20.09 MiB.
+- Kept panic unwinding, the existing reqwest update client and the shared
+  settings format. The ZIP still contains `anvil.exe` and `anvil-egui.exe`.
+- Documented how other applications can opt in at their own workspace root.
+  Library versions, dependency selections and development profiles are unchanged.
+
 ## Anvil 2.0.0 — Unreleased
 
 - Made the GPUI client the default Windows `anvil.exe`. Starting without

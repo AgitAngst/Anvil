@@ -31,3 +31,8 @@ thiserror = "2.0.18"
 tokio = { version = "1.49.0", features = ["rt", "macros", "io-util", "time", "sync"] }
 tracing = "0.1.44"
 futures = "0.3.34"
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
