@@ -203,22 +203,7 @@ pub fn start(launch: &Launch) -> Result<u32, String> {
         }
         None => None,
     };
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        // Вывод уходит в файл (служба, сборка из кода) — окна консоли не нужно, а своя консоль есть:
-        // туда придёт Ctrl+Break. Оконной программе флаг не мешает. Без метки — как в 0.2:
-        // консольная программа получает окно.
-        let flags = match (tag.is_some(), service || log.is_some()) {
-            (true, true) => CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP,
-            (true, false) => CREATE_NEW_PROCESS_GROUP,
-            (false, _) => CREATE_NEW_CONSOLE | CREATE_NEW_PROCESS_GROUP,
-        };
-        cmd.creation_flags(flags);
-    }
+    anvil_platform::process::prepare_launch(&mut cmd, tag.is_some(), service || log.is_some());
     let mut child = match cmd.spawn() {
         Ok(child) => child,
         Err(e) => {
@@ -332,81 +317,7 @@ pub fn watch(run: &Run) {
     });
 }
 
-/// Жив ли процесс `pid`, запущенный в `started` (секунды Unix, ±3 с). PID после выхода программы
-/// может достаться другому процессу — его трогать нельзя.
-#[cfg(windows)]
-pub fn same_process(pid: u32, started: i64) -> bool {
-    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, WAIT_TIMEOUT};
-    use windows_sys::Win32::System::Threading::{
-        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, WaitForSingleObject,
-    };
-    // SAFETY: дескриптор открывается на чтение сведений и ожидание и закрывается.
-    unsafe {
-        let handle = OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if handle.is_null() {
-            return false;
-        }
-        let zero = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
-        let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
-        // Вышедший процесс ещё открывается, пока кто-то держит его дескриптор, — живой ли, спросить отдельно.
-        let alive = WaitForSingleObject(handle, 0) == WAIT_TIMEOUT;
-        let same = alive && GetProcessTimes(handle, &mut created, &mut exited, &mut kernel, &mut user) != 0 && {
-            let ticks = (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
-            let secs = (ticks / 10_000_000) as i64 - 11_644_473_600;
-            (secs - started).abs() <= 3
-        };
-        CloseHandle(handle);
-        same
-    }
-}
-
-#[cfg(not(windows))]
-pub fn same_process(pid: u32, _started: i64) -> bool {
-    crate::procs::alive(pid)
-}
-
-#[cfg(windows)]
-fn wait_same(pid: u32, started: i64, mut every_10s: impl FnMut()) -> Option<u32> {
-    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, WAIT_TIMEOUT};
-    use windows_sys::Win32::System::Threading::{
-        GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
-        WaitForSingleObject,
-    };
-    // SAFETY: дескриптор открывается на ожидание и чтение сведений и закрывается в конце.
-    unsafe {
-        let handle = OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if handle.is_null() {
-            return None;
-        }
-        let zero = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
-        let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
-        let same = GetProcessTimes(handle, &mut created, &mut exited, &mut kernel, &mut user) != 0 && {
-            let ticks = (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
-            let secs = (ticks / 10_000_000) as i64 - 11_644_473_600;
-            (secs - started).abs() <= 3
-        };
-        let code = if same {
-            every_10s();
-            while WaitForSingleObject(handle, 10_000) == WAIT_TIMEOUT {
-                every_10s();
-            }
-            let mut code = 0u32;
-            (GetExitCodeProcess(handle, &mut code) != 0).then_some(code)
-        } else {
-            None
-        };
-        CloseHandle(handle);
-        code
-    }
-}
-
-#[cfg(not(windows))]
-fn wait_same(pid: u32, _started: i64, mut every_10s: impl FnMut()) -> Option<u32> {
-    while !crate::procs::wait_exit(pid, Duration::from_secs(10)) {
-        every_10s();
-    }
-    None
-}
+pub use anvil_platform::process::{same_process, wait_same};
 
 /// Сколько ждать мягкой остановки, прежде чем спросить про принудительную (настройка «Запуск»).
 static FORCE_AFTER: AtomicU64 = AtomicU64::new(5);
@@ -419,86 +330,15 @@ pub fn force_after() -> Duration {
     Duration::from_secs(FORCE_AFTER.load(Ordering::Relaxed))
 }
 
-/// Мягко остановить: окну — «закройся» (как крестиком), консольной службе — Ctrl+Break.
-/// Ctrl+Break посылает маленький помощник (`anvil --ctrl-break <pid>`): чтобы дотянуться до чужой
-/// консоли, к ней надо присоединиться, а у отладочного Anvil своя консоль.
-pub fn soft_stop(pid: u32, service: bool) {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
-        if service && let Ok(me) = std::env::current_exe() {
-            let _ = Command::new(me)
-                .args(["--ctrl-break", &pid.to_string()])
-                .creation_flags(DETACHED_PROCESS)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
-            return;
-        }
-        let _ = Command::new("taskkill")
-            .args(["/PID", &pid.to_string()])
-            .creation_flags(CREATE_NO_WINDOW)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = service;
-        let _ = Command::new("kill").arg(pid.to_string()).status();
-    }
-}
+#[cfg(windows)]
+pub use anvil_platform::process::ctrl_break;
+pub use anvil_platform::process::{force_stop, soft_stop};
 
 /// Остановить и дождаться: мягко, через `wait` — принудительно. Для сборки, которой мешает
 /// запущенная программа (пользователь сам выбрал «закрыть и собрать» — второй раз не спрашиваем).
 pub fn stop_blocking(pid: u32, service: bool, wait: Duration) -> Result<(), String> {
     soft_stop(pid, service);
     if crate::procs::wait_exit(pid, wait) { Ok(()) } else { force_stop(pid) }
-}
-
-/// Остановить принудительно — вместе с дочерними процессами.
-pub fn force_stop(pid: u32) -> Result<(), String> {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        let out = Command::new("taskkill")
-            .args(["/T", "/F", "/PID", &pid.to_string()])
-            .creation_flags(0x0800_0000)
-            .output()
-            .map_err(|e| e.to_string())?;
-        if out.status.success() || !crate::procs::alive(pid) {
-            Ok(())
-        } else {
-            Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        Command::new("kill").args(["-9", &pid.to_string()]).status().map(|_| ()).map_err(|e| e.to_string())
-    }
-}
-
-/// Помощник: послать Ctrl+Break группе процессов `pid` (служба запущена своей группой). Зовётся
-/// из `main` при `--ctrl-break <pid>`; своей консоли у помощника нет.
-#[cfg(windows)]
-pub fn ctrl_break(pid: u32) -> bool {
-    use windows_sys::Win32::System::Console::{
-        AttachConsole, CTRL_BREAK_EVENT, FreeConsole, GenerateConsoleCtrlEvent, SetConsoleCtrlHandler,
-    };
-    // SAFETY: помощник только присоединяется к чужой консоли, глушит сигнал для себя и посылает его.
-    unsafe {
-        FreeConsole();
-        if AttachConsole(pid) == 0 {
-            return false;
-        }
-        SetConsoleCtrlHandler(None, 1);
-        let ok = GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pid) != 0;
-        FreeConsole();
-        ok
-    }
 }
 
 /// Код выхода для людей: десятичный, а коды Windows — шестнадцатерично (`0xC0000005`), и что он

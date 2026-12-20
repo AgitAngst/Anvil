@@ -554,20 +554,12 @@ fn encode(text: &str) -> String {
 
 // ─── Токен ─────────────────────────────────────────────────────────────────
 
-#[cfg(windows)]
-fn keyring_entry() -> Option<keyring::Entry> {
-    keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER).ok()
-}
-
-#[cfg(windows)]
 fn own_token() -> Option<String> {
-    keyring_entry()?.get_password().ok().map(|t| t.trim().to_owned()).filter(|t| !t.is_empty())
-}
-
-#[cfg(not(windows))]
-fn own_token() -> Option<String> {
-    let _ = (KEYRING_SERVICE, KEYRING_USER);
-    None
+    anvil_platform::credentials::read(KEYRING_SERVICE, KEYRING_USER)
+        .ok()
+        .flatten()
+        .map(|t| t.trim().to_owned())
+        .filter(|t| !t.is_empty())
 }
 
 pub fn find_token() -> (Option<String>, TokenSource) {
@@ -580,24 +572,10 @@ pub fn find_token() -> (Option<String>, TokenSource) {
     (None, TokenSource::None)
 }
 
-#[cfg(not(windows))]
-fn store_token(_: Option<&str>) -> Result<(), String> {
-    Err("own token storage is available on Windows only".into())
-}
-
-#[cfg(windows)]
 fn store_token(token: Option<&str>) -> Result<(), String> {
-    let entry = keyring_entry().ok_or("keyring is unavailable")?;
-    match token.map(str::trim).filter(|t| !t.is_empty()) {
-        Some(token) => entry.set_password(token).map_err(|e| e.to_string()),
-        None => match entry.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(e) => Err(e.to_string()),
-        },
-    }
+    anvil_platform::credentials::write(KEYRING_SERVICE, KEYRING_USER, token.map(str::trim).filter(|t| !t.is_empty()))
 }
 
-/// Токен, который git хранит для github.com. Никаких окон входа: нет — значит нет.
 fn git_credential() -> Option<String> {
     let mut child = run::command("git", Path::new("."))
         .args(["credential", "fill"])

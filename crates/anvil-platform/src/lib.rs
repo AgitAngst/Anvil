@@ -1,5 +1,10 @@
 //! Системные интеграции. Имена приложений и политика уведомлений остаются у вызывающей стороны.
 
+#[cfg(feature = "credentials")]
+pub mod credentials;
+pub mod process;
+pub mod storage;
+
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]

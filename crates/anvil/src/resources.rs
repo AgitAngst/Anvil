@@ -2,8 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-#[cfg(windows)]
-use crate::run;
+use anvil_platform::storage::disk_space;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Disk {
@@ -81,22 +80,6 @@ pub fn drive_letter(path: &Path) -> Option<char> {
     }
 }
 
-/// Всего и свободно байт на диске.
-#[cfg(windows)]
-fn disk_space(letter: char) -> Option<(u64, u64)> {
-    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
-    let root: Vec<u16> = format!("{}:\\", letter.to_ascii_uppercase()).encode_utf16().chain(Some(0)).collect();
-    let (mut available, mut total, mut free) = (0u64, 0u64, 0u64);
-    // SAFETY: `root` — строка с нулём на конце, три указателя — на живые локальные переменные.
-    let ok = unsafe { GetDiskFreeSpaceExW(root.as_ptr(), &mut available, &mut total, &mut free) };
-    (ok != 0 && total > 0).then_some((total, available))
-}
-
-#[cfg(not(windows))]
-fn disk_space(_: char) -> Option<(u64, u64)> {
-    None
-}
-
 /// Размер папки со всем внутри; ссылки не разворачиваются.
 pub fn dir_size(root: &Path) -> u64 {
     let mut total = 0u64;
@@ -118,23 +101,11 @@ pub fn dir_size(root: &Path) -> u64 {
     total
 }
 
-#[cfg(windows)]
 fn read_smart() -> Result<Vec<Smart>, String> {
-    let script = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $ErrorActionPreference='SilentlyContinue'; \
-        Get-PhysicalDisk | ForEach-Object { $c = $_ | Get-StorageReliabilityCounter; \
-        [pscustomobject]@{ Name=$_.FriendlyName; Media=[string]$_.MediaType; Health=[string]$_.HealthStatus; Size=$_.Size; \
-        Wear=$c.Wear; Temp=$c.Temperature; Hours=$c.PowerOnHours; Errors=$c.ReadErrorsTotal } } | ConvertTo-Json -Compress";
-    let out = run::output("powershell", Path::new("."), &["-NoProfile", "-NonInteractive", "-Command", script])?;
-    parse_smart(&out)
-}
-
-#[cfg(not(windows))]
-fn read_smart() -> Result<Vec<Smart>, String> {
-    Err("SMART is read on Windows only".to_owned())
+    parse_smart(&anvil_platform::storage::smart_json()?)
 }
 
 /// Ответ `ConvertTo-Json`: один объект или массив; пустое — «нет данных».
-#[cfg_attr(not(windows), allow(dead_code))]
 pub fn parse_smart(json: &str) -> Result<Vec<Smart>, String> {
     let text = json.trim().trim_start_matches('\u{feff}');
     if text.is_empty() {

@@ -15,7 +15,7 @@ anvil-update = { path = "../anvil-update" }
 anvil-servers = { path = "../anvil-servers" }
 # Общее ядро без egui (язык, настройки, Wake, модели Пульта).
 anvil-core = { path = "../anvil-core" }
-anvil-platform = { path = "../anvil-platform" }
+anvil-platform = { path = "../anvil-platform", features = ["credentials"] }
 eframe = { workspace = true }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json", "blocking"] }
 rfd = "0.17.2"
@@ -30,9 +30,6 @@ toml_edit = "0.25.15"
 zip = { version = "8.6.0", default-features = false, features = ["deflate"] }
 
 [target.'cfg(windows)'.dependencies]
-# Свой токен GitHub — в хранилище учётных данных Windows. На Linux keyring тянет zbus, чьи
-# возможности расходятся с тем zbus, что уже подключает eframe; там токен берётся только у git.
-keyring = "4.2.0"
 # Значок в трее и его меню (как у программ на наборе): крестик прячет Anvil, быстрый запуск по щелчку.
 tray-icon = "0.25.1"
 # Уведомления о конце долгих задач (тосты WinRT); тот же windows, что уже тянут rfd и keyring.
