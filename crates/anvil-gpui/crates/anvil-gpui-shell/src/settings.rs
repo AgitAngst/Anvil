@@ -7,11 +7,15 @@
 //! (`refresh_deck`). Тема и язык здесь дублируют шапку окна (там они тоже
 //! живут и сохраняются через `set_theme`/`set_lang` самого вида).
 //!
-//! Системные функции, которых у GPUI-оболочки ещё нет (глобальное сочетание
-//! быстрого запуска, трей, автозапуск, открытие папок, файл слов, хранилище
-//! ключей GitHub), показаны отключёнными со
-//! строкой-пояснением рядом: недоступное честно подписано, а не притворяется
-//! рабочим. Когда `can_edit()` ложен (демо без `--config`, файл недоступен
+//! Системные функции, которых у GPUI-оболочки ещё нет (автозапуск,
+//! открытие папок, файл слов, хранилище ключей GitHub), показаны
+//! отключёнными со строкой-пояснением рядом: недоступное честно подписано,
+//! а не притворяется рабочим. Трей, глобальное сочетание и уведомления
+//! подключены в этапе 9: переключатель трея зависит от
+//! `desktop_tray_ready()`, поле сочетания с записью и состоянием
+//! регистрации живёт в `desktop_settings.rs`, флаги уведомлений пишутся
+//! в конфиг и читаются модулем уведомлений. Автозапуск по-прежнему
+//! отключён. Когда `can_edit()` ложен (демо без `--config`, файл недоступен
 //! для записи), все сохраняющие элементы отключены и экран это говорит
 //! заметкой сверху, а не молча игнорирует нажатия.
 
@@ -112,7 +116,7 @@ impl ShellView {
             ));
         }
         let body = match self.settings_tab {
-            0 => self.settings_general(palette, cx),
+            0 => self.settings_general(palette, window, cx),
             1 => self.settings_deck(palette, window, cx),
             2 => self.settings_launch(palette, cx),
             3 => self.settings_engines(palette, cx),
@@ -242,7 +246,7 @@ impl ShellView {
 
     // ─── Общее: оформление (тема/язык — те же, что в шапке) и обновления ───
 
-    fn settings_general(&mut self, palette: Palette, cx: &mut Context<Self>) -> Div {
+    fn settings_general(&mut self, palette: Palette, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let editable = self.can_edit();
         let mut body = div().flex().flex_col().gap(px(sizes::GAP_SECTIONS));
         body = body.child(section(palette, "shell-settings-appearance", t("Оформление")));
@@ -316,6 +320,9 @@ impl ShellView {
             palette,
             t("Программа сама узнаёт о новых версиях на GitHub. Больше ничего наружу не отправляет."),
         ));
+        // Панель проверки и установки обновлений (модуль `desktop_update`):
+        // состояние, ход и действия по фазе — там, флаги выше — только в конфиге.
+        body = body.child(self.desktop_update_panel(palette, window, cx));
         body
     }
 
@@ -621,34 +628,9 @@ impl ShellView {
         let mut body = div().flex().flex_col().gap(px(sizes::GAP_SECTIONS));
 
         body = body.child(section(palette, "shell-settings-quick", "Быстрый запуск"));
-        // Глобальное сочетание: регистрация и захват следующего нажатия у
-        // GPUI-оболочки пока не подключены (lifecycle Windows — задача 9.x),
-        // поэтому поле показывает заданное сочетание, а кнопка изменения
-        // отключена с пояснением, а не открывает мнимый захват.
-        let combo = if self.config.quick.hotkey.trim().is_empty() {
-            t("Сочетание не задано").to_owned()
-        } else {
-            self.config.quick.hotkey.clone()
-        };
-        body = body.child(
-            FieldRow::new(palette, "shell-settings-row-hotkey", t("Сочетание клавиш")).child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(sizes::GAP_X))
-                    .child(Mono::decorative(palette, combo))
-                    .child(
-                        Button::ghost(palette, "shell-settings-hotkey-change", t("Изменить…"))
-                            .disabled(true)
-                            .focus(self.focus_hotkey_change.clone()),
-                    ),
-            ),
-        );
-        body = body.child(Note::decorative(
-            palette,
-            t("Глобальное сочетание пока меняется только в egui-версии Anvil: оболочка GPUI его ещё не регистрирует."),
-        ));
+        // Глобальное сочетание с записью следующего нажатия и состоянием
+        // регистрации — `desktop_settings.rs` (состояние — `desktop_hotkey_state()`).
+        body = body.child(self.desktop_settings_hotkey_block(palette, cx));
         body = body.child(self.settings_switch(
             palette,
             "shell-settings-close-after",
@@ -708,20 +690,32 @@ impl ShellView {
                 }),
             ),
         );
-        // Трей и автозапуск GPUI-оболочка ещё не создаёт и не регистрирует:
-        // переключатели показаны отключёнными с теми же пояснениями, что egui
-        // при отсутствии значка трея, а не как ложные текущие состояния.
+        // Трей: переключатель работает только когда значок реально создан
+        // (`desktop_tray_ready()`); без него — отключён с пояснением, как в egui
+        // (`has_tray`), а не показывает ложное текущее состояние. На ОС без
+        // трея пояснение — про неподдерживаемую систему.
+        let tray_ready = self.desktop_tray_ready();
         body = body.child(self.settings_switch(
             palette,
             "shell-settings-close-tray",
             "Крестик прячет Anvil в трей",
             self.config.window.close_to_tray,
             self.focus_close_tray.clone(),
-            true,
+            !editable || !tray_ready,
             cx,
-            |_this, _on, _cx| {},
+            |this, on, cx| {
+                let old = this.config.window.close_to_tray;
+                this.config.window.close_to_tray = on;
+                if !this.save_settings(cx) {
+                    this.config.window.close_to_tray = old;
+                }
+            },
         ));
-        body = body.child(Note::decorative(palette, t("Трея нет: значок не создался")));
+        if !cfg!(windows) {
+            body = body.child(Note::decorative(palette, t("Трей поддерживается только в Windows")));
+        } else if !tray_ready {
+            body = body.child(Note::decorative(palette, t("Трея нет: значок не создался")));
+        }
         body = body.child(self.settings_switch(
             palette,
             "shell-settings-autostart",
