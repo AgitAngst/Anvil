@@ -237,6 +237,73 @@ pub fn current_exe(root: &Path, bin: &str) -> PathBuf {
     root.join("current").join(format!("{bin}{}", std::env::consts::EXE_SUFFIX))
 }
 
+/// Метка версии локальной сборки: `0.1.0-3f89301`, с `-dirty`, если есть незакоммиченное.
+/// Так две сборки одной версии из разных коммитов не затирают друг друга
+/// (перенос из egui-установок, `installs::local_label`).
+pub fn local_label(version: &str, commit: Option<&str>, dirty: bool) -> String {
+    let mut label = version.to_owned();
+    if let Some(hash) = commit {
+        label.push('-');
+        label.push_str(hash);
+    }
+    if dirty {
+        label.push_str("-dirty");
+    }
+    label
+}
+
+/// Адрес на GitHub из remote-URL → `owner/name`: `git@github.com:owner/repo.git`,
+/// `https://github.com/owner/repo(.git)` (перенос `git::github_url` egui-приложения,
+/// обе части — только безопасные имена, они идут в путь установки и в запросы API).
+pub fn github_slug(remote: &str) -> Option<String> {
+    let rest = remote
+        .strip_prefix("git@github.com:")
+        .or_else(|| remote.strip_prefix("ssh://git@github.com/"))
+        .or_else(|| remote.strip_prefix("https://github.com/"))
+        .or_else(|| remote.split_once("@github.com/").map(|(_, r)| r))?;
+    let rest = rest.trim_end_matches('/').trim_end_matches(".git");
+    let (owner, name) = rest.split_once('/')?;
+    (safe_name(owner) && safe_name(name) && !name.contains('/')).then(|| format!("{owner}/{name}"))
+}
+
+/// URL remote `origin` из текста `.git/config` (только чтение файла; git-процесс
+/// для чтения origin не нужен). Секция `[remote "origin"]`, ключ `url`.
+pub fn origin_url(config_text: &str) -> Option<String> {
+    let mut in_origin = false;
+    for line in config_text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_origin = line == "[remote \"origin\"]";
+            continue;
+        }
+        if in_origin && let Some(value) = line.strip_prefix("url").and_then(|r| r.trim_start().strip_prefix('=')) {
+            let url = value.trim();
+            if !url.is_empty() {
+                return Some(url.to_owned());
+            }
+        }
+    }
+    None
+}
+
+/// `2026-09-23T15:04:05Z` → секунды UNIX (перенос `github::parse_time` egui-приложения;
+/// дни от 1970-01-01 по алгоритму Хиннанта).
+pub fn parse_time(text: &str) -> Option<i64> {
+    let (date, time) = text.trim_end_matches('Z').split_once('T')?;
+    let mut d = date.split('-').map(|p| p.parse::<i64>().ok());
+    let (y, m, day) = (d.next()??, d.next()??, d.next()??);
+    let mut t = time.split(':').map(|p| p.split('.').next().and_then(|p| p.parse::<i64>().ok()));
+    let (hh, mm, ss) = (t.next()??, t.next()??, t.next()??);
+    // Дни от 1970-01-01 по григорианскому календарю (алгоритм Хиннанта).
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86_400 + hh * 3600 + mm * 60 + ss)
+}
+
 /// Сверить локальный архив с ожидаемой суммой SHA-256. Не сошлась — ошибка до
 /// какой-либо распаковки: рабочая установка не тронута.
 pub fn verify_archive(zip_path: &Path, expected_sha256: &str) -> Result<(), String> {
@@ -503,5 +570,29 @@ mod tests {
         assert!(anvil_update::install::activate(&root, "9.9.9").is_err());
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn remotes_times_and_labels() {
+        assert_eq!(github_slug("https://github.com/o/n.git").as_deref(), Some("o/n"));
+        assert_eq!(github_slug("git@github.com:o/n.git").as_deref(), Some("o/n"));
+        assert_eq!(github_slug("https://token@github.com/o/n").as_deref(), Some("o/n"));
+        assert_eq!(github_slug("https://gitlab.com/o/n"), None);
+        assert_eq!(github_slug("https://github.com/a b/n"), None);
+        assert_eq!(github_slug("https://github.com/o/n/extra"), None);
+
+        let config = "[core]\nbare = false\n[remote \"upstream\"]\nurl = https://github.com/u/p.git\n\
+                      [remote \"origin\"]\nurl = git@github.com:o/n.git\nfetch = +refs/heads/*:refs/remotes/origin/*\n\
+                      [branch \"main\"]\nremote = origin\n";
+        assert_eq!(origin_url(config).as_deref(), Some("git@github.com:o/n.git"));
+        assert_eq!(origin_url("[remote \"upstream\"]\nurl = x\n"), None);
+
+        assert_eq!(parse_time("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(parse_time("2026-09-23T15:04:05Z"), Some(1_790_175_845));
+        assert_eq!(parse_time("вчера"), None);
+
+        assert_eq!(local_label("0.1.0", Some("abc1234"), false), "0.1.0-abc1234");
+        assert_eq!(local_label("0.1.0", Some("abc1234"), true), "0.1.0-abc1234-dirty");
+        assert_eq!(local_label("0.1.0", None, false), "0.1.0");
     }
 }
