@@ -960,6 +960,9 @@ struct ShellView {
     _guard_program_stop: gpui::Subscription,
     program_log_errors: bool,
     program_dyn_focus: HashMap<String, FocusHandle>,
+    // Редактор профилей запуска (`program.rs`, задача 6.2): диалог страницы
+    // программы, рабочая копия списка профилей проекта.
+    program_presets: program::PresetsState,
 }
 
 impl ShellView {
@@ -1184,6 +1187,7 @@ impl ShellView {
             _guard_program_stop: guard_program_stop,
             program_log_errors: false,
             program_dyn_focus: HashMap::new(),
+            program_presets: Default::default(),
         };
         if let Some(text) = startup_error {
             view.toasts.push(text, Tone::Warning);
@@ -1223,6 +1227,7 @@ impl ShellView {
             .chain(self.forge_store.search_field.iter())
             .chain(self.forge_release.custom_field.iter())
             .chain(self.forge_release.notes_fields.iter())
+            .chain(self.program_presets.fields.values())
         {
             field.update(cx, |field, cx| field.set_palette(palette, cx));
         }
@@ -2123,6 +2128,7 @@ impl Render for ShellView {
         // Тосты — слоем до диалогов: стопка не перекрывает модальные окна.
         root = root.child(self.toasts.layer(palette, lang));
         root = self.stop_overlay(root, palette, cx);
+        root = self.program_presets_overlay(root, palette, cx);
         root = self.fleet_overlay(root, palette, cx);
         root = self.resources_overlay(root, palette, cx);
         root = self.server_overlays(root, palette, window, cx);
