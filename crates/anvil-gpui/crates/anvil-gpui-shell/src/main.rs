@@ -1,9 +1,11 @@
 //! Минимальная настоящая оболочка командного центра Anvil на GPUI —
 //! отдельный исполняемый путь рядом с egui-версией (общие данные — только из `anvil-core`):
-//! шапка, боковая панель и строка состояния из `chrome` набора, разделы —
-//! `NavRows`, Пульт — `ListRow`, тема и язык переключаются на ходу.
-//! Настройки и прочие экраны — заглушки: разделы «Кузница» и «Настройки»
-//! пока только показывают текст.
+//! каркас окна (шапка с режимами Пульт/Кузница, боковая панель Кузницы, строка
+//! состояния с чипами запущенного и консолью), Пульт — `ListRow`, тема и язык
+//! переключаются на ходу. Маршруты Кузницы и «Настройки» пока заглушки-тексты;
+//! диалоги («О программе», палитра `Ctrl+K`), меню ⚙ и тосты — настоящие
+//! компоненты набора, но рабочих операций оболочка по-прежнему не выполняет
+//! (только чтение и навигация).
 //!
 //! Разделы, их названия, тема и язык берутся из общего ядра без egui
 //! (`anvil-core`: `sections`, `config::CommonSettings`, `i18n`); в типы
@@ -25,27 +27,34 @@
 //!
 //! `cargo run -p anvil-gpui-shell -- [--system|--light|--dark] [--ru|--en] [--demo|--demo-empty] [--config <path>]`
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::Instant;
 
 use anvil_core::config::{Config, DeckSettings, Preset, ProjectSettings};
 use anvil_core::deck::{
     BinInput, Group, Item, Kind, ProjectInput, chosen, items_from_inputs, key, ordered_items, profiles,
 };
 use anvil_core::deck_state as ds;
-use anvil_core::sections::Section;
 use anvil_gpui::a11y::{FocusNext, FocusPrev, KitFocus, tab_stop_handle};
 use anvil_gpui::choice::{Segmented, SegmentedOption};
 use anvil_gpui::icons::Icon;
-use anvil_gpui::motion::apply_system_motion;
+use anvil_gpui::motion::{self, Motion, apply_system_motion};
 use anvil_gpui::palette::{Accent, Palette};
 use anvil_gpui::rows::ListRow;
 use anvil_gpui::{
-    Badge, Mono, NavRowOption, NavRows, Note, SectionLabel, SidePanel, StatusBar, Title, Tone, TopBar, sizes, tr,
+    About, AppInfo, Badge, Brand, Button, Dialog, DialogState, Dot, IconButton, Menu, MenuAlign, MenuEntry, MenuItem,
+    MenuScrim, MenuState, Mono, NavItem, Note, RunningChip, SectionLabel, SidePanel, StatusBar, TextInput,
+    Title, Toasts, Tone, TopBar, focus_edge_item_scrolled, install_key_guard, menu_width, running_chip_name, sizes, tr,
 };
 use anvil_gpui::{Lang as GpuiLang, ThemeChoice as GpuiTheme};
 use gpui::prelude::*;
-use gpui::{App, Context, Div, ElementId, FocusHandle, Window, WindowBounds, WindowOptions, div, px};
+use gpui::{
+    App, Context, Div, ElementId, Entity, FocusHandle, KeyBinding, KeyDownEvent, Task, WeakEntity, Window, WindowBounds,
+    WindowOptions, actions, div, px,
+};
 use gpui_platform::application;
 
 fn col(color: gpui::Rgba) -> gpui::Hsla {
@@ -89,6 +98,211 @@ fn theme_core(theme: GpuiTheme) -> anvil_core::ThemeChoice {
         GpuiTheme::System => anvil_core::ThemeChoice::System,
         GpuiTheme::Light => anvil_core::ThemeChoice::Light,
         GpuiTheme::Dark => anvil_core::ThemeChoice::Dark,
+    }
+}
+
+/// Действия сочетаний каркаса (привязки ставит `main`, обработчики — корень вида):
+/// те же, что `shortcuts` в egui-оболочке (`ui/mod.rs`).
+actions!(
+    shell_shortcuts,
+    [ShellRefresh, ShellSettings, ShellPalette, ShellToggleView, ShellModeDeck, ShellModeForge, ShellConsole]
+);
+
+/// Режим окна для сегментов шапки: Пульт — запускать, Кузница — собирать и выпускать
+/// (пара `Mode` egui-оболочки; в ядре это пока не модель, каркас держит сам).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShellMode {
+    Deck,
+    Forge,
+}
+
+/// Маршрут основной области. Экраны Кузницы — пока заглушки (задачи 7.x), сам
+/// переход между маршрутами и выбор проекта — настоящие, как в egui (`app.rs`:
+/// `Mode`, `View`, `toggle_view`, `set_mode`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Route {
+    Deck,
+    ForgeProject,
+    ForgeOverview,
+    ForgeWork,
+    ForgeResources,
+    ForgeFleet,
+    ForgeServers,
+    ForgeStore,
+    Settings,
+}
+
+impl Route {
+    /// Маршрут Кузницы: боковая панель видна именно на них.
+    fn is_forge(self) -> bool {
+        !matches!(self, Route::Deck | Route::Settings)
+    }
+
+    /// Режим, которому принадлежит маршрут; у «Настроек» режима нет (поверх
+    /// текущего, как оверлей в egui) — сегменты шапки свой выбор не меняют.
+    fn mode(self) -> Option<ShellMode> {
+        match self {
+            Route::Deck => Some(ShellMode::Deck),
+            Route::Settings => None,
+            _ => Some(ShellMode::Forge),
+        }
+    }
+
+    /// Название маршрута по словарю ядра (ключ — русская строка).
+    fn name(self) -> &'static str {
+        match self {
+            Route::Deck => anvil_core::i18n::t("Пульт"),
+            Route::ForgeProject => anvil_core::i18n::t("Кузница"),
+            Route::ForgeOverview => anvil_core::i18n::t("Обзор проектов"),
+            Route::ForgeWork => anvil_core::i18n::t("Ход работы"),
+            Route::ForgeResources => anvil_core::i18n::t("Ресурсы и бюджет"),
+            Route::ForgeFleet => anvil_core::i18n::t("Парк серверов"),
+            Route::ForgeServers => anvil_core::i18n::t("Серверы"),
+            Route::ForgeStore => anvil_core::i18n::t("Магазин программ"),
+            Route::Settings => anvil_core::i18n::t("Настройки"),
+        }
+    }
+}
+
+/// Смена режима сегментами шапки / `Ctrl+1`/`Ctrl+2`: на Пульт — всегда сам
+/// Пульт; в Кузницу — текущий экран Кузницы, если мы уже в ней, иначе карточка
+/// проекта (как `set_mode` в egui, только без выбора проекта: его держит Пульт).
+fn apply_mode(current: Route, mode: ShellMode) -> Route {
+    match mode {
+        ShellMode::Deck => Route::Deck,
+        ShellMode::Forge => {
+            if current.is_forge() {
+                current
+            } else {
+                Route::ForgeProject
+            }
+        }
+    }
+}
+
+/// `Ctrl+0` (`toggle_view` egui): Пульт — в обзор Кузницы; карточка проекта —
+/// в обзор; обзор и прочие экраны Кузницы — обратно в карточку. В «Настройках»
+/// сочетание ничего не меняет: под оверлеем вид не переключают.
+fn toggle_overview(current: Route) -> Route {
+    match current {
+        Route::Deck | Route::ForgeProject => Route::ForgeOverview,
+        Route::ForgeOverview
+        | Route::ForgeWork
+        | Route::ForgeResources
+        | Route::ForgeFleet
+        | Route::ForgeServers
+        | Route::ForgeStore => Route::ForgeProject,
+        Route::Settings => Route::Settings,
+    }
+}
+
+/// Виды Кузницы из меню «Другие виды» боковой панели egui — строками каркаса.
+const FORGE_VIEWS: [(Route, &'static str); 6] = [
+    (Route::ForgeOverview, "Обзор проектов"),
+    (Route::ForgeWork, "Ход работы"),
+    (Route::ForgeResources, "Ресурсы и бюджет"),
+    (Route::ForgeServers, "Серверы"),
+    (Route::ForgeFleet, "Парк серверов"),
+    (Route::ForgeStore, "Магазин программ"),
+];
+
+/// Разные проекты предметов Пульта в порядке первого появления — строки
+/// боковой панели Кузницы (в egui это `visible()`-проекты сайдбара).
+fn distinct_projects(items: &[Item]) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    for item in items {
+        if !out.contains(&item.project) {
+            out.push(item.project.clone());
+        }
+    }
+    out
+}
+
+/// Подпись папки проекта: имя каталога, без имени — путь целиком.
+fn project_label(path: &Path) -> String {
+    match path.file_name() {
+        Some(name) if !name.is_empty() => name.to_string_lossy().into_owned(),
+        _ => path.to_string_lossy().into_owned(),
+    }
+}
+
+/// Что делает строка палитры: только настоящие действия каркаса (навигация,
+/// перечитать, консоль, «О программе») — запуск и сборка сюда не входят:
+/// read-only оболочка их не выполняет (страницы предметов — задача 6.x).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PaletteAction {
+    Route(Route),
+    Refresh,
+    Console,
+    About,
+}
+
+/// Строка палитры: действие и ключ словаря ядра для подписи. Значка у строки
+/// нет: `ListRow` принимает только растровый значок, векторный путь набора
+/// туда не вставляется (у egui-палитры значки есть — осознанная разница кадра).
+#[derive(Debug, Clone, Copy)]
+struct PaletteCommand {
+    action: PaletteAction,
+    key: &'static str,
+}
+
+const PALETTE_COMMANDS: &[PaletteCommand] = &[
+    PaletteCommand { action: PaletteAction::Route(Route::Deck), key: "Пульт" },
+    PaletteCommand { action: PaletteAction::Route(Route::ForgeProject), key: "Кузница" },
+    PaletteCommand { action: PaletteAction::Route(Route::ForgeOverview), key: "Обзор проектов" },
+    PaletteCommand { action: PaletteAction::Route(Route::ForgeWork), key: "Ход работы" },
+    PaletteCommand { action: PaletteAction::Route(Route::ForgeResources), key: "Ресурсы и бюджет" },
+    PaletteCommand { action: PaletteAction::Route(Route::ForgeServers), key: "Серверы" },
+    PaletteCommand { action: PaletteAction::Route(Route::ForgeFleet), key: "Парк серверов" },
+    PaletteCommand { action: PaletteAction::Route(Route::ForgeStore), key: "Магазин программ" },
+    PaletteCommand { action: PaletteAction::Refresh, key: "Перечитать всё" },
+    PaletteCommand { action: PaletteAction::Console, key: "Показать консоль" },
+    PaletteCommand { action: PaletteAction::Route(Route::Settings), key: "Настройки" },
+    PaletteCommand { action: PaletteAction::About, key: "О программе" },
+];
+
+/// Подпись строки палитры сейчас: у консоли она зависит от состояния.
+fn palette_label(command: &PaletteCommand, log_open: bool) -> String {
+    if command.action == PaletteAction::Console {
+        anvil_core::i18n::t(if log_open { "Скрыть консоль" } else { "Показать консоль" }).to_owned()
+    } else {
+        anvil_core::i18n::t(command.key).to_owned()
+    }
+}
+
+/// Подходит ли подпись под запрос: каждое слово запроса — подстрока подписи
+/// без различия регистра (упрощённая палитра каркаса: без ранжирования и
+/// смены раскладки — они в egui-палитре и придут с задачами 6.x/9.2).
+fn palette_matches(label: &str, query: &str) -> bool {
+    let label = label.to_lowercase();
+    query.split_whitespace().all(|word| label.contains(&word.to_lowercase()))
+}
+
+/// Индексы строк палитры, подходящих под запрос в этом порядке.
+fn palette_visible(labels: &[String], query: &str) -> Vec<usize> {
+    labels.iter().enumerate().filter(|(_, label)| palette_matches(label, query)).map(|(index, _)| index).collect()
+}
+
+/// Пункты меню ⚙ шапки — те же, что `top_bar` в egui, кроме отсутствующих
+/// действий read-only каркаса: «Демо оформления…» открывает витрину (её
+/// интеграция — отдельно) и «Открыть anvil.toml» пишет/открывает файл
+/// (рабоний режим — задача 5.4). Пунктов без настоящего вызова здесь нет.
+fn gear_entries() -> Vec<MenuEntry> {
+    vec![
+        MenuEntry::item(MenuItem::new(anvil_core::i18n::t("Настройки")).icon(Icon::Gear).shortcut("Ctrl+,")),
+        MenuEntry::item(MenuItem::new(anvil_core::i18n::t("О программе")).icon(Icon::Info)),
+    ]
+}
+
+/// Слот слабой ссылки на вид и общий текст поля палитры: обработчик поля
+/// (`on_change`) живёт в сущности поля — текст он кладёт в общий холдер,
+/// а вид будит через слот (приём из примера диалогов набора).
+type WeakSlot = Rc<RefCell<Option<WeakEntity<ShellView>>>>;
+type SharedText = Rc<RefCell<String>>;
+
+fn notify_parent(slot: &WeakSlot, cx: &mut App) {
+    if let Some(weak) = slot.borrow().as_ref() {
+        let _ = weak.update(cx, |_this, cx| cx.notify());
     }
 }
 
@@ -525,28 +739,67 @@ fn load_real_config(path: &Path) -> (Config, Option<String>) {
     }
 }
 
-const SECTIONS: usize = Section::ALL.len();
-
 struct ShellView {
     // Единственный источник настроек — `config.common` (L1 ревью): переключения
     // темы/языка правят его же, второго клона-настроек в оболочке нет.
     config: Config,
+    /// Входы источников как пришли на старте: `F5` пересчитывает предметы из
+    /// них же (загрузчик config не меняется; в демо пересчёт даёт тот же Пульт).
+    inputs: Vec<ProjectInput>,
+    snapshot: DeckSnapshot,
     items: Vec<Item>,
     looks: Vec<ds::Look>,
     recent: Vec<ds::Recent>,
     live: bool,
     load_error: Option<String>,
+    /// Когда «Состояние прочитано»: старт и каждое перечитывание (`F5`/кнопка).
+    refreshed_at: i64,
     appearance: Option<gpui::Subscription>,
-    section: usize,
+    route: Route,
+    mode: ShellMode,
     selected_program: Option<usize>,
+    log_open: bool,
+    toasts: Toasts,
+    /// Единственная ручка таймера тостов: замена отменяет предыдущий.
+    toast_task: Option<Task<()>>,
+    // Меню ⚙: состояние, ручки пунктов (не остановки Tab — см. `menu` набора).
+    gear_menu: MenuState,
+    focus_menu_items: Vec<FocusHandle>,
+    focus_menu_container: FocusHandle,
+    // Диалоги каркаса: «О программе» и палитра. Подписки перехватчиков клавиш
+    // живут в виде, пока диалоги могут открываться (ловушка Tab и Esc — набор).
+    show_about: bool,
+    about_state: DialogState,
+    _guard_about: gpui::Subscription,
+    focus_about_close: FocusHandle,
+    show_palette: bool,
+    palette_state: DialogState,
+    _guard_palette: gpui::Subscription,
+    palette_field: Entity<TextInput>,
+    palette_text: SharedText,
+    /// Запрос, виденный в последнем рендере: сменился — выбор строк с нуля.
+    palette_query: String,
+    /// Выбранная строка палитры: позиция в видимом списке.
+    palette_sel: usize,
+    focus_palette_close: FocusHandle,
+    focus_palette_input: FocusHandle,
+    focus_palette_rows: Vec<FocusHandle>,
+    focus_mode_deck: FocusHandle,
+    focus_mode_forge: FocusHandle,
+    focus_launcher: FocusHandle,
+    focus_refresh: FocusHandle,
+    focus_gear: FocusHandle,
     focus_theme_light: FocusHandle,
     focus_theme_system: FocusHandle,
     focus_theme_dark: FocusHandle,
     focus_ru: FocusHandle,
     focus_en: FocusHandle,
-    focus_sections: Vec<FocusHandle>,
+    focus_sidebar_projects: Vec<FocusHandle>,
+    focus_sidebar_views: Vec<FocusHandle>,
     focus_programs: Vec<FocusHandle>,
     focus_recent: Vec<FocusHandle>,
+    focus_chips: Vec<FocusHandle>,
+    focus_console: FocusHandle,
 }
 
 impl ShellView {
@@ -556,6 +809,7 @@ impl ShellView {
         inputs: Vec<ProjectInput>,
         load_error: Option<String>,
         snapshot: DeckSnapshot,
+        weak_slot: WeakSlot,
     ) -> Self {
         anvil_core::i18n::set(config.common.language);
         let items = deck_items(&config, &inputs);
@@ -565,26 +819,98 @@ impl ShellView {
         let live = snapshot.live;
         let selected_program = if items.is_empty() { None } else { Some(0) };
         let focus_programs = items.iter().map(|_| tab_stop_handle(cx)).collect();
+        let focus_chips = items.iter().map(|_| tab_stop_handle(cx)).collect();
         let focus_recent = recent.iter().map(|_| tab_stop_handle(cx)).collect();
-        ShellView {
+        let sidebar_project_count = distinct_projects(&items).len();
+        // Поле палитры — настоящая сущность ввода набора, создаётся один раз:
+        // текст уходит в общий холдер, вид будит `on_change` через слабый слот.
+        // `on_submit` полю не вешают: Enter ведёт палитра (корень вида).
+        let palette0 = Palette::new(theme_gpui(config.common.theme).is_dark_in(cx), Accent::VIOLET);
+        let palette_text: SharedText = Rc::new(RefCell::new(String::new()));
+        let focus_palette_input = tab_stop_handle(cx);
+        let palette_field = {
+            let shared = Rc::clone(&palette_text);
+            let slot = Rc::clone(&weak_slot);
+            cx.new(|_cx| {
+                TextInput::new(palette0, anvil_core::i18n::t("Найти или запустить…"), focus_palette_input.clone())
+                    .element_id(ElementId::from("shell-palette-input"))
+                    .placeholder(anvil_core::i18n::t("Найти или запустить…"))
+                    .on_change(move |value, _window, cx| {
+                        *shared.borrow_mut() = value.to_owned();
+                        notify_parent(&slot, cx);
+                    })
+            })
+        };
+        // Перехватчики клавиш диалогов: по одному на состояние, подписки — в виде.
+        let about_state = DialogState::new();
+        let guard_about = install_key_guard(about_state.clone(), cx);
+        let palette_state = DialogState::new();
+        let guard_palette = install_key_guard(palette_state.clone(), cx);
+        let focus_gear = tab_stop_handle(cx);
+        let mut gear_menu = MenuState::new();
+        gear_menu.bind_trigger_focus(focus_gear.clone());
+        // Ошибка чтения конфига — тостом сразу (баннер на Пульте её дублирует
+        // намеренно: старт может быть не на Пульте после будущих маршрутов).
+        let startup_error = load_error.as_ref().map(|error| {
+            let first_line = error.lines().next().unwrap_or(error.as_str());
+            format!("{}: {first_line}", anvil_core::i18n::t("Настройки не прочитаны"))
+        });
+        let mut view = ShellView {
             config,
+            inputs,
+            snapshot,
             items,
             looks,
             recent,
             live,
             load_error,
+            refreshed_at: anvil_core::i18n::now(),
             appearance: None,
-            section: 0,
+            route: Route::Deck,
+            mode: ShellMode::Deck,
             selected_program,
+            log_open: false,
+            toasts: Toasts::new(),
+            toast_task: None,
+            gear_menu,
+            focus_menu_items: (0..gear_entries().len()).map(|_| cx.focus_handle()).collect(),
+            focus_menu_container: cx.focus_handle(),
+            show_about: false,
+            about_state,
+            _guard_about: guard_about,
+            focus_about_close: tab_stop_handle(cx),
+            show_palette: false,
+            palette_state,
+            _guard_palette: guard_palette,
+            palette_field,
+            palette_text,
+            palette_query: String::new(),
+            palette_sel: 0,
+            focus_palette_close: tab_stop_handle(cx),
+            focus_palette_input,
+            focus_palette_rows: PALETTE_COMMANDS.iter().map(|_| tab_stop_handle(cx)).collect(),
+            focus_mode_deck: tab_stop_handle(cx),
+            focus_mode_forge: tab_stop_handle(cx),
+            focus_launcher: tab_stop_handle(cx),
+            focus_refresh: tab_stop_handle(cx),
+            focus_gear,
             focus_theme_light: tab_stop_handle(cx),
             focus_theme_system: tab_stop_handle(cx),
             focus_theme_dark: tab_stop_handle(cx),
             focus_ru: tab_stop_handle(cx),
             focus_en: tab_stop_handle(cx),
-            focus_sections: (0..SECTIONS).map(|_| tab_stop_handle(cx)).collect(),
+            focus_sidebar_projects: (0..sidebar_project_count).map(|_| tab_stop_handle(cx)).collect(),
+            focus_sidebar_views: FORGE_VIEWS.iter().map(|_| tab_stop_handle(cx)).collect(),
             focus_programs,
             focus_recent,
+            focus_chips,
+            focus_console: tab_stop_handle(cx),
+        };
+        if let Some(text) = startup_error {
+            view.toasts.push(text, Tone::Warning);
         }
+        view.arm_toasts(cx);
+        view
     }
 
     /// Язык для виджетов набора и локальных строк оболочки.
@@ -598,8 +924,11 @@ impl ShellView {
         Palette::new(theme_gpui(self.config.common.theme).is_dark_in_window(window), Accent::VIOLET)
     }
 
-    fn set_theme(&mut self, theme: anvil_core::ThemeChoice, cx: &mut Context<Self>) {
+    fn set_theme(&mut self, theme: anvil_core::ThemeChoice, window: &mut Window, cx: &mut Context<Self>) {
         self.config.common.theme = theme;
+        // Поле палитры — сущность со своей палитрой: тот же цвет, что у окна.
+        let palette = self.palette(window);
+        self.palette_field.update(cx, |field, cx| field.set_palette(palette, cx));
         cx.notify();
     }
 
@@ -607,6 +936,8 @@ impl ShellView {
         self.config.common.language = lang;
         anvil_core::i18n::set(lang);
         window.set_window_title(loc(lang_gpui(lang), "Anvil — оболочка GPUI", "Anvil — GPUI shell"));
+        let hint = anvil_core::i18n::t("Найти или запустить…");
+        self.palette_field.update(cx, |field, cx| field.set_localization(hint, hint, cx));
         cx.notify();
     }
 
@@ -618,8 +949,324 @@ impl ShellView {
         window.focus_prev(cx);
     }
 
-    fn section_name(&self) -> &'static str {
-        Section::ALL[self.section].title()
+    /// Открыт ли модальный диалог каркаса: фоновые сочетания при этом молчат
+    /// (перехватчик клавиш диалога фону и так не даёт хода — проверка в
+    /// обработчиках второй рубеж, как в примере диалогов набора).
+    fn any_dialog_open(&self) -> bool {
+        self.about_state.is_open() || self.palette_state.is_open()
+    }
+
+    /// Перейти на маршрут: режим сегментов шапки следует маршруту, кроме
+    /// «Настроек» — они поверх текущего режима и его не меняют.
+    fn goto(&mut self, route: Route, cx: &mut Context<Self>) {
+        self.route = route;
+        if let Some(mode) = route.mode() {
+            self.mode = mode;
+        }
+        cx.notify();
+    }
+
+    /// Сменить режим сегментами шапки или `Ctrl+1`/`Ctrl+2`.
+    fn goto_mode(&mut self, mode: ShellMode, cx: &mut Context<Self>) {
+        let route = apply_mode(self.route, mode);
+        self.goto(route, cx);
+    }
+
+    /// Один отменяемый таймер по ближайшей границе стопки тостов: предыдущая
+    /// ручка заменяется, новая ставится только при непустой границе (без
+    /// тостов постоянных кадров нет). Приём из примера обратной связи набора.
+    fn arm_toasts(&mut self, cx: &mut Context<Self>) {
+        self.toast_task = None;
+        if let Some(delay) = self.toasts.next_transition_in(Instant::now()) {
+            self.toast_task = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(delay).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.toasts.tick(Instant::now());
+                    // Кадр на каждой границе: в начале ухода тост ещё жив, но
+                    // фаза уже Leaving — без кадра анимация ухода не стартует.
+                    cx.notify();
+                    this.arm_toasts(cx);
+                });
+            }));
+        }
+    }
+
+    fn push_toast(&mut self, text: String, tone: Tone, cx: &mut Context<Self>) {
+        self.toasts.push(text, tone);
+        self.arm_toasts(cx);
+    }
+
+    /// `F5`/кнопка «Перечитать всё»: пересчитать Пульт из тех же входов, что
+    /// на старте, отметить время и подтвердить тостом. Загрузчик конфига и
+    /// источники не трогаются; в демо результат тот же, в реальном режиме —
+    /// те же прочитанные находки (живого чтения оболочки по-прежнему нет).
+    fn refresh_all(&mut self, cx: &mut Context<Self>) {
+        let now = anvil_core::i18n::now();
+        self.items = deck_items(&self.config, &self.inputs);
+        self.looks = deck_looks(&self.config, &self.items, &self.snapshot, now);
+        self.recent = if self.items.is_empty() { Vec::new() } else { ds::recent(&self.snapshot.recent_runs, &self.items) };
+        if self.selected_program.is_some_and(|index| index >= self.items.len()) {
+            self.selected_program = if self.items.is_empty() { None } else { Some(0) };
+        }
+        self.refreshed_at = now;
+        self.push_toast(
+            format!("{} {}", anvil_core::i18n::t("Состояние прочитано"), anvil_core::i18n::ago(now)),
+            Tone::Success,
+            cx,
+        );
+        cx.notify();
+    }
+
+    /// Завершить уход меню ⚙ по таймеру ступени `LEAVE` (при уменьшенном
+    /// движении — сразу); поколение состояния отсекает протухший таймер.
+    /// Приём из примера меню набора.
+    fn schedule_gear_finish(&mut self, cx: &mut Context<Self>) {
+        if Motion::reduced(cx) {
+            self.gear_menu.finish_close();
+            return;
+        }
+        let generation = self.gear_menu.generation();
+        let delay = motion::duration(motion::LEAVE);
+        let view = cx.entity().downgrade();
+        let app = cx.to_async();
+        app.spawn(async move |cx| {
+            cx.background_executor().timer(delay).await;
+            let _ = view.update(cx, |this, cx| {
+                if this.gear_menu.generation() == generation {
+                    this.gear_menu.finish_close();
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Щелчок/Enter по шестерёнке: открыть меню и поставить фокус на первый
+    /// пункт; повторно — уйти в уход.
+    fn toggle_gear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.gear_menu.is_open() {
+            self.gear_menu.begin_close();
+            self.schedule_gear_finish(cx);
+        } else {
+            self.gear_menu.set_open(true);
+            let entries = gear_entries();
+            focus_edge_item_scrolled(
+                &entries,
+                &self.focus_menu_items,
+                Some(&self.gear_menu.scroll_handle()),
+                true,
+                window,
+                cx,
+            );
+            self.schedule_gear_finish(cx);
+        }
+        cx.notify();
+    }
+
+    /// Активация пункта меню ⚙: уйти, вернуть фокус шестерёнке, сделать дело.
+    /// Фокус возвращается до открытия диалога — «О программе» запомнит именно
+    /// шестерёнку местом возврата.
+    fn activate_gear(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.gear_menu.begin_close();
+        self.gear_menu.return_focus(window, cx);
+        self.schedule_gear_finish(cx);
+        match index {
+            0 => self.goto(Route::Settings, cx),
+            1 => self.open_about(window, cx),
+            _ => cx.notify(),
+        }
+    }
+
+    /// Закрытие меню по Escape/Tab изнутри: фокус триггеру компонент уже вернул.
+    fn close_gear(&mut self, cx: &mut Context<Self>) {
+        self.gear_menu.begin_close();
+        self.schedule_gear_finish(cx);
+        cx.notify();
+    }
+
+    /// Щелчок мимо меню: уход и фокус шестерёнке.
+    fn dismiss_gear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.gear_menu.begin_close();
+        self.gear_menu.return_focus(window, cx);
+        self.schedule_gear_finish(cx);
+        cx.notify();
+    }
+
+    /// Открыть «О программе»: диалог запомнит сфокусированный элемент
+    /// (фокус вернётся на него при закрытии).
+    fn open_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.about_state.open(window, cx);
+        self.show_about = true;
+        cx.notify();
+    }
+
+    fn close_about(&mut self, cx: &mut Context<Self>) {
+        self.show_about = false;
+        cx.notify();
+    }
+
+    /// Открыть палитру со свежим запросом: текст поля чистится задачей вне
+    /// обновления вида (`on_change` будит вид — синхронная чистка в обновлении
+    /// аренда того же вида паникует; приём из примера диалогов набора).
+    fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.palette_state.open(window, cx);
+        self.palette_sel = 0;
+        self.palette_text.borrow_mut().clear();
+        let field = self.palette_field.clone();
+        let handle = window.window_handle();
+        cx.spawn(async move |_this, cx| {
+            let _ = cx.update_window(handle, |_root, window, app| {
+                field.update(app, |field, cx| field.set_value("", window, cx));
+            });
+        })
+        .detach();
+        self.show_palette = true;
+        cx.notify();
+    }
+
+    /// Закрыть палитру программно (активация строки, `Ctrl+K` повторно):
+    /// состояние завершает уход и возвращает фокус инициатору.
+    fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.palette_state.complete(window, cx);
+        self.show_palette = false;
+        cx.notify();
+    }
+
+    /// Закрытие палитры изнутри диалога (Esc, крестик, щелчок мимо): уход и
+    /// возврат фокуса ведёт состояние диалога, вид только снимает показ.
+    fn cancel_palette(&mut self, cx: &mut Context<Self>) {
+        self.show_palette = false;
+        cx.notify();
+    }
+
+    /// Подписи строк палитры сейчас (у консоли — по состоянию).
+    fn palette_labels(&self) -> Vec<String> {
+        PALETTE_COMMANDS.iter().map(|command| palette_label(command, self.log_open)).collect()
+    }
+
+    /// Видимые строки палитры по текущему запросу поля.
+    fn palette_visible_now(&self) -> Vec<usize> {
+        let query = self.palette_text.borrow().clone();
+        palette_visible(&self.palette_labels(), &query)
+    }
+
+    /// Выполнить действие строки палитры (палитра к этому моменту закрыта).
+    fn run_palette_action(&mut self, action: PaletteAction, window: &mut Window, cx: &mut Context<Self>) {
+        match action {
+            PaletteAction::Route(route) => self.goto(route, cx),
+            PaletteAction::Refresh => self.refresh_all(cx),
+            PaletteAction::Console => {
+                self.log_open = !self.log_open;
+                cx.notify();
+            }
+            PaletteAction::About => self.open_about(window, cx),
+        }
+    }
+
+    /// Активировать выбранную строку палитры: сначала закрыть её (фокус —
+    /// инициатору), потом делать дело уже поверх основного окна.
+    fn activate_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let visible = self.palette_visible_now();
+        let Some(&index) = visible.get(self.palette_sel.min(visible.len().saturating_sub(1))) else {
+            return;
+        };
+        let action = PALETTE_COMMANDS[index].action;
+        self.close_palette(window, cx);
+        self.run_palette_action(action, window, cx);
+    }
+
+    /// Клавиши палитры поверх поля: стрелки двигают выбор, Enter активирует.
+    /// Поле на ↑/↓/Enter не отвечает и распространение не останавливает —
+    /// события доходят сюда пузырями от сфокусированного поля.
+    fn palette_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.palette_state.is_open() {
+            return;
+        }
+        let visible_len = self.palette_visible_now().len();
+        match event.keystroke.key.as_str() {
+            "down" | "arrowdown" => {
+                cx.stop_propagation();
+                if visible_len > 0 {
+                    self.palette_sel = (self.palette_sel + 1) % visible_len;
+                }
+                cx.notify();
+            }
+            "up" | "arrowup" => {
+                cx.stop_propagation();
+                if visible_len > 0 {
+                    self.palette_sel = (self.palette_sel + visible_len - 1) % visible_len;
+                }
+                cx.notify();
+            }
+            "enter" => {
+                // Enter вне поля (например, на крестике) — не палитре: кнопка
+                // под фокусом активирует себя сама, как обычно.
+                let in_field = window.focused(cx).as_ref() == Some(&self.focus_palette_input);
+                if in_field {
+                    cx.stop_propagation();
+                    self.activate_palette(window, cx);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // ─── Сочетания каркаса (`shortcuts` egui): при открытом диалоге молчат,
+    // кроме самой палитры — повторный `Ctrl+K` её закрывает, как в egui. ───
+
+    fn on_refresh(&mut self, _: &ShellRefresh, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.any_dialog_open() {
+            return;
+        }
+        self.refresh_all(cx);
+    }
+
+    fn on_settings_key(&mut self, _: &ShellSettings, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.any_dialog_open() {
+            return;
+        }
+        self.goto(Route::Settings, cx);
+    }
+
+    fn on_palette_key(&mut self, _: &ShellPalette, window: &mut Window, cx: &mut Context<Self>) {
+        if self.about_state.is_open() {
+            return;
+        }
+        if self.palette_state.is_open() {
+            self.close_palette(window, cx);
+        } else {
+            self.open_palette(window, cx);
+        }
+    }
+
+    fn on_toggle_view(&mut self, _: &ShellToggleView, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.any_dialog_open() {
+            return;
+        }
+        let route = toggle_overview(self.route);
+        self.goto(route, cx);
+    }
+
+    fn on_mode_deck(&mut self, _: &ShellModeDeck, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.any_dialog_open() {
+            return;
+        }
+        self.goto_mode(ShellMode::Deck, cx);
+    }
+
+    fn on_mode_forge(&mut self, _: &ShellModeForge, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.any_dialog_open() {
+            return;
+        }
+        self.goto_mode(ShellMode::Forge, cx);
+    }
+
+    fn on_console_key(&mut self, _: &ShellConsole, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.any_dialog_open() {
+            return;
+        }
+        self.log_open = !self.log_open;
+        cx.notify();
     }
 
     fn selected_item(&self) -> Option<&Item> {
@@ -647,9 +1294,9 @@ impl ShellView {
         chosen(&list, self.config.deck.profile.get(&item.key).map(String::as_str)).label()
     }
 
-    fn content(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
-        let lang = self.lang();
-        let mut page = div()
+    /// База основной области: поля и фон по гайдлайну, дальше — заголовок экрана.
+    fn page_base(palette: Palette) -> Div {
+        div()
             .flex_1()
             .min_w(px(0.0))
             .min_h(px(0.0))
@@ -658,11 +1305,15 @@ impl ShellView {
             .flex()
             .flex_col()
             .gap(px(sizes::GAP_SECTIONS))
-            .bg(col(palette.bg));
+            .bg(col(palette.bg))
+    }
 
-        page = match self.section {
-            0 => {
-                page = page.child(Title::decorative(palette, anvil_core::i18n::t("Пульт")));
+    /// Экран Пульта (маршрут `Deck`): состав как раньше — ошибка загрузки,
+    /// счётчики, строки по группам, выбранный предмет, «Недавно».
+    fn deck_content(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
+        let lang = self.lang();
+        let mut page = Self::page_base(palette);
+        page = page.child(Title::decorative(palette, anvil_core::i18n::t("Пульт")));
                 if let Some(error) = &self.load_error {
                     let first_line = error.lines().next().unwrap_or(error.as_str());
                     page = page.child(Badge::decorative(
@@ -842,29 +1493,59 @@ impl ShellView {
                     }
                     page
                 }
+    }
+
+    /// Экран-заглушка Кузницы: заголовок маршрута, настоящие данные каркаса
+    /// сверху (папка выбранного проекта, сколько всего проектов), ниже —
+    /// тот же текст заглушки. Сами экраны — задачи 7.x.
+    fn forge_content(&self, palette: Palette, title: String, extra: Option<String>) -> Div {
+        let lang = self.lang();
+        let mut page = Self::page_base(palette).child(Title::decorative(palette, title));
+        if let Some(extra) = extra {
+            page = page.child(Mono::decorative(palette, extra));
+        }
+        page.child(Note::decorative(
+            palette,
+            loc(
+                lang,
+                "Экран Кузницы пока заглушка: проекты, сборка и выпуски появятся на следующих этапах переезда.",
+                "The Forge screen is a stub for now: projects, builds and releases arrive in later migration steps.",
+            ),
+        ))
+    }
+
+    /// Основная область по маршруту: Пульт — настоящий экран, Кузница целиком
+    /// и «Настройки» — заглушки каркаса (их наполнение — задачи 7.x и 5.4).
+    fn content(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
+        match self.route {
+            Route::Deck => self.deck_content(palette, cx),
+            Route::ForgeProject => {
+                let extra = self.selected_item().map(|item| item.project.display().to_string());
+                self.forge_content(palette, Route::ForgeProject.name().to_owned(), extra)
             }
-            1 => page
-                .child(Title::decorative(palette, self.section_name()))
-                .child(Note::decorative(
-                    palette,
-                    loc(
-                        lang,
-                        "Экран Кузницы пока заглушка: проекты, сборка и выпуски появятся на следующих этапах переезда.",
-                        "The Forge screen is a stub for now: projects, builds and releases arrive in later migration steps.",
-                    ),
-                )),
-            _ => page
-                .child(Title::decorative(palette, self.section_name()))
-                .child(Note::decorative(
-                    palette,
-                    loc(
-                        lang,
-                        "Настройки пока заглушка. Тема и язык уже работают: переключатели справа в шапке окна.",
-                        "Settings are a stub for now. Theme and language already work: the switches at the right of the header.",
-                    ),
-                )),
-        };
-        page
+            Route::ForgeOverview => {
+                let extra = format!("{}: {}", anvil_core::i18n::t("Проекты"), distinct_projects(&self.items).len());
+                self.forge_content(palette, Route::ForgeOverview.name().to_owned(), Some(extra))
+            }
+            Route::ForgeWork
+            | Route::ForgeResources
+            | Route::ForgeFleet
+            | Route::ForgeServers
+            | Route::ForgeStore => self.forge_content(palette, self.route.name().to_owned(), None),
+            Route::Settings => {
+                let lang = self.lang();
+                Self::page_base(palette)
+                    .child(Title::decorative(palette, Route::Settings.name()))
+                    .child(Note::decorative(
+                        palette,
+                        loc(
+                            lang,
+                            "Настройки пока заглушка. Тема и язык уже работают: переключатели справа в шапке окна.",
+                            "Settings are a stub for now. Theme and language already work: the switches at the right of the header.",
+                        ),
+                    ))
+            }
+        }
     }
 }
 
@@ -878,9 +1559,50 @@ impl Render for ShellView {
         let lang = self.lang();
         let viewport_w = f32::from(window.viewport_size().width);
 
+        // Шапка как в egui (`top_bar`): бренд, сегменты режима, поле палитры;
+        // справа — перечитать, меню ⚙, тема и язык. Поле палитры широкое
+        // (в egui 340): здесь оно гибкое и уступает место при сужении окна.
+        let mode_name = format!("{} / {}", anvil_core::i18n::t("Пульт"), anvil_core::i18n::t("Кузница"));
+        let launcher_hint = anvil_core::i18n::t("Найти или запустить…");
+        let gear_trigger = div().on_children_prepainted(self.gear_menu.capture()).child(
+            IconButton::new(palette, "shell-gear", Icon::Gear, anvil_core::i18n::t("Меню"))
+                .tooltip(anvil_core::i18n::t("Меню"))
+                .focus(self.focus_gear.clone())
+                .on_click(cx, |this, window, cx| this.toggle_gear(window, cx)),
+        );
         let header = TopBar::new(palette, "shell-top-bar", loc(lang, "Шапка окна", "Window header"))
-            .leading(Title::decorative(palette, "Anvil"))
-            .center(Note::decorative(palette, self.section_name()))
+            .leading(Brand::new(palette, Icon::Hive, "Anvil"))
+            .center(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(sizes::GAP_X))
+                    .child(
+                        Segmented::new(
+                            palette,
+                            "shell-mode",
+                            mode_name,
+                            vec![
+                                SegmentedOption::new(ShellMode::Deck, anvil_core::i18n::t("Пульт")).icon(Icon::Play),
+                                SegmentedOption::new(ShellMode::Forge, anvil_core::i18n::t("Кузница")).icon(Icon::Hammer),
+                            ],
+                            self.mode,
+                        )
+                        .focus_handles(vec![self.focus_mode_deck.clone(), self.focus_mode_forge.clone()])
+                        .on_change(cx, |this, mode, _w, cx| this.goto_mode(mode, cx)),
+                    )
+                    .child(
+                        div().flex_1().min_w(px(0.0)).child(
+                            Button::secondary(palette, "shell-palette-launcher", launcher_hint)
+                                .label(launcher_hint)
+                                .focus(self.focus_launcher.clone())
+                                .on_click(cx, |this, window, cx| this.open_palette(window, cx)),
+                        ),
+                    ),
+            )
             .trailing(
                 div()
                     .flex_none()
@@ -888,6 +1610,18 @@ impl Render for ShellView {
                     .flex_row()
                     .items_center()
                     .gap(px(sizes::GAP_X))
+                    .child(
+                        IconButton::new(
+                            palette,
+                            "shell-refresh",
+                            Icon::Refresh,
+                            anvil_core::i18n::t("Перечитать всё · F5"),
+                        )
+                        .tooltip(anvil_core::i18n::t("Перечитать всё · F5"))
+                        .focus(self.focus_refresh.clone())
+                        .on_click(cx, |this, _w, cx| this.refresh_all(cx)),
+                    )
+                    .child(gear_trigger)
                     .child(
                         Segmented::new(
                             palette,
@@ -905,7 +1639,7 @@ impl Render for ShellView {
                             self.focus_theme_light.clone(),
                             self.focus_theme_dark.clone(),
                         ])
-                        .on_change(cx, |this, choice, _w, cx| this.set_theme(theme_core(choice), cx)),
+                        .on_change(cx, |this, choice, w, cx| this.set_theme(theme_core(choice), w, cx)),
                     )
                     .child(
                         Segmented::new(
@@ -921,59 +1655,159 @@ impl Render for ShellView {
             )
             .available_width(viewport_w);
 
-        let side = SidePanel::new(palette, "shell-side-panel", loc(lang, "Разделы Anvil", "Anvil sections"))
-            .available_width(viewport_w)
-            .content(
+        // Боковая панель — только в Кузнице (режим, не маршрут: «Настройки»
+        // поверх Кузницы панель не прячут). Проекты — те же папки, что на
+        // Пульте, виды — из «Другие виды» egui-сайдбара.
+        let mut body_row = div().flex().flex_row().flex_1().min_h(px(0.0)).w_full();
+        if self.mode == ShellMode::Forge {
+            let projects = distinct_projects(&self.items);
+            let current_project = self.selected_item().map(|item| item.project.clone());
+            let mut side_content = div()
+                .flex()
+                .flex_col()
+                .gap(px(sizes::GAP_Y))
+                .child(SectionLabel::new(palette, "shell-projects-label", anvil_core::i18n::t("Проекты")));
+            // Тон точки нейтральный: git/CI/зависимости оболочка не читает —
+            // состояние проектов придёт с задачами 7.x, выдумывать его нельзя.
+            for (n, path) in projects.iter().enumerate() {
+                let label = project_label(path);
+                let selected = current_project.as_ref() == Some(path);
+                let path = path.clone();
+                side_content = side_content.child(
+                    NavItem::at(palette, ElementId::named_usize("shell-sidebar-project", n), label.clone(), Tone::Neutral)
+                        .label(label)
+                        .selected(selected)
+                        .focus(self.focus_sidebar_projects[n].clone())
+                        .on_click(cx, move |this, _w, cx| {
+                            if let Some(index) = this.items.iter().position(|item| item.project == path) {
+                                this.selected_program = Some(index);
+                            }
+                            this.goto(Route::ForgeProject, cx);
+                        }),
+                );
+            }
+            side_content = side_content
+                .child(SectionLabel::new(palette, "shell-views-label", anvil_core::i18n::t("Другие виды")));
+            for (n, &(route, key)) in FORGE_VIEWS.iter().enumerate() {
+                let label = anvil_core::i18n::t(key);
+                side_content = side_content.child(
+                    ListRow::at(palette, ElementId::named_usize("shell-forge-view", n), label)
+                        .height(sizes::NAV_ROW_H)
+                        .selected(self.route == route)
+                        .focus(self.focus_sidebar_views[n].clone())
+                        .on_click(cx, move |this, _w, cx| this.goto(route, cx)),
+                );
+            }
+            side_content = side_content.child(Note::decorative(
+                palette,
+                loc(
+                    lang,
+                    "Оболочка GPUI: каркас и Пульт на данных ядра — только чтение, экраны разделов — заглушки.",
+                    "GPUI shell: the frame and the Deck on core data — read-only, section screens are stubs.",
+                ),
+            ));
+            let side = SidePanel::new(palette, "shell-side-panel", loc(lang, "Разделы Anvil", "Anvil sections"))
+                .available_width(viewport_w)
+                .content(side_content);
+            body_row = body_row.child(side);
+        }
+        body_row = body_row.child(self.content(palette, cx));
+
+        // Панель консоли каркаса: заданий у read-only оболочки нет — пустое
+        // состояние тем же текстом, что журнал egui без заданий (задачи — 3.4).
+        let console_panel = if self.log_open {
+            div()
+                .flex_none()
+                .w_full()
+                .px(px(sizes::CONTENT_PAD_X))
+                .py(px(sizes::CONTENT_PAD_Y))
+                .flex()
+                .flex_col()
+                .gap(px(sizes::GAP_Y))
+                .bg(col(palette.surface))
+                .border_t_1()
+                .border_color(col(palette.border))
+                .child(SectionLabel::new(palette, "shell-console-label", anvil_core::i18n::t("Журнал")))
+                .child(Note::decorative(palette, anvil_core::i18n::t("Здесь появятся сборки, тесты и запуски.")))
+        } else {
+            div()
+        };
+
+        // Строка состояния как в egui: слева точка и «Состояние прочитано …»,
+        // справа — кнопка консоли, чипы запущенного одним рядом с меткой
+        // «Запущено» (щелчок выбирает предмет и открывает Пульт; страница
+        // предмета — задача 6.3). Read-only подпись прежнего каркаса — там же.
+        let read_text = format!(
+            "{} {}",
+            anvil_core::i18n::t("Состояние прочитано"),
+            anvil_core::i18n::ago(self.refreshed_at)
+        );
+        let console_name =
+            anvil_core::i18n::t(if self.log_open { "Скрыть консоль · Ctrl+L" } else { "Показать консоль · Ctrl+L" });
+        let mut console_button = if self.log_open {
+            Button::secondary(palette, "shell-console", console_name).label(anvil_core::i18n::t("Консоль"))
+        } else {
+            Button::ghost(palette, "shell-console", console_name).label(anvil_core::i18n::t("Консоль"))
+        };
+        console_button = console_button.focus(self.focus_console.clone()).on_click(cx, |this, _w, cx| {
+            this.log_open = !this.log_open;
+            cx.notify();
+        });
+        let mut trailing =
+            div().flex_none().flex().flex_row().items_center().gap(px(sizes::GAP_X)).child(console_button);
+        let chips = ds::running_chips(&self.items, &self.looks, anvil_core::i18n::now());
+        if !chips.is_empty() {
+            trailing = trailing.child(div().w(px(1.0)).h(px(20.0)).flex_none().bg(col(palette.border)));
+            for (mark, name, tail, key) in &chips {
+                let index = self.items.iter().position(|item| &item.key == key).unwrap_or(usize::MAX);
+                let spoken = running_chip_name(name, tail);
+                let key = key.clone();
+                let mut chip = RunningChip::at(
+                    palette,
+                    ElementId::named_usize("shell-running-chip", index),
+                    spoken,
+                    mark.accent.map(accent_gpui),
+                    icon_gpui(mark.icon),
+                    name.clone(),
+                )
+                .tail(tail.clone());
+                if let Some(handle) = self.focus_chips.get(index) {
+                    chip = chip.focus(handle.clone());
+                }
+                trailing = trailing.child(chip.on_click(cx, move |this, _w, cx| {
+                    if let Some(i) = this.items.iter().position(|item| item.key == key) {
+                        this.selected_program = Some(i);
+                    }
+                    this.goto(Route::Deck, cx);
+                }));
+            }
+            trailing = trailing
+                .child(SectionLabel::new(palette, "shell-running-label", anvil_core::i18n::t("Запущено")));
+        }
+        trailing = trailing
+            .child(Mono::decorative(palette, loc(lang, "только чтение · без сохранения", "read-only · no saving")));
+        let status = StatusBar::new(palette, "shell-status-bar", loc(lang, "Строка состояния", "Status bar"))
+            .leading(
                 div()
                     .flex()
-                    .flex_col()
-                    .gap(px(sizes::GAP_Y))
-                    .child(SectionLabel::new(palette, "shell-sections-label", loc(lang, "Разделы", "Sections")))
-                    .child(
-                        NavRows::new(
-                            palette,
-                            "shell-sections",
-                            Section::ALL
-                                .iter()
-                                .zip([Icon::Hive, Icon::Hammer, Icon::Gear])
-                                .map(|(section, icon)| NavRowOption::new(section.title()).icon(icon))
-                                .collect(),
-                        )
-                        .focus_handles(self.focus_sections.clone())
-                        .on_activate(cx, |this, index, _w, cx| {
-                            this.section = index;
-                            cx.notify();
-                        }),
-                    )
-                    .child(Note::decorative(
-                        palette,
-                        loc(
-                            lang,
-                            "Оболочка GPUI: каркас и Пульт на данных ядра — только чтение, экраны разделов — заглушки.",
-                            "GPUI shell: the frame and the Deck on core data — read-only, section screens are stubs.",
-                        ),
-                    )),
-            );
-
-        let body_row =
-            div().flex().flex_row().flex_1().min_h(px(0.0)).w_full().child(side).child(self.content(palette, cx));
-
-        let status_text = if self.section == 0 {
-            match self.selected_item() {
-                Some(item) => {
-                    format!("{} · {} · {}", self.section_name(), item.name, anvil_core::deck::group_label(item.group))
-                }
-                None => format!("{} · {}", self.section_name(), anvil_core::i18n::t("Пульт пуст")),
-            }
-        } else {
-            format!("{} · {}", self.section_name(), loc(lang, "заглушка", "stub"))
-        };
-        let status = StatusBar::new(palette, "shell-status-bar", loc(lang, "Строка состояния", "Status bar"))
-            .leading(Note::decorative(palette, status_text))
-            .trailing(Mono::decorative(palette, loc(lang, "только чтение · без сохранения", "read-only · no saving")))
+                    .flex_row()
+                    .items_center()
+                    .gap(px(sizes::GAP_X))
+                    .child(Dot::decorative(palette, Tone::Success))
+                    .child(Note::at(palette, ElementId::from("shell-status-read"), read_text)),
+            )
+            .trailing(trailing)
             .available_width(viewport_w);
 
-        div()
+        // Запрос палитры, виденный полем: сменился — выбор строк с нуля,
+        // как сравнение `state.query` в egui-палитре.
+        let query_now = self.palette_text.borrow().clone();
+        if query_now != self.palette_query {
+            self.palette_query = query_now;
+            self.palette_sel = 0;
+        }
+
+        let mut root = div()
             .relative()
             .flex()
             .flex_col()
@@ -983,9 +1817,111 @@ impl Render for ShellView {
             .text_size(anvil_gpui::typography::BODY.size_px())
             .on_action(cx.listener(Self::focus_next))
             .on_action(cx.listener(Self::focus_prev))
+            .on_action(cx.listener(Self::on_refresh))
+            .on_action(cx.listener(Self::on_settings_key))
+            .on_action(cx.listener(Self::on_palette_key))
+            .on_action(cx.listener(Self::on_toggle_view))
+            .on_action(cx.listener(Self::on_mode_deck))
+            .on_action(cx.listener(Self::on_mode_forge))
+            .on_action(cx.listener(Self::on_console_key))
+            .on_key_down(cx.listener(Self::palette_key))
             .child(header)
             .child(body_row)
-            .child(status)
+            .child(console_panel)
+            .child(status);
+
+        // Тосты — слоем до диалогов: стопка не перекрывает модальные окна.
+        root = root.child(self.toasts.layer(palette, lang));
+
+        // Меню ⚙: подложка только пока меню открыто (иначе перехватывала бы
+        // щелчки), панель — пока видимо, включая уход.
+        if self.gear_menu.is_open() {
+            root = root.child(
+                MenuScrim::new("shell-gear-scrim").on_dismiss(cx, |this, window, cx| this.dismiss_gear(window, cx)),
+            );
+        }
+        if self.gear_menu.is_visible() {
+            let entries = gear_entries();
+            root = root.child(
+                Menu::new(palette, "shell-gear-menu", anvil_core::i18n::t("Меню"), entries.clone())
+                    .open(self.gear_menu.is_open())
+                    .closing(self.gear_menu.is_closing())
+                    .generation(self.gear_menu.generation())
+                    .anchor_bounds(self.gear_menu.anchor())
+                    .align(MenuAlign::End)
+                    .width(menu_width(window, 240.0, &entries))
+                    .scroll_handle(self.gear_menu.scroll_handle())
+                    .focus_handles(self.focus_menu_items.clone())
+                    .container_focus(self.focus_menu_container.clone())
+                    .trigger_focus(self.focus_gear.clone())
+                    .on_activate(cx, |this, index, window, cx| this.activate_gear(index, window, cx))
+                    .on_close(cx, |this, _window, cx| this.close_gear(cx)),
+            );
+        }
+
+        // Палитра `Ctrl+K`: поле + подходящие строки; Esc/крестик/щелчок мимо
+        // закрывает диалог набора, стрелки и Enter ведёт корень (см. `palette_key`).
+        if self.show_palette || self.palette_state.is_open() {
+            let labels = self.palette_labels();
+            let visible = palette_visible(&labels, &self.palette_query);
+            if !visible.is_empty() {
+                self.palette_sel = self.palette_sel.min(visible.len() - 1);
+            }
+            let mut body =
+                div().flex().flex_col().gap(px(sizes::GAP_Y)).w_full().child(div().w_full().child(self.palette_field.clone()));
+            if visible.is_empty() {
+                body = body.child(Note::decorative(palette, anvil_core::i18n::t("Ничего не нашлось.")));
+            } else {
+                for (position, &index) in visible.iter().enumerate() {
+                    body = body.child(
+                        ListRow::at(palette, ElementId::named_usize("shell-palette-row", index), labels[index].clone())
+                            .selected(position == self.palette_sel)
+                            .focus(self.focus_palette_rows[index].clone())
+                            .on_click(cx, move |this, window, cx| {
+                                this.palette_sel = position;
+                                this.activate_palette(window, cx);
+                            }),
+                    );
+                }
+            }
+            root = root.child(
+                Dialog::new(palette, lang, "shell-palette", anvil_core::i18n::t("Найти или запустить…"), 560.0)
+                    .state(self.palette_state.clone())
+                    .focus_close(self.focus_palette_close.clone())
+                    .focus_cycle([self.focus_palette_input.clone()])
+                    .initial_focus(self.focus_palette_input.clone())
+                    .child(body)
+                    .on_close(cx, |this, _window, cx| this.cancel_palette(cx)),
+            );
+        }
+
+        // «О программе» — последним слоем, как в egui-порядке `draw`. Кнопки
+        // «Проверить обновления» намеренно нет: настоящего вызова в read-only
+        // оболочке нет (подключение — с обновлением, задача 9.4), а кнопка
+        // без вызова была бы имитацией рабочей операции.
+        if self.show_about || self.about_state.is_open() {
+            root = root.child(
+                About::new(
+                    palette,
+                    lang,
+                    AppInfo {
+                        name: "Anvil",
+                        icon: Icon::Hive,
+                        version: env!("CARGO_PKG_VERSION"),
+                        tagline: anvil_core::i18n::t("Пульт и кузница моих программ"),
+                        // У пакета оболочки своего `repository` нет: без ключа
+                        // в манифесте `env!("CARGO_PKG_REPOSITORY")` не собирается,
+                        // поэтому ссылки нет, пока манифест её не получит.
+                        repository: "",
+                    },
+                )
+                .state(self.about_state.clone())
+                .focus_close(self.focus_about_close.clone())
+                .on_close(cx, |this, _window, cx| this.close_about(cx)),
+            );
+        }
+
+        root
     }
 }
 
@@ -1021,6 +1957,17 @@ fn main() {
     let lang = config.common.language;
     application().run(move |cx: &mut App| {
         KitFocus::install(cx);
+        // Сочетания каркаса — те же, что `shortcuts` у egui: F5, Ctrl+,, Ctrl+K,
+        // Ctrl+0, Ctrl+1/2, Ctrl+L. `secondary-` на Windows значит Ctrl.
+        cx.bind_keys([
+            KeyBinding::new("f5", ShellRefresh, None),
+            KeyBinding::new("secondary-,", ShellSettings, None),
+            KeyBinding::new("secondary-k", ShellPalette, None),
+            KeyBinding::new("secondary-0", ShellToggleView, None),
+            KeyBinding::new("secondary-1", ShellModeDeck, None),
+            KeyBinding::new("secondary-2", ShellModeForge, None),
+            KeyBinding::new("secondary-l", ShellConsole, None),
+        ]);
         apply_system_motion(cx);
         let bounds = gpui::Bounds::centered(None, gpui::size(px(sizes::WINDOW_W), px(sizes::WINDOW_H)), cx);
         cx.open_window(
@@ -1034,7 +1981,12 @@ fn main() {
                 window_min_size: Some(gpui::size(px(sizes::WINDOW_MIN_W), px(sizes::WINDOW_MIN_H))),
                 ..Default::default()
             },
-            move |_window, cx| cx.new(|cx| ShellView::with(cx, config, inputs, load_error, snapshot)),
+            move |_window, cx| {
+                let weak_slot: WeakSlot = Rc::new(RefCell::new(None));
+                let entity = cx.new(|cx| ShellView::with(cx, config, inputs, load_error, snapshot, Rc::clone(&weak_slot)));
+                *weak_slot.borrow_mut() = Some(entity.downgrade());
+                entity
+            },
         )
         .detach_and_log_err(cx);
         cx.activate(true);
@@ -1225,5 +2177,112 @@ mod tests {
         let looks = deck_looks(&config, &items, &DeckSnapshot::default(), anvil_core::i18n::now());
         assert!(looks.iter().all(|l| l.chip.0 == "неизвестно" && l.main == ds::MainAction::Nothing));
         assert!(looks.iter().all(|l| l.state == "Состояние неизвестно"));
+    }
+
+    #[test]
+    fn route_mode_mapping() {
+        assert_eq!(Route::Deck.mode(), Some(ShellMode::Deck));
+        for route in [
+            Route::ForgeProject,
+            Route::ForgeOverview,
+            Route::ForgeWork,
+            Route::ForgeResources,
+            Route::ForgeFleet,
+            Route::ForgeServers,
+            Route::ForgeStore,
+        ] {
+            assert_eq!(route.mode(), Some(ShellMode::Forge), "{route:?}");
+            assert!(route.is_forge(), "{route:?}");
+        }
+        // «Настройки» — поверх режима: своего не имеют и панель не прячут.
+        assert_eq!(Route::Settings.mode(), None);
+        assert!(!Route::Settings.is_forge());
+        assert!(!Route::Deck.is_forge());
+    }
+
+    #[test]
+    fn apply_mode_keeps_current_forge_view() {
+        // Ctrl+1 — всегда Пульт; Ctrl+2 из Пульта — карточка проекта,
+        // уже из Кузницы — текущий экран Кузницы (как `set_mode` egui).
+        assert_eq!(apply_mode(Route::ForgeWork, ShellMode::Deck), Route::Deck);
+        assert_eq!(apply_mode(Route::Deck, ShellMode::Forge), Route::ForgeProject);
+        assert_eq!(apply_mode(Route::Settings, ShellMode::Forge), Route::ForgeProject);
+        assert_eq!(apply_mode(Route::ForgeWork, ShellMode::Forge), Route::ForgeWork);
+        assert_eq!(apply_mode(Route::ForgeOverview, ShellMode::Forge), Route::ForgeOverview);
+        assert_eq!(apply_mode(Route::Deck, ShellMode::Deck), Route::Deck);
+    }
+
+    #[test]
+    fn toggle_overview_matches_egui_toggle_view() {
+        assert_eq!(toggle_overview(Route::Deck), Route::ForgeOverview);
+        assert_eq!(toggle_overview(Route::ForgeProject), Route::ForgeOverview);
+        for route in [
+            Route::ForgeOverview,
+            Route::ForgeWork,
+            Route::ForgeResources,
+            Route::ForgeFleet,
+            Route::ForgeServers,
+            Route::ForgeStore,
+        ] {
+            assert_eq!(toggle_overview(route), Route::ForgeProject, "{route:?}");
+        }
+        assert_eq!(toggle_overview(Route::Settings), Route::Settings);
+    }
+
+    #[test]
+    fn route_names_come_from_core_dictionary() {
+        assert_eq!(Route::Deck.name(), "Пульт");
+        assert_eq!(Route::ForgeProject.name(), "Кузница");
+        assert_eq!(Route::ForgeOverview.name(), "Обзор проектов");
+        assert_eq!(Route::Settings.name(), "Настройки");
+        assert_eq!(Route::ForgeStore.name(), "Магазин программ");
+    }
+
+    #[test]
+    fn palette_visible_filters_by_words_without_case() {
+        let labels: Vec<String> =
+            ["Пульт", "Кузница", "Обзор проектов", "Ход работы", "Настройки"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(palette_visible(&labels, ""), [0, 1, 2, 3, 4], "пустой запрос — все строки");
+        assert_eq!(palette_visible(&labels, "куз"), [1]);
+        assert_eq!(palette_visible(&labels, "ОБЗОР"), [2], "регистр не важен");
+        assert_eq!(palette_visible(&labels, "обзор проектов"), [2], "каждое слово запроса");
+        assert!(palette_visible(&labels, "обзор работы").is_empty(), "слова из разных строк не склеиваются");
+        assert!(palette_visible(&labels, "неттакого").is_empty());
+    }
+
+    #[test]
+    fn palette_console_label_follows_state() {
+        let console = PALETTE_COMMANDS.iter().find(|c| c.action == PaletteAction::Console).unwrap();
+        assert_eq!(palette_label(console, false), "Показать консоль");
+        assert_eq!(palette_label(console, true), "Скрыть консоль");
+        let about = PALETTE_COMMANDS.iter().find(|c| c.action == PaletteAction::About).unwrap();
+        assert_eq!(palette_label(about, false), "О программе");
+        assert_eq!(palette_label(about, true), "О программе", "состояние консоли прочие строки не меняет");
+    }
+
+    #[test]
+    fn gear_menu_has_only_real_read_only_items() {
+        // Каркас 4.2: только «Настройки» и «О программе» — пункты без настоящего
+        // вызова (витрина, открыть конфиг) в меню не появляются.
+        let entries = gear_entries();
+        assert_eq!(entries.len(), 2);
+        let labels: Vec<String> = entries
+            .iter()
+            .filter_map(|entry| match entry {
+                MenuEntry::Item(item) => Some(item.label_text().to_string()),
+                MenuEntry::Separator => None,
+            })
+            .collect();
+        assert_eq!(labels, ["Настройки", "О программе"]);
+    }
+
+    #[test]
+    fn distinct_projects_keep_first_appearance_order() {
+        let (config, inputs) = demo_populated();
+        let items = deck_items(&config, &inputs);
+        let projects = distinct_projects(&items);
+        let names: Vec<String> = projects.iter().map(|p| project_label(p)).collect();
+        assert_eq!(names, ["mirage", "lantern", "iqube", "sandbox"], "снято с порядка Пульта: пин, launched, движки");
+        assert_eq!(project_label(Path::new("E:\\")), "E:\\", "без имени каталога — путь целиком");
     }
 }
