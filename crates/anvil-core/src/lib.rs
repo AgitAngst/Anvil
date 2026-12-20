@@ -9,6 +9,7 @@ pub mod deck_state;
 pub mod fleet;
 pub mod i18n;
 pub mod lang;
+pub mod launch;
 pub mod machine;
 pub mod marks;
 pub mod meta;
