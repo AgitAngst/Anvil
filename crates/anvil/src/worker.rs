@@ -5,10 +5,11 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
+use anvil_core::session::{Generation, Session, SnapshotSlot};
+
 use crate::git::{self, GitState};
 use crate::procs::{self, Snapshot};
 use crate::registry::{self, Kind, Meta};
-use crate::wake::Wake;
 
 /// Всё, что известно о проекте.
 #[derive(Debug, Clone)]
@@ -64,18 +65,30 @@ pub enum Cmd {
     Fetch,
 }
 
+/// События несут штамп поколения команды, их породившей: оболочка отбрасывает
+/// те, что старше уже применённых (поздний ответ после новой команды).
 pub enum Event {
     /// Найденные проекты, в порядке поиска. Пришедших раньше, но пропавших — убрать.
-    Found(Vec<(PathBuf, Kind)>),
-    Project(Box<Project>),
-    Procs(Snapshot),
+    Found(Generation, Vec<(PathBuf, Kind)>),
+    Project(Generation, Box<Project>),
+    Procs(Generation, Snapshot),
     /// Чем поток сейчас занят; `None` — ничем.
-    Busy(Option<Busy>),
+    Busy(Generation, Option<Busy>),
     /// Итог опроса origin: сколько проектов не ответило и первая ошибка.
     Fetched {
+        generation: Generation,
         failed: usize,
         first_error: Option<String>,
     },
+}
+
+impl Event {
+    pub fn generation(&self) -> Generation {
+        match self {
+            Event::Found(g, _) | Event::Project(g, _) | Event::Procs(g, _) | Event::Busy(g, _) => *g,
+            Event::Fetched { generation, .. } => *generation,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,26 +101,36 @@ pub enum Busy {
 const PROCS_EVERY: Duration = Duration::from_secs(3);
 const GIT_EVERY: Duration = Duration::from_secs(20);
 
-pub fn spawn(wake: Wake) -> (Sender<Cmd>, Receiver<Event>) {
+/// Третий результат — слот последнего снимка процессов: оболочка читает его,
+/// когда событие `Procs` принято по поколению.
+pub fn spawn(session: Session) -> (Sender<Cmd>, Receiver<Event>, SnapshotSlot<Snapshot>) {
     let (cmd_tx, cmd_rx) = std::sync::mpsc::channel();
     let (event_tx, event_rx) = std::sync::mpsc::channel();
+    let procs_slot = SnapshotSlot::new();
+    let worker_slot = procs_slot.clone();
     std::thread::Builder::new()
         .name("anvil-worker".into())
-        .spawn(move || Worker { wake, events: event_tx, found: Vec::new() }.run(cmd_rx))
+        .spawn(move || {
+            Worker { session, events: event_tx, found: Vec::new(), stamp: 0, procs_slot: worker_slot }.run(cmd_rx)
+        })
         .expect("spawn worker");
-    (cmd_tx, event_rx)
+    (cmd_tx, event_rx, procs_slot)
 }
 
 struct Worker {
-    wake: Wake,
+    session: Session,
     events: Sender<Event>,
     found: Vec<(PathBuf, Kind)>,
+    /// Поколение текущей команды; фоновые снимки несут его же.
+    stamp: Generation,
+    procs_slot: SnapshotSlot<Snapshot>,
 }
 
 impl Worker {
+    /// Устаревшее событие (поток начал следующую команду) в канал не уходит.
     fn send(&self, event: Event) {
-        let _ = self.events.send(event);
-        (self.wake)();
+        let stamp = event.generation();
+        let _ = self.session.send(&self.events, stamp, event);
     }
 
     fn run(mut self, commands: Receiver<Cmd>) {
@@ -115,7 +138,9 @@ impl Worker {
         let mut last_git = Instant::now();
         loop {
             if last_procs.elapsed() >= PROCS_EVERY {
-                self.send(Event::Procs(procs::snapshot()));
+                let snapshot = procs::snapshot();
+                self.procs_slot.publish(self.stamp, snapshot.clone());
+                self.send(Event::Procs(self.stamp, snapshot));
                 last_procs = Instant::now();
             }
             if last_git.elapsed() >= GIT_EVERY && !self.found.is_empty() {
@@ -124,17 +149,20 @@ impl Worker {
             }
             match commands.recv_timeout(PROCS_EVERY.saturating_sub(last_procs.elapsed())) {
                 Ok(Cmd::Rescan(roots, kinds)) => {
-                    self.send(Event::Busy(Some(Busy::Scanning)));
+                    self.stamp = self.session.next_generation();
+                    self.send(Event::Busy(self.stamp, Some(Busy::Scanning)));
                     self.found = registry::scan(&roots, &kinds);
-                    self.send(Event::Found(self.found.clone()));
+                    self.send(Event::Found(self.stamp, self.found.clone()));
                     self.refresh(true, true);
                     last_git = Instant::now();
                 }
                 Ok(Cmd::Refresh { full }) => {
+                    self.stamp = self.session.next_generation();
                     self.refresh(full, true);
                     last_git = Instant::now();
                 }
                 Ok(Cmd::Fetch) => {
+                    self.stamp = self.session.next_generation();
                     self.fetch();
                     last_git = Instant::now();
                 }
@@ -147,9 +175,11 @@ impl Worker {
     /// Прочитать все проекты параллельно. `show` — показывать ли занятость (фоновое тихое обновление — нет).
     fn refresh(&self, full: bool, show: bool) {
         if show {
-            self.send(Event::Busy(Some(Busy::Refreshing)));
+            self.send(Event::Busy(self.stamp, Some(Busy::Refreshing)));
         }
         std::thread::scope(|scope| {
+            // Штамп захватываем до потоков: поколение сменится только со следующей командой.
+            let stamp = self.stamp;
             for (path, kind) in &self.found {
                 scope.spawn(move || {
                     let project = Project {
@@ -161,17 +191,17 @@ impl Worker {
                         notes: registry::notes(path),
                         engine: crate::engines::read(path, *kind),
                     };
-                    self.send(Event::Project(Box::new(project)));
+                    self.send(Event::Project(stamp, Box::new(project)));
                 });
             }
         });
         if show {
-            self.send(Event::Busy(None));
+            self.send(Event::Busy(self.stamp, None));
         }
     }
 
     fn fetch(&self) {
-        self.send(Event::Busy(Some(Busy::Fetching)));
+        self.send(Event::Busy(self.stamp, Some(Busy::Fetching)));
         let results: Vec<Result<(), String>> = std::thread::scope(|scope| {
             let handles: Vec<_> = self
                 .found
@@ -183,7 +213,11 @@ impl Worker {
             handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("fetch panicked".into()))).collect()
         });
         let errors: Vec<String> = results.into_iter().filter_map(Result::err).collect();
-        self.send(Event::Fetched { failed: errors.len(), first_error: errors.into_iter().next() });
+        self.send(Event::Fetched {
+            generation: self.stamp,
+            failed: errors.len(),
+            first_error: errors.into_iter().next(),
+        });
         self.refresh(false, true);
     }
 }
