@@ -353,15 +353,26 @@ impl Loaded {
 /// права, папка вместо файла, битый UTF-8) и ошибка разбора дают значения по
 /// умолчанию без угаданных корней, видимую ошибку и запрет записи.
 pub fn load_working(path: &Path) -> Loaded {
+    load_snapshot(path).0
+}
+
+/// Текст берётся из того же чтения, что и настройки: правка между двумя
+/// чтениями не должна выдать чужой файл за исходник загруженных значений.
+pub fn load_snapshot(path: &Path) -> (Loaded, Option<String>) {
     match std::fs::read_to_string(path) {
-        Ok(text) => Loaded::from_text(&text, true),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Loaded {
-            config: Config { roots: guess_root().into_iter().collect(), ..Config::default() },
-            error: None,
-            migrated: false,
-            writable: true,
-        },
-        Err(e) => Loaded { config: Config::default(), error: Some(e.to_string()), migrated: false, writable: false },
+        Ok(text) => (Loaded::from_text(&text, true), Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (
+            Loaded {
+                config: Config { roots: guess_root().into_iter().collect(), ..Config::default() },
+                error: None,
+                migrated: false,
+                writable: true,
+            },
+            None,
+        ),
+        Err(e) => {
+            (Loaded { config: Config::default(), error: Some(e.to_string()), migrated: false, writable: false }, None)
+        }
     }
 }
 
@@ -419,6 +430,10 @@ fn migrate(config: &mut Config) -> bool {
 }
 
 pub fn save(path: &Path, config: &Config) -> Result<(), String> {
+    write_snapshot(path, config).map(drop)
+}
+
+fn write_snapshot(path: &Path, config: &Config) -> Result<String, String> {
     let text = toml::to_string_pretty(config).map_err(|e| e.to_string())?;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -426,22 +441,27 @@ pub fn save(path: &Path, config: &Config) -> Result<(), String> {
     // Через временный файл: оборванная запись не портит настройки. При ошибке
     // замены оригинал цел, а временный файл убирается за собой.
     let tmp = path.with_extension("toml.tmp");
-    std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
+    std::fs::write(&tmp, &text).map_err(|e| e.to_string())?;
     if let Err(e) = std::fs::rename(&tmp, path) {
         let _ = std::fs::remove_file(&tmp);
         return Err(e.to_string());
     }
-    Ok(())
+    Ok(text)
 }
 
 /// Защищённая запись рабочей сессии: поверх исходного файла пишет только если
 /// его загрузка разрешена ([`Loaded::can_save`]). При запрете или ошибке
 /// записи исходные байты остаются неизменными.
 pub fn save_guarded(path: &Path, config: &Config, loaded: &Loaded) -> Result<(), String> {
+    save_snapshot(path, config, loaded).map(drop)
+}
+
+/// Вернуть именно записанный текст для следующей проверки внешних изменений.
+pub fn save_snapshot(path: &Path, config: &Config, loaded: &Loaded) -> Result<String, String> {
     if !loaded.can_save() {
         return Err("settings file was not loaded successfully; refusing to overwrite it".to_owned());
     }
-    save(path, config)
+    write_snapshot(path, config)
 }
 
 /// Если exe лежит внутри репозитория Anvil (`…\Anvil\target\release`), проекты — рядом с ним.

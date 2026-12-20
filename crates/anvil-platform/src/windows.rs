@@ -128,7 +128,7 @@ fn signal_show(prefix: &str, canonical: &std::path::Path) -> Result<(), String> 
     use windows_sys::Win32::System::Threading::{EVENT_MODIFY_STATE, OpenEventW, SetEvent};
     let name = wide(&crate::instance_name(prefix, canonical, "show"));
     let deadline = Instant::now() + Duration::from_secs(5);
-    let mut last_error = 0;
+    let mut last_error;
     loop {
         // SAFETY: строка оканчивается нулём и живёт до конца вызова.
         let event = unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr()) };

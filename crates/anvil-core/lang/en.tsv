@@ -971,6 +971,9 @@ Anvil — оболочка GPUI	Anvil — GPUI shell
 Шапка окна	Window header
 Разделы Anvil	Anvil sections
 Пульт / Кузница	Deck / Forge
-Оболочка GPUI: каркас и Пульт на данных ядра — только чтение, экраны разделов — заглушки.	GPUI shell: the frame and the Deck on core data — read-only, section screens are stubs.
+Разделы Кузницы пока доступны только в основной версии Anvil.	Forge sections are currently available only in the main version of Anvil.
+Рабочий профиль	Working profile
+Запись заблокирована · F5	Saving blocked · F5
+Запуск программ пока недоступен.	Launching programs is not available yet.
 Строка состояния	Status bar
 только чтение · без сохранения	read-only · no saving

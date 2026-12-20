@@ -1,31 +1,12 @@
-//! Минимальная настоящая оболочка командного центра Anvil на GPUI —
-//! отдельный исполняемый путь рядом с egui-версией (общие данные — только из `anvil-core`):
-//! каркас окна (шапка с режимами Пульт/Кузница, боковая панель Кузницы, строка
-//! состояния с чипами запущенного и консолью), Пульт — `ListRow`, тема и язык
-//! переключаются на ходу. Маршруты Кузницы и «Настройки» пока заглушки-тексты;
-//! диалоги («О программе», палитра `Ctrl+K`), меню ⚙ и тосты — настоящие
-//! компоненты набора, но рабочих операций оболочка по-прежнему не выполняет
-//! (только чтение и навигация).
-//!
-//! Разделы, их названия, тема и язык берутся из общего ядра без egui
-//! (`anvil-core`: `sections`, `config::CommonSettings`, `i18n`); в типы
-//! набора `anvil-gpui` они переводятся только на виджетах, рядом с рендером.
-//!
-//! Список Пульта строится общим источником обеих оболочек
-//! (`anvil_core::deck::items_from_inputs` + `ordered_items`).
-//!
-//! Режимы: по умолчанию — демо (вымышленные входы и `Config` в памяти,
-//! `--demo-empty` — пустой Пульт). `--config <path>` — реальный read-only режим:
-//! настройки грузит общий загрузчик ядра, проекты и сведения читает общий
-//! локальный источник (`anvil_core::source`: скан папок, `cargo metadata`
-//! без сети, версии движков с диска). Оболочка не сохраняет настройки и ничего
-//! не запускает; битый файл показывает ошибку и стартует с defaults ядра с пустыми
-//! roots, явно отсутствующий — тоже с пустыми roots и без ошибки (без угадывания
-//! корней по exe: опечатка в пути не должна превращаться в скан чужих каталогов).
-//!
-//! Только опубликованные компоненты набора `anvil-gpui`: виджеты не копируются.
-//!
-//! `cargo run -p anvil-gpui-shell -- [--system|--light|--dark] [--ru|--en] [--demo|--demo-empty] [--config <path>]`
+//! Anvil на GPUI: демо в памяти, `--config PATH` для просмотра,
+//! `--working PATH` для работы с отдельным файлом настроек.
+//! Только рабочая сессия занимает профиль и принимает повторную активацию.
+//! Запуск программ Пульта в этой оболочке ещё недоступен.
+
+mod profile;
+mod working;
+use profile::{Mode, Profile};
+use working::Working;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
@@ -673,42 +654,30 @@ fn deck_looks(config: &Config, items: &[Item], snapshot: &DeckSnapshot, now: i64
 /// Разбор аргументов оболочки (чистый, для тестов): путь реального конфига,
 /// переопределения темы/языка на сессию и демо-флаги.
 struct Cli {
-    config_path: Option<PathBuf>,
+    mode: Mode,
     theme: Option<anvil_core::ThemeChoice>,
     language: Option<anvil_core::Lang>,
-    demo_empty: bool,
-    unknown: Vec<String>,
 }
 
-fn parse_cli(args: &[String]) -> Cli {
-    let mut cli = Cli { config_path: None, theme: None, language: None, demo_empty: false, unknown: Vec::new() };
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--config" => {
-                cli.config_path = args.get(i + 1).filter(|v| !v.starts_with("--")).map(PathBuf::from);
-                if cli.config_path.is_some() {
-                    i += 1;
-                }
+fn parse_cli(args: &[String]) -> Result<Cli, String> {
+    let mut cli = Cli { mode: Mode::parse(args)?, theme: None, language: None };
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--working" | "--config" => {
+                args.next();
             }
-            s if s.starts_with("--config=") => {
-                let value = &s["--config=".len()..];
-                if !value.is_empty() {
-                    cli.config_path = Some(PathBuf::from(value));
-                }
-            }
+            "--demo" | "--demo-empty" => {}
+            s if s.starts_with("--config=") || s.starts_with("--working=") => {}
             "--light" => cli.theme = Some(anvil_core::ThemeChoice::Light),
             "--dark" => cli.theme = Some(anvil_core::ThemeChoice::Dark),
             "--system" => cli.theme = Some(anvil_core::ThemeChoice::System),
             "--ru" => cli.language = Some(anvil_core::Lang::Ru),
             "--en" => cli.language = Some(anvil_core::Lang::En),
-            "--demo" => {}
-            "--demo-empty" => cli.demo_empty = true,
-            other => cli.unknown.push(other.to_owned()),
+            other => return Err(format!("unknown argument: {other}")),
         }
-        i += 1;
     }
-    cli
+    Ok(cli)
 }
 
 /// Реальный конфиг с диска — общий read-only путь ядра (`load_readonly`, 3.2):
@@ -726,6 +695,8 @@ struct ShellView {
     // темы/языка правят его же, второго клона-настроек в оболочке нет.
     config: Config,
     config_path: Option<PathBuf>,
+    working: Option<Working>,
+    sync_appearance: bool,
     refresh_task: Option<Task<()>>,
     inputs: Vec<ProjectInput>,
     snapshot: DeckSnapshot,
@@ -842,6 +813,8 @@ impl ShellView {
             config,
             inputs,
             config_path: None,
+            working: None,
+            sync_appearance: false,
             refresh_task: None,
             snapshot,
             items,
@@ -912,6 +885,10 @@ impl ShellView {
 
     fn set_theme(&mut self, theme: anvil_core::ThemeChoice, window: &mut Window, cx: &mut Context<Self>) {
         self.config.common.theme = theme;
+        if self.can_edit() {
+            self.working.as_mut().unwrap().theme_override = None;
+            self.save_settings(cx);
+        }
         // Поле палитры — сущность со своей палитрой: тот же цвет, что у окна.
         let palette = self.palette(window);
         self.palette_field.update(cx, |field, cx| field.set_palette(palette, cx));
@@ -920,6 +897,15 @@ impl ShellView {
 
     fn set_lang(&mut self, lang: anvil_core::Lang, window: &mut Window, cx: &mut Context<Self>) {
         self.config.common.language = lang;
+        if self.can_edit() {
+            self.working.as_mut().unwrap().language_override = None;
+            self.save_settings(cx);
+        }
+        self.apply_language(window, cx);
+    }
+
+    fn apply_language(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let lang = self.config.common.language;
         anvil_core::i18n::set(lang);
         anvil_gpui::set_language(cx, lang_gpui(lang));
         window.set_window_title(anvil_core::i18n::t("Anvil — оболочка GPUI"));
@@ -986,6 +972,10 @@ impl ShellView {
     /// В режиме чтения заново получить данные вне потока окна. Пока идёт
     /// запрос, второй F5 не запускает ещё один обход тех же каталогов.
     fn refresh_all(&mut self, cx: &mut Context<Self>) {
+        if self.working.is_some() {
+            self.reload_working(cx);
+            return;
+        }
         let Some(path) = self.config_path.clone() else {
             self.refresh_deck(cx);
             return;
@@ -1023,10 +1013,14 @@ impl ShellView {
     fn refresh_deck(&mut self, cx: &mut Context<Self>) {
         let now = anvil_core::i18n::now();
         self.items = deck_items(&self.config, &self.inputs);
+        self.focus_programs.resize_with(self.items.len(), || tab_stop_handle(cx));
+        self.focus_chips.resize_with(self.items.len(), || tab_stop_handle(cx));
+        self.focus_sidebar_projects.resize_with(distinct_projects(&self.items).len(), || tab_stop_handle(cx));
         self.looks = deck_looks(&self.config, &self.items, &self.snapshot, now);
         self.recent =
             if self.items.is_empty() { Vec::new() } else { ds::recent(&self.snapshot.recent_runs, &self.items) };
-        if self.selected_program.is_some_and(|index| index >= self.items.len()) {
+        self.focus_recent.resize_with(self.recent.len(), || tab_stop_handle(cx));
+        if self.selected_program.is_none_or(|index| index >= self.items.len()) {
             self.selected_program = if self.items.is_empty() { None } else { Some(0) };
         }
         self.refreshed_at = now;
@@ -1460,7 +1454,11 @@ impl ShellView {
                             anvil_core::i18n::t("Профиль"),
                             self.chosen_profile_label(item),
                             look.map_or_else(String::new, |l| format!("{}: {}.", l.state, l.hint)),
-                            anvil_core::i18n::t("данные только для чтения: запуск и сохранение отключены")
+                            if self.can_edit() {
+                                anvil_core::i18n::t("Запуск программ пока недоступен.")
+                            } else {
+                                anvil_core::i18n::t("данные только для чтения: запуск и сохранение отключены")
+                            }
                         ),
                     ));
             }
@@ -1554,6 +1552,11 @@ impl ShellView {
 
 impl Render for ShellView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.sync_appearance) {
+            self.apply_language(window, cx);
+            let palette = self.palette(window);
+            self.palette_field.update(cx, |field, cx| field.set_palette(palette, cx));
+        }
         if self.appearance.is_none() {
             self.appearance =
                 Some(anvil_gpui::observe_system_theme(cx, window, |view| theme_gpui(view.config.common.theme)));
@@ -1712,9 +1715,7 @@ impl Render for ShellView {
             }
             side_content = side_content.child(Note::decorative(
                 palette,
-                anvil_core::i18n::t(
-                    "Оболочка GPUI: каркас и Пульт на данных ядра — только чтение, экраны разделов — заглушки.",
-                ),
+                anvil_core::i18n::t("Разделы Кузницы пока доступны только в основной версии Anvil."),
             ));
             let side = SidePanel::new(palette, "shell-side-panel", anvil_core::i18n::t("Разделы Anvil"))
                 .available_width(viewport_w)
@@ -1802,7 +1803,14 @@ impl Render for ShellView {
             trailing =
                 trailing.child(SectionLabel::new(palette, "shell-running-label", anvil_core::i18n::t("Запущено")));
         }
-        trailing = trailing.child(Mono::decorative(palette, anvil_core::i18n::t("только чтение · без сохранения")));
+        let status_mode = if self.can_edit() {
+            anvil_core::i18n::t("Рабочий профиль")
+        } else if self.working.is_some() {
+            anvil_core::i18n::t("Запись заблокирована · F5")
+        } else {
+            anvil_core::i18n::t("только чтение · без сохранения")
+        };
+        trailing = trailing.child(Mono::decorative(palette, status_mode));
         let status = StatusBar::new(palette, "shell-status-bar", anvil_core::i18n::t("Строка состояния"))
             .leading(
                 div()
@@ -1955,25 +1963,39 @@ impl Render for ShellView {
 }
 
 fn main() {
-    let cli = parse_cli(&std::env::args().skip(1).collect::<Vec<_>>());
-    for other in &cli.unknown {
-        eprintln!("unknown argument: {other}");
-    }
-    // Реальный режим — только при явном `--config <path>`: конфиг грузит ядро,
-    // проекты читает общий локальный источник. Без него — демо в памяти, как раньше.
-    // Флаги темы/языка переопределяют файл только на эту сессию и никуда не пишутся.
-    // Живой снимок — только вымышленный демо; реальный режим снимка не имеет
-    // (`live = false`): процессы/установки/историю оболочка не читает и не выдумывает.
-    let snapshot = if cli.config_path.is_some() { DeckSnapshot::default() } else { demo_snapshot() };
-    let (mut config, inputs, load_error) = match &cli.config_path {
-        Some(path) => {
+    let cli = parse_cli(&std::env::args().skip(1).collect::<Vec<_>>()).unwrap_or_else(|err| {
+        eprintln!("{err}");
+        std::process::exit(2);
+    });
+    let mut working = None;
+    let mut config_path = None;
+    let snapshot = if matches!(cli.mode, Mode::Demo | Mode::Empty) { demo_snapshot() } else { DeckSnapshot::default() };
+    let (mut config, inputs, load_error) = match &cli.mode {
+        Mode::Working(path) => {
+            let events = match working::Events::claim(path) {
+                Ok(Some(events)) => events,
+                Ok(None) => return,
+                Err(error) => {
+                    eprintln!("profile: {error}");
+                    std::process::exit(1);
+                }
+            };
+            let profile = Profile::load(path.clone());
+            let config = profile.config().clone();
+            let error = profile.error().map(str::to_owned);
+            working = Some((profile, events));
+            // Обход проектов начнётся после открытия окна, без блокировки активации.
+            (config, Vec::new(), error)
+        }
+        Mode::ReadOnly(path) => {
+            config_path = Some(path.clone());
             let (config, error) = load_real_config(path);
             let inputs = anvil_core::source::project_inputs(&config);
             (config, inputs, error)
         }
-        None => {
+        Mode::Demo | Mode::Empty => {
             let (config, inputs) = demo_populated();
-            (config, if cli.demo_empty { Vec::new() } else { inputs }, None)
+            (config, if cli.mode == Mode::Empty { Vec::new() } else { inputs }, None)
         }
     };
     if let Some(theme) = cli.theme {
@@ -2012,10 +2034,20 @@ fn main() {
                 ..Default::default()
             },
             move |window, cx| {
+                let id = window.window_handle().window_id();
+                cx.on_window_closed(move |cx, closed| {
+                    if closed == id {
+                        cx.quit();
+                    }
+                })
+                .detach();
                 let weak_slot: WeakSlot = Rc::new(RefCell::new(None));
                 let entity = cx.new(|cx| {
                     let mut view = ShellView::with(cx, config, inputs, load_error, snapshot, Rc::clone(&weak_slot));
-                    view.config_path = cli.config_path;
+                    view.config_path = config_path;
+                    if let Some((profile, events)) = working {
+                        view.attach_working(profile, events, &cli, window, cx);
+                    }
                     window.focus(&view.focus_launcher, cx);
                     view
                 });
@@ -2072,15 +2104,13 @@ mod tests {
 
     #[test]
     fn cli_parses_config_path_both_forms() {
-        let a = parse_cli(&["--config".into(), "a.toml".into(), "--ru".into()]);
-        assert_eq!(a.config_path, Some(PathBuf::from("a.toml")));
+        let a = parse_cli(&["--config".into(), "a.toml".into(), "--ru".into()]).unwrap();
+        assert_eq!(a.mode, Mode::ReadOnly("a.toml".into()));
         assert_eq!(a.language, Some(anvil_core::Lang::Ru));
-        let b = parse_cli(&["--config=b.toml".into(), "--demo-empty".into()]);
-        assert_eq!(b.config_path, Some(PathBuf::from("b.toml")));
-        assert!(b.demo_empty);
-        let c = parse_cli(&["--bogus".into()]);
-        assert_eq!(c.config_path, None);
-        assert_eq!(c.unknown, ["--bogus"]);
+        let b = parse_cli(&["--config=b.toml".into()]).unwrap();
+        assert_eq!(b.mode, Mode::ReadOnly("b.toml".into()));
+        assert!(parse_cli(&["--bogus".into()]).is_err());
+        assert!(parse_cli(&["--working=b.toml".into(), "--demo-empty".into()]).is_err());
     }
 
     fn write_file(path: &Path, text: &str) {
@@ -2227,7 +2257,7 @@ mod tests {
             "Шапка окна",
             "Разделы Anvil",
             "Пульт / Кузница",
-            "Оболочка GPUI: каркас и Пульт на данных ядра — только чтение, экраны разделов — заглушки.",
+            "Разделы Кузницы пока доступны только в основной версии Anvil.",
             "Строка состояния",
             "только чтение · без сохранения",
             "Пульт",

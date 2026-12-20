@@ -6,9 +6,9 @@
 //! со снимком загрузки: изменился, появился или исчез снаружи — запись
 //! запрещена до нового `Profile::load` (перечитывание по F5 у владельца).
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use anvil_core::config::{Config, Loaded, load_working, save_guarded};
+use anvil_core::config::{Config, Loaded, load_snapshot, save_snapshot};
 
 /// Режим запуска оболочки. `Demo` — заполненное демо в памяти, `Empty` — пустое
 /// демо, `ReadOnly` — явный `--config` без записи, `Working` — файл настроек,
@@ -81,116 +81,56 @@ fn path_value<'a>(args: &'a [String], index: usize, flag: &str) -> Result<&'a st
         .ok_or_else(|| format!("{flag} requires a path"))
 }
 
-/// Снимок исходного файла: отсутствовал, есть (хэш содержимого) или не читался.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SourceState {
-    Missing,
-    Present(u64),
-    Unreadable,
-}
-
-/// Хэш содержимого файла (FNV-1a с длиной): правка того же размера тоже ловится.
-fn fingerprint(bytes: &[u8]) -> u64 {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325 ^ (bytes.len() as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
-    for byte in bytes {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    hash
-}
-
-fn capture_source(path: &Path) -> Result<SourceState, String> {
-    match std::fs::read(path) {
-        Ok(bytes) => Ok(SourceState::Present(fingerprint(&bytes))),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(SourceState::Missing),
-        Err(e) => Err(e.to_string()),
-    }
-}
-
-/// Загруженные рабочие настройки одного файла и точка их записи.
-///
-/// `config` — последнее успешно прочитанное или записанное состояние:
-/// неудачное сохранение его не меняет. `loaded` — снимок загрузки для
-/// `save_guarded`, после успешной записи заменяется записанным состоянием,
-/// поэтому сохранения можно продолжать цепочкой без перечитывания.
+/// Исходный текст и разобранные настройки всегда относятся к одному чтению.
 #[derive(Debug)]
 pub(super) struct Profile {
     path: PathBuf,
-    config: Config,
     loaded: Loaded,
-    source: SourceState,
-    stale: bool,
-    error: Option<String>,
+    source: Option<String>,
 }
 
 impl Profile {
-    /// Загрузить файл рабочим путём ядра (`load_working`) и снять отпечаток
-    /// исходника. Битый файл даёт ошибку и запрет правок; отсутствующий —
-    /// первый запуск с разрешённой записью.
     pub(super) fn load(path: PathBuf) -> Self {
-        let loaded = load_working(&path);
-        let source = capture_source(&path).unwrap_or(SourceState::Unreadable);
-        Self { config: loaded.config.clone(), error: loaded.error.clone(), loaded, source, stale: false, path }
+        let (mut loaded, source) = load_snapshot(&path);
+        // Явный пробный профиль не наследует каталоги по расположению exe.
+        if source.is_none() {
+            loaded.config.roots.clear();
+        }
+        Self { path, loaded, source }
     }
 
-    /// Последнее успешно прочитанное или записанное состояние.
     pub(super) fn config(&self) -> &Config {
-        &self.config
+        &self.loaded.config
     }
-
-    /// Ошибка загрузки; после внешнего изменения исходника — причина запрета
-    /// записи до перечитывания.
     pub(super) fn error(&self) -> Option<&str> {
-        self.error.as_deref()
+        self.loaded.error.as_deref()
     }
-
-    /// Правки и сохранение разрешены: снимок загрузки был успешным (или файла
-    /// ещё не было) и внешнего изменения с тех пор не обнаружено.
     pub(super) fn can_edit(&self) -> bool {
-        !self.stale && self.loaded.can_save()
+        self.loaded.can_save()
     }
 
-    /// Сохранить поверх файла загрузки — только если исходник не тронут и
-    /// снимок загрузки допускает запись. При любой ошибке байтов файла и
-    /// состояния профиля не меняются; следующее сохранение — после перечитывания.
     pub(super) fn save(&mut self, config: &Config) -> Result<(), String> {
         if !self.can_edit() {
-            return Err(self
-                .error
-                .clone()
-                .unwrap_or_else(|| "settings file was not loaded successfully; refusing to overwrite it".to_owned()));
+            return Err(self.error().unwrap_or("profile is read-only").into());
         }
-        let current = match capture_source(&self.path) {
-            Ok(state) => state,
-            Err(e) => {
-                let message = format!("settings file could not be read before saving ({e}); reload required");
-                self.stale = true;
-                self.error = Some(message.clone());
-                return Err(message);
-            }
+        let current = match std::fs::read_to_string(&self.path) {
+            Ok(text) => Some(text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return self.block(e.to_string()),
         };
         if current != self.source {
-            let message = "settings file changed on disk since it was loaded; reload required".to_owned();
-            self.stale = true;
-            self.error = Some(message.clone());
-            return Err(message);
+            return self.block("settings changed on disk; reload with F5".into());
         }
-        save_guarded(&self.path, config, &self.loaded)?;
-        self.config = config.clone();
-        self.loaded = Loaded { config: config.clone(), error: None, migrated: false, writable: true };
-        self.error = None;
-        self.stale = false;
-        self.source = match capture_source(&self.path) {
-            Ok(present @ SourceState::Present(_)) => present,
-            _ => {
-                // Запись прошла, но снимок нового файла недоступен: дальше
-                // только после перечитывания.
-                self.stale = true;
-                self.error = Some("settings file was written but could not be re-read; reload required".to_owned());
-                SourceState::Unreadable
-            }
-        };
+        self.source = Some(save_snapshot(&self.path, config, &self.loaded)?);
+        self.loaded.config = config.clone();
+        self.loaded.migrated = false;
         Ok(())
+    }
+
+    fn block(&mut self, reason: String) -> Result<(), String> {
+        self.loaded.error = Some(reason.clone());
+        self.loaded.writable = false;
+        Err(reason)
     }
 }
 
@@ -216,14 +156,8 @@ mod tests {
         assert_eq!(Mode::parse(&argv(&[])).unwrap(), Mode::Demo);
         assert_eq!(Mode::parse(&argv(&["--demo"])).unwrap(), Mode::Demo);
         assert_eq!(Mode::parse(&argv(&["--demo-empty"])).unwrap(), Mode::Empty);
-        assert_eq!(
-            Mode::parse(&argv(&["--config", "demo.toml"])).unwrap(),
-            Mode::ReadOnly(PathBuf::from("demo.toml"))
-        );
-        assert_eq!(
-            Mode::parse(&argv(&["--config=demo.toml"])).unwrap(),
-            Mode::ReadOnly(PathBuf::from("demo.toml"))
-        );
+        assert_eq!(Mode::parse(&argv(&["--config", "demo.toml"])).unwrap(), Mode::ReadOnly(PathBuf::from("demo.toml")));
+        assert_eq!(Mode::parse(&argv(&["--config=demo.toml"])).unwrap(), Mode::ReadOnly(PathBuf::from("demo.toml")));
         assert_eq!(
             Mode::parse(&argv(&["--working", "profiles/demo/anvil.toml"])).unwrap(),
             Mode::Working(PathBuf::from("profiles/demo/anvil.toml"))

@@ -366,10 +366,7 @@ mod tests {
             strip_verbatim(PathBuf::from(r"\\?\UNC\server\share\anvil.toml")),
             PathBuf::from(r"\\server\share\anvil.toml")
         );
-        assert_eq!(
-            strip_verbatim(PathBuf::from(r"C:\Users\me\anvil.toml")),
-            PathBuf::from(r"C:\Users\me\anvil.toml")
-        );
+        assert_eq!(strip_verbatim(PathBuf::from(r"C:\Users\me\anvil.toml")), PathBuf::from(r"C:\Users\me\anvil.toml"));
     }
 
     #[test]

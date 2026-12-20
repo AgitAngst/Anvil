@@ -218,6 +218,8 @@ version = "0.1.1"
 dependencies = [
  "anvil-core",
  "anvil-gpui",
+ "anvil-platform",
+ "async-channel",
  "gpui",
  "gpui-kit-gallery",
  "gpui_platform",
