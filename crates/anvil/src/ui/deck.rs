@@ -629,14 +629,9 @@ pub(super) fn opens_page(app: &mut App, item: &Item, profile: Option<&str>) -> b
 }
 
 /// Сделать профиль выбранным (без записи на диск). `true` — выбор изменился.
+/// Правила — в ядре (`navigation::choose_profile`); карта по-прежнему в настройках.
 pub(super) fn choose_profile(app: &mut App, item: &Item, name: &str) -> bool {
-    let changed = app.config.deck.profile.get(&item.key).map_or("", String::as_str) != name;
-    if name.is_empty() {
-        app.config.deck.profile.remove(&item.key);
-    } else {
-        app.config.deck.profile.insert(item.key.clone(), name.to_owned());
-    }
-    changed
+    anvil_core::navigation::choose_profile(&mut app.config.deck.profile, &item.key, name)
 }
 
 /// Главное действие предмета — то же, что Enter на Пульте. Нужно и палитре.
