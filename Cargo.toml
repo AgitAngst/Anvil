@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/anvil-ui", "crates/anvil-update", "crates/anvil", "crates/anvil-wallpaper", "crates/anvil-d3d", "crates/anvil-servers", "crates/anvil-core"]
+members = ["crates/anvil-ui", "crates/anvil-update", "crates/anvil", "crates/anvil-wallpaper", "crates/anvil-d3d", "crates/anvil-servers", "crates/anvil-core", "crates/anvil-platform"]
 
 [workspace.package]
 # Версия набора (anvil-ui, anvil-update, anvil-wallpaper, anvil-d3d) — она же тег `kit-vX.Y.Z`.

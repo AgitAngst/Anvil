@@ -106,30 +106,9 @@ impl Notifier {
     }
 }
 
-/// Окно Anvil сейчас впереди: не свёрнуто и не перекрыто другой программой. Консоль отладочной
-/// сборки числится за тем же процессом, но окном Anvil не считается.
-#[cfg(windows)]
+/// Если ОС не умеет определять активное окно, фоновые уведомления не отправляем.
 fn in_front() -> bool {
-    use windows_sys::Win32::System::Console::GetConsoleWindow;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-    };
-    let mut pid = 0u32;
-    // SAFETY: вызовы без указателей на наши данные, кроме `pid`, который живёт до конца блока.
-    unsafe {
-        let window = GetForegroundWindow();
-        // Невидимое окно значка трея после щелчка по нему — не «Anvil впереди».
-        if window.is_null() || window == GetConsoleWindow() || IsIconic(window) != 0 || IsWindowVisible(window) == 0 {
-            return false;
-        }
-        GetWindowThreadProcessId(window, &mut pid);
-    }
-    pid == std::process::id()
-}
-
-#[cfg(not(windows))]
-fn in_front() -> bool {
-    true
+    anvil_platform::in_foreground().unwrap_or(true)
 }
 
 /// Показанные уведомления: живут, пока их могут нажать (Windows держит обработчик у объекта).

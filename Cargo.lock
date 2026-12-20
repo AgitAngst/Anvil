@@ -238,9 +238,10 @@ dependencies = [
 
 [[package]]
 name = "anvil"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "anvil-core",
+ "anvil-platform",
  "anvil-servers",
  "anvil-ui",
  "anvil-update",
@@ -281,6 +282,13 @@ dependencies = [
  "egui-winit",
  "windows",
  "winit",
+]
+
+[[package]]
+name = "anvil-platform"
+version = "0.1.0"
+dependencies = [
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

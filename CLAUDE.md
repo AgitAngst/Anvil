@@ -8,6 +8,10 @@
 
 ## Документы
 
+- Для настольных программ разделять ядро приложения, его экраны, общий `anvil-gpui` и системные
+  интеграции `anvil-platform` ([docs/PLATFORM.md](docs/PLATFORM.md)). Новые системные функции
+  сначала реализовать для Windows; Linux и macOS пока явно возвращают «не поддерживается».
+
 - Интерфейс Anvil — [docs/ui-guideline.md](docs/ui-guideline.md) (эталон при переезде на GPUI),
   вид набора — [docs/STYLE.md](docs/STYLE.md), движение — [docs/MOTION.md](docs/MOTION.md), значки —
   [docs/ICONS.md](docs/ICONS.md), выпуски — [docs/RELEASES.md](docs/RELEASES.md), Android-программы —
