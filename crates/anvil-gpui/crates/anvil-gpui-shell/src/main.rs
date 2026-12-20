@@ -45,6 +45,8 @@ use gpui_platform::application;
 
 // Экран настроек и его секции — отдельной реализацией `ShellView` (задача 5.4).
 mod settings;
+// Меню строки Пульта — отдельной реализацией `ShellView` (задача 6.2).
+mod actions;
 
 fn col(color: gpui::Rgba) -> gpui::Hsla {
     color.into()
@@ -750,6 +752,15 @@ struct ShellView {
     gear_menu: MenuState,
     focus_menu_items: Vec<FocusHandle>,
     focus_menu_container: FocusHandle,
+    // Меню строки Пульта (`actions.rs`, задача 6.2): одно состояние на все
+    // (виртуализированные) строки; цель — ключ предмета, не индекс: порядок
+    // строк может пересчитаться, пока меню открыто. Ручки кнопок «…» — по
+    // числу предметов (Tab), ручки пунктов меню кэшируются по ключу пункта.
+    row_menu: MenuState,
+    row_menu_for: Rc<RefCell<Option<String>>>,
+    focus_row_actions: Vec<FocusHandle>,
+    row_menu_container: FocusHandle,
+    row_menu_item_focus: HashMap<String, FocusHandle>,
     // Диалоги каркаса: «О программе» и палитра. Подписки перехватчиков клавиш
     // живут в виде, пока диалоги могут открываться (ловушка Tab и Esc — набор).
     show_about: bool,
@@ -841,6 +852,7 @@ impl ShellView {
         let live = snapshot.live;
         let selected_program = if items.is_empty() { None } else { Some(0) };
         let focus_programs = items.iter().map(|_| tab_stop_handle(cx)).collect();
+        let focus_row_actions = items.iter().map(|_| tab_stop_handle(cx)).collect();
         let focus_chips = items.iter().map(|_| tab_stop_handle(cx)).collect();
         let focus_recent = recent.iter().map(|_| tab_stop_handle(cx)).collect();
         let sidebar_project_count = distinct_projects(&items).len();
@@ -917,6 +929,11 @@ impl ShellView {
             gear_menu,
             focus_menu_items: (0..gear_entries().len()).map(|_| cx.focus_handle()).collect(),
             focus_menu_container: cx.focus_handle(),
+            row_menu: MenuState::new(),
+            row_menu_for: Rc::new(RefCell::new(None)),
+            focus_row_actions,
+            row_menu_container: cx.focus_handle(),
+            row_menu_item_focus: HashMap::new(),
             show_about: false,
             about_state,
             _guard_about: guard_about,
@@ -1150,6 +1167,7 @@ impl ShellView {
         self.selected_program = selected.and_then(|key| self.items.iter().position(|item| item.key == key));
         self.refresh_live(cx);
         self.focus_programs.resize_with(self.items.len(), || tab_stop_handle(cx));
+        self.focus_row_actions.resize_with(self.items.len(), || tab_stop_handle(cx));
         self.focus_chips.resize_with(self.items.len(), || tab_stop_handle(cx));
         self.focus_sidebar_projects.resize_with(distinct_projects(&self.items).len(), || tab_stop_handle(cx));
         self.looks = deck_looks(&self.config, &self.items, &self.snapshot, now);
@@ -2018,6 +2036,10 @@ impl Render for ShellView {
                     .on_close(cx, |this, _window, cx| this.close_gear(cx)),
             );
         }
+
+        // Меню строки Пульта (задача 6.2, `actions.rs`): слой у кнопки «…»
+        // строки; закрыто — пустой элемент без hitbox.
+        root = root.child(self.row_menu_overlay(palette, window, cx));
 
         // Палитра `Ctrl+K`: поле + подходящие строки; Esc/крестик/щелчок мимо
         // закрывает диалог набора, стрелки и Enter ведёт корень (см. `palette_key`).
