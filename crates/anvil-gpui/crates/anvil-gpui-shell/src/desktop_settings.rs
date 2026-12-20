@@ -2,13 +2,8 @@
 //! сочетания быстрого запуска — запись следующего нажатия и видимое
 //! состояние регистрации (`desktop_hotkey_state()` из модуля `desktop_quick`).
 //!
-//! Точки подключения (оркестратор, `main.rs`):
-//! - поле `desktop_settings: desktop_settings::State` в `ShellView`;
-//! - `mod desktop_settings;` рядом с остальными `desktop_*`.
-//! Перерегистрация сочетания при `save_settings`/`F5` здесь не делается:
-//! это `desktop_quick_sync`, который оркестратор зовёт сам. Запись поэтому
-//! только правит `config.quick.hotkey` и сохраняет; снятие нынешнего
-//! сочетания на время захвата — тем же сохранением пустой строки.
+//! При сохранении и F5 регистрацию обновляет `desktop_quick_sync`.
+//! Снятие нынешнего сочетания на время захвата не меняет профиль.
 //!
 //! Правило захвата — как в egui (`crates/anvil/src/ui/settings.rs`,
 //! `combo_of`): нужен Ctrl или Alt; с одним модификатором — только Пробел
@@ -31,19 +26,12 @@ fn t(ru: &'static str) -> &'static str {
 }
 
 /// Состояние поля сочетания на экране настроек.
+#[derive(Default)]
 pub(super) struct State {
     /// Идёт захват следующего нажатия.
-    recording: bool,
-    /// Сочетание до захвата: возвращается при отмене.
-    backup: Option<String>,
+    pub(super) recording: bool,
     /// Фокус строки захвата: клавиши приходят сюда пузырями.
     capture_focus: Option<FocusHandle>,
-}
-
-impl Default for State {
-    fn default() -> Self {
-        Self { recording: false, backup: None, capture_focus: None }
-    }
 }
 
 /// Что экран говорит о сочетании: тон точки и текст — как в egui (`hotkey`).
@@ -179,36 +167,25 @@ impl ShellView {
         div().flex().flex_col().gap(px(sizes::GAP_Y)).child(row).child(status_line)
     }
 
-    /// Начать запись: нынешнее сочетание снимается сохранением пустой строки
-    /// (регистрацию обновит `desktop_quick_sync` оркестратора при
-    /// `save_settings`), иначе его нажатие перехватит Windows, а не захват.
+    /// Временно снять регистрацию, чтобы Windows не перехватила сочетание.
     fn desktop_settings_start_capture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_edit() || self.desktop_settings.recording || !cfg!(windows) {
             return;
         }
-        let backup = self.config.quick.hotkey.clone();
-        self.config.quick.hotkey = String::new();
-        if !self.save_settings(cx) {
-            // `save_settings` сам вернул `config` к сохранённому; захват не начинаем.
-            return;
-        }
-        self.desktop_settings.backup = Some(backup);
         self.desktop_settings.recording = true;
+        self.desktop_quick_sync(cx);
         let focus = self.desktop_settings.capture_focus.get_or_insert_with(|| tab_stop_handle(cx)).clone();
         focus.focus(window, cx);
         cx.notify();
     }
 
     /// Отменить запись (Esc или «Отмена»): прежнее сочетание — обратно.
-    fn desktop_settings_cancel_capture(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn desktop_settings_cancel_capture(&mut self, cx: &mut Context<Self>) {
         if !self.desktop_settings.recording {
             return;
         }
         self.desktop_settings.recording = false;
-        if let Some(old) = self.desktop_settings.backup.take() {
-            self.config.quick.hotkey = old;
-            let _ = self.save_settings(cx);
-        }
+        self.desktop_quick_sync(cx);
         cx.notify();
     }
 
@@ -231,13 +208,18 @@ impl ShellView {
             self.desktop_settings_cancel_capture(cx);
             return;
         }
-        let Some(combo) = captured_combo(key, mods.control, mods.alt, mods.shift) else {
+        let value = if key == "backspace" && !mods.control && !mods.alt && !mods.shift {
+            String::new()
+        } else if let Some(combo) = captured_combo(key, mods.control, mods.alt, mods.shift) {
+            combo.keys().join("+")
+        } else {
             return;
         };
         self.desktop_settings.recording = false;
-        self.desktop_settings.backup = None;
-        self.config.quick.hotkey = combo.keys().join("+");
-        let _ = self.save_settings(cx);
+        self.config.quick.hotkey = value;
+        if !self.save_settings(cx) {
+            self.desktop_quick_sync(cx);
+        }
         cx.notify();
     }
 }

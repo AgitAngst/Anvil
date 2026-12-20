@@ -8,7 +8,7 @@
 //! в оболочке не нужно. Крестик перехватывает `Window::on_window_should_close`:
 //! если значок готов, окно не закрывается, а прячется в трей.
 //!
-//! Старт: окно видимо, решает оркестратор после `desktop_tray_init`
+//! Начальную видимость задаёт `main` при открытии окна
 //! (`desktop_hide` при `--tray`, `desktop_show` при отказе значка). Повторный
 //! запуск и CLI здесь не обрабатываются.
 
@@ -77,7 +77,6 @@ enum Event {
 }
 
 /// Состояние трея в виде: значок, цепочка задач и память окна.
-/// Поле `desktop_tray` в `ShellView` добавляет оркестратор.
 #[derive(Default)]
 pub(super) struct State {
     tray: Option<anvil_platform::tray::Tray>,
@@ -85,7 +84,7 @@ pub(super) struct State {
     /// показа/скрытия живой `window_handle` вдруг не дастся.
     hwnd: Option<isize>,
     /// Инициализация уже была (один раз после `attach_working`).
-    started: bool,
+    pub(super) started: bool,
     /// Окно спрятано в трей (видимости окна GPUI не спрашиваем — у неё нет API).
     hidden: bool,
     /// Выход по-настоящему (меню трея): закрытие больше не прячет.
@@ -151,13 +150,13 @@ fn build_menu(
                     None => item.name.clone(),
                 };
                 let stop = if look.own { tr("Остановить") } else { tr("Остановить…") };
-                menu.push(Entry::Sub(
+                menu.push(Entry::Sub {
                     label,
-                    vec![
+                    items: vec![
                         (tr("Журнал"), Request::Page(item.key.clone()).id()),
                         (stop, Request::Stop(item.key.clone()).id()),
                     ],
-                ));
+                });
             } else {
                 menu.push(Entry::Item {
                     label: format!("{} — {}", item.name, tr("к окну")),
@@ -202,7 +201,7 @@ impl ShellView {
     /// профиль и право записи — решает вызывающий; здесь тот же гейт, чтобы
     /// демо и `--config` системных действий не делали случайно).
     /// Отказ создания значка не прячет окно: оно остаётся видимым, а
-    /// `desktop_tray_ready` говорит правду — оркестратор зовёт `desktop_show`.
+    /// При отказе значка `main` вызывает `desktop_show`.
     pub(super) fn desktop_tray_init(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.desktop_tray.started || !self.can_edit() {
             return;
@@ -224,7 +223,9 @@ impl ShellView {
                 if wants_tray && view.desktop_hide(window, view_cx) {
                     if !view.config.window.tray_hint_shown {
                         view.config.window.tray_hint_shown = true;
-                        view.save_settings(view_cx);
+                        if view.save_settings(view_cx) {
+                            view.desktop_notify_hint();
+                        }
                     }
                     return false;
                 }
@@ -255,9 +256,10 @@ impl ShellView {
         });
         self.desktop_tray._menu_timer = Some(timer);
 
-        // Значок программы из набора (знак `Hive` на акценте Anvil): без
-        // декодера PNG и без build.rs — тот же растеризатор, что у окна/exe.
-        let rgba = anvil_gpui::rgba(anvil_gpui::Accent::VIOLET, anvil_gpui::icons::Icon::Hive, ICON_SIZE);
+        let Ok(icon) = image::load_from_memory(include_bytes!("../../../../anvil/assets/icon/icon-32.png")) else {
+            return;
+        };
+        let rgba = icon.into_rgba8().into_raw();
         let menu = self.desktop_tray_entries();
         let on_event = move |event: anvil_platform::tray::TrayEvent| {
             use anvil_platform::tray::TrayEvent;
@@ -268,6 +270,10 @@ impl ShellView {
             };
             let _ = tx.try_send(event);
         };
+        #[cfg(debug_assertions)]
+        if std::env::var_os("ANVIL_TEST_TRAY_FAILURE").is_some() {
+            return;
+        }
         match anvil_platform::tray::Tray::new(rgba, ICON_SIZE, "Anvil", menu, on_event) {
             Ok(tray) => self.desktop_tray.tray = Some(tray),
             Err(error) => {
@@ -297,6 +303,7 @@ impl ShellView {
         if self.desktop_tray.hidden {
             return true;
         }
+        self.desktop_settings_cancel_capture(cx);
         self.settings_flush_aliases(cx);
         let Some(hwnd) = self.desktop_tray_hwnd(window) else { return false };
         if anvil_platform::hide_window(hwnd) {
@@ -436,6 +443,9 @@ impl ShellView {
             Request::Quit => self.desktop_exit(window, cx),
             Request::Main(key) => {
                 if let Some(index) = self.desktop_tray_index(&key) {
+                    if self.opens_program_page(index) {
+                        self.desktop_show(window, cx);
+                    }
                     // Главное действие предмета: окно — к нему, иначе запустить.
                     self.item_primary(index, false, false, cx);
                     self.desktop_tray_rebuild_menu();
@@ -554,8 +564,8 @@ mod tests {
         use anvil_platform::tray::Entry;
         assert!(matches!(menu[0], Entry::Header(ref text) if text == "Anvil"));
         // Служба — подменю журнала и остановки из кода (без вопроса).
-        let sub = menu.iter().find(|e| matches!(e, Entry::Sub(label, _) if label == "lantern-server · :18731"));
-        let Some(Entry::Sub(_, items)) = sub else { panic!("service submenu missing: {menu:?}") };
+        let sub = menu.iter().find(|e| matches!(e, Entry::Sub{label,..} if label == "lantern-server · :18731"));
+        let Some(Entry::Sub { items, .. }) = sub else { panic!("service submenu missing: {menu:?}") };
         assert_eq!(items[0].1, Request::Page(service.key.clone()).id());
         assert_eq!(items[1].1, Request::Stop(service.key.clone()).id());
         // Закреплённая программа — пункт главного действия с Alt+1.
@@ -580,7 +590,7 @@ mod tests {
         let mut quiet_look = look(false);
         quiet_look.main = MainAction::Nothing;
         quiet_look.hint = "Unity не найден".to_owned();
-        let menu = build_menu(&[program.clone()], &[quiet_look], &[program.key.clone()], None);
+        let menu = build_menu(std::slice::from_ref(&program), &[quiet_look], std::slice::from_ref(&program.key), None);
         use anvil_platform::tray::Entry;
         let pin = menu
             .iter()

@@ -5,6 +5,11 @@
 //! сессию; запуск программ Пульта — `runtime.rs`.
 
 mod activity;
+mod desktop_notify;
+mod desktop_quick;
+mod desktop_settings;
+mod desktop_tray;
+mod desktop_update;
 mod forge_fleet;
 mod forge_jobs;
 mod forge_overview;
@@ -272,9 +277,7 @@ fn palette_label(command: &PaletteCommand, log_open: bool) -> String {
     }
 }
 
-/// Подходит ли подпись под запрос: каждое слово запроса — подстрока подписи
-/// без различия регистра (упрощённая палитра каркаса: без ранжирования и
-/// смены раскладки — они в egui-палитре и придут с задачами 6.x/9.2).
+/// Каждое слово запроса — подстрока подписи без различия регистра.
 fn palette_matches(label: &str, query: &str) -> bool {
     let label = label.to_lowercase();
     query.split_whitespace().all(|word| label.contains(&word.to_lowercase()))
@@ -283,6 +286,58 @@ fn palette_matches(label: &str, query: &str) -> bool {
 /// Индексы строк палитры, подходящих под запрос в этом порядке.
 fn palette_visible(labels: &[String], query: &str) -> Vec<usize> {
     labels.iter().enumerate().filter(|(_, label)| palette_matches(label, query)).map(|(index, _)| index).collect()
+}
+
+/// Команды имеют постоянные индексы, программы — смещение от конца списка команд.
+/// Сначала запущенные программы, закреплённые и недавние, затем остальные.
+fn launcher_results(
+    labels: &[String],
+    query: &str,
+    layout: bool,
+    items: &[Item],
+    looks: &[ds::Look],
+    deck: &DeckSettings,
+) -> Vec<usize> {
+    let mut visible = palette_visible(labels, query);
+    if layout && !query.trim().is_empty() {
+        let alternate = anvil_core::layout::swapped(query);
+        if alternate != query {
+            let mut included = vec![false; labels.len()];
+            for &i in &visible {
+                included[i] = true;
+            }
+            visible.extend(palette_visible(labels, &alternate).into_iter().filter(|&i| !included[i]));
+        }
+    }
+    let offset = PALETTE_COMMANDS.len();
+    let term = query.trim().to_lowercase();
+    visible.sort_by_cached_key(|&i| {
+        let exact = !term.is_empty() && labels[i].to_lowercase().starts_with(&term);
+        let rank = match i.checked_sub(offset).and_then(|n| items.get(n).map(|item| (n, item))) {
+            Some((n, _)) if looks.get(n).is_some_and(|look| look.running.is_some()) => (0, 0),
+            Some((_, item)) => {
+                if let Some(pos) = deck.pinned.iter().position(|key| key == &item.key) {
+                    (1, pos as i64)
+                } else if let Some(last) = deck.launched.get(&item.key) {
+                    (2, last.saturating_neg())
+                } else {
+                    (3, 0)
+                }
+            }
+            None => (4, 0),
+        };
+        (!exact, rank)
+    });
+    // Ограничить число создаваемых строк, сохранив все команды и поиск по всему Пульту.
+    let mut programs = 0;
+    visible.retain(|&i| {
+        if i < offset {
+            return true;
+        }
+        programs += 1;
+        programs <= 40
+    });
+    visible
 }
 
 /// Меню шапки в режиме чтения: настройки, сведения и отдельное окно витрины.
@@ -699,13 +754,14 @@ fn deck_looks(config: &Config, items: &[Item], snapshot: &DeckSnapshot, now: i64
 /// Разбор аргументов оболочки (чистый, для тестов): путь реального конфига,
 /// переопределения темы/языка на сессию и демо-флаги.
 struct Cli {
+    tray: bool,
     mode: Mode,
     theme: Option<anvil_core::ThemeChoice>,
     language: Option<anvil_core::Lang>,
 }
 
 fn parse_cli(args: &[String]) -> Result<Cli, String> {
-    let mut cli = Cli { mode: Mode::parse(args)?, theme: None, language: None };
+    let mut cli = Cli { mode: Mode::parse(args)?, tray: false, theme: None, language: None };
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -713,6 +769,8 @@ fn parse_cli(args: &[String]) -> Result<Cli, String> {
                 args.next();
             }
             "--demo" | "--demo-empty" => {}
+            "--tray" if !cli.tray && matches!(cli.mode, Mode::Working(_)) => cli.tray = true,
+            "--tray" => return Err("--tray requires a single --working profile and cannot be repeated".into()),
             s if s.starts_with("--config=") || s.starts_with("--working=") => {}
             "--light" => cli.theme = Some(anvil_core::ThemeChoice::Light),
             "--dark" => cli.theme = Some(anvil_core::ThemeChoice::Dark),
@@ -736,6 +794,11 @@ fn load_real_config(path: &Path) -> (Config, Option<String>) {
 }
 
 struct ShellView {
+    desktop_tray: desktop_tray::State,
+    desktop_quick: desktop_quick::State,
+    desktop_notify: desktop_notify::State,
+    desktop_settings: desktop_settings::State,
+    desktop_update: desktop_update::State,
     // Единственный источник настроек — `config.common` (L1 ревью): переключения
     // темы/языка правят его же, второго клона-настроек в оболочке нет.
     config: Config,
@@ -1019,6 +1082,11 @@ impl ShellView {
             forge_release: Default::default(),
             forge_store: Default::default(),
             forge_fleet: Default::default(),
+            desktop_tray: Default::default(),
+            desktop_quick: Default::default(),
+            desktop_notify: Default::default(),
+            desktop_settings: Default::default(),
+            desktop_update: Default::default(),
             servers,
             server_ui,
             server_tab: 0,
@@ -1242,6 +1310,7 @@ impl ShellView {
         // Уход с экрана настроек сначала записывает псевдонимы, набранные
         // без отдельной фиксации (как закрытие диалога в egui, `flush`).
         if self.route == Route::Settings && route != Route::Settings {
+            self.desktop_settings_cancel_capture(cx);
             self.settings_flush_aliases(cx);
         }
         self.program_key = None;
@@ -1485,20 +1554,43 @@ impl ShellView {
 
     /// Закрытие палитры изнутри диалога (Esc, крестик, щелчок мимо): уход и
     /// возврат фокуса ведёт состояние диалога, вид только снимает показ.
-    fn cancel_palette(&mut self, cx: &mut Context<Self>) {
+    fn cancel_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_palette = false;
+        self.desktop_quick_finish(false, window, cx);
         cx.notify();
     }
 
     /// Подписи строк палитры сейчас (у консоли — по состоянию).
     fn palette_labels(&self) -> Vec<String> {
-        PALETTE_COMMANDS.iter().map(|command| palette_label(command, self.log_open)).collect()
+        PALETTE_COMMANDS
+            .iter()
+            .map(|command| palette_label(command, self.log_open))
+            .chain(self.items.iter().map(|item| {
+                let mut name = item.name.clone();
+                if !item.caption.is_empty() && item.caption != name {
+                    name.push_str(&format!(" · {}", item.caption));
+                }
+                if let Some(alias) =
+                    self.config.deck.aliases.get(&item.key).filter(|a| !a.is_empty() && **a != item.name)
+                {
+                    name.push_str(&format!(" · {alias}"));
+                }
+                name
+            }))
+            .collect()
     }
 
     /// Видимые строки палитры по текущему запросу поля.
     fn palette_visible_now(&self) -> Vec<usize> {
         let query = self.palette_text.borrow().clone();
-        palette_visible(&self.palette_labels(), &query)
+        launcher_results(
+            &self.palette_labels(),
+            &query,
+            self.config.quick.layout,
+            &self.items,
+            &self.looks,
+            &self.config.deck,
+        )
     }
 
     /// Выполнить действие строки палитры (палитра к этому моменту закрыта).
@@ -1522,9 +1614,29 @@ impl ShellView {
         let Some(&index) = visible.get(self.palette_sel.min(visible.len().saturating_sub(1))) else {
             return;
         };
-        let action = PALETTE_COMMANDS[index].action;
+        self.activate_result(index, window, cx);
+    }
+
+    fn activate_result(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.close_palette(window, cx);
-        self.run_palette_action(action, window, cx);
+        if let Some(command) = PALETTE_COMMANDS.get(index) {
+            self.desktop_quick_keep();
+            self.run_palette_action(command.action, window, cx);
+        } else {
+            let item = index - PALETTE_COMMANDS.len();
+            if self.opens_program_page(item) {
+                self.desktop_quick_keep();
+            }
+            self.item_primary(item, false, false, cx);
+            self.desktop_quick_finish(true, window, cx);
+        }
+    }
+
+    fn opens_program_page(&self, item: usize) -> bool {
+        use ds::MainAction::{Install, Journal, Nothing};
+        !self.live
+            || !self.can_edit()
+            || self.looks.get(item).is_none_or(|look| look.this || matches!(look.main, Install | Journal | Nothing))
     }
 
     /// Клавиши палитры поверх поля: стрелки двигают выбор, Enter активирует.
@@ -1583,11 +1695,12 @@ impl ShellView {
     }
 
     fn on_palette_key(&mut self, _: &ShellPalette, window: &mut Window, cx: &mut Context<Self>) {
-        if self.about_state.is_open() {
+        if self.any_dialog_open() && !self.palette_state.is_open() {
             return;
         }
         if self.palette_state.is_open() {
             self.close_palette(window, cx);
+            self.desktop_quick_finish(false, window, cx);
         } else {
             self.open_palette(window, cx);
         }
@@ -1707,6 +1820,12 @@ impl ShellView {
 
 impl Render for ShellView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.can_edit() && !self.desktop_tray.started {
+            self.desktop_tray_init(window, cx);
+            self.desktop_quick_init(window, cx);
+            self.desktop_notify_init(window, cx);
+            self.desktop_update_init(window, cx);
+        }
         if std::mem::take(&mut self.sync_appearance) {
             self.apply_language(window, cx);
             let palette = self.palette(window);
@@ -2042,7 +2161,15 @@ impl Render for ShellView {
         // закрывает диалог набора, стрелки и Enter ведёт корень (см. `palette_key`).
         if self.show_palette || self.palette_state.is_open() {
             let labels = self.palette_labels();
-            let visible = palette_visible(&labels, &self.palette_query);
+            let visible = launcher_results(
+                &labels,
+                &self.palette_query,
+                self.config.quick.layout,
+                &self.items,
+                &self.looks,
+                &self.config.deck,
+            );
+            self.focus_palette_rows.resize_with(visible.len(), || tab_stop_handle(cx));
             if !visible.is_empty() {
                 self.palette_sel = self.palette_sel.min(visible.len() - 1);
             }
@@ -2062,13 +2189,23 @@ impl Render for ShellView {
                     .overflow_y_scroll()
                     .track_scroll(&self.palette_scroll);
                 for (position, &index) in visible.iter().enumerate() {
+                    let program = index
+                        .checked_sub(PALETTE_COMMANDS.len())
+                        .and_then(|n| self.items.get(n))
+                        .map(|item| item.key.clone());
                     results = results.child(
                         ListRow::at(palette, ElementId::named_usize("shell-palette-row", index), labels[index].clone())
                             .selected(position == self.palette_sel)
-                            .focus(self.focus_palette_rows[index].clone())
+                            .focus(self.focus_palette_rows[position].clone())
                             .on_click(cx, move |this, window, cx| {
-                                this.palette_sel = position;
-                                this.activate_palette(window, cx);
+                                if let Some(key) = &program {
+                                    let Some(n) = this.items.iter().position(|item| &item.key == key) else {
+                                        return;
+                                    };
+                                    this.activate_result(PALETTE_COMMANDS.len() + n, window, cx);
+                                } else {
+                                    this.activate_result(index, window, cx);
+                                }
                             }),
                     );
                 }
@@ -2081,7 +2218,7 @@ impl Render for ShellView {
                     .focus_cycle([self.focus_palette_input.clone()])
                     .initial_focus(self.focus_palette_input.clone())
                     .child(body)
-                    .on_close(cx, |this, _window, cx| this.cancel_palette(cx)),
+                    .on_close(cx, |this, window, cx| this.cancel_palette(window, cx)),
             );
         }
 
@@ -2168,6 +2305,10 @@ fn main() {
     }
     anvil_core::i18n::set(config.common.language);
     let lang = config.common.language;
+    let start_hidden =
+        cli.tray && working.as_ref().is_some_and(|(profile, events)| profile.can_edit() && events.fresh());
+    let failed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let startup_failed = failed.clone();
     application().run(move |cx: &mut App| {
         KitFocus::install(cx);
         anvil_gpui::set_language(cx, lang_gpui(lang));
@@ -2184,49 +2325,91 @@ fn main() {
         ]);
         apply_system_motion(cx);
         let bounds = gpui::Bounds::centered(None, gpui::size(px(sizes::WINDOW_W), px(sizes::WINDOW_H)), cx);
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(gpui::TitlebarOptions {
-                    title: Some(anvil_core::i18n::t("Anvil — оболочка GPUI").into()),
-                    appears_transparent: false,
-                    traffic_light_position: None,
-                }),
-                window_min_size: Some(gpui::size(px(sizes::WINDOW_MIN_W), px(sizes::WINDOW_MIN_H))),
-                ..Default::default()
-            },
-            move |window, cx| {
-                let id = window.window_handle().window_id();
-                cx.on_window_closed(move |cx, closed| {
-                    if closed == id {
-                        cx.quit();
-                    }
-                })
-                .detach();
-                let weak_slot: WeakSlot = Rc::new(RefCell::new(None));
-                let entity = cx.new(|cx| {
-                    let mut view = ShellView::with(cx, config, inputs, load_error, snapshot, Rc::clone(&weak_slot));
-                    view.config_path = config_path;
-                    if let Some((profile, events)) = working {
-                        view.attach_working(profile, events, &cli, window, cx);
-                    }
-                    view.server_load();
-                    window.focus(&view.focus_launcher, cx);
-                    view
-                });
-                *weak_slot.borrow_mut() = Some(entity.downgrade());
-                entity
-            },
-        )
-        .detach_and_log_err(cx);
-        cx.activate(true);
+        let open = move |cx: &mut App| {
+            cx.open_window(
+                WindowOptions {
+                    show: !start_hidden,
+                    focus: !start_hidden,
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    titlebar: Some(gpui::TitlebarOptions {
+                        title: Some(anvil_core::i18n::t("Anvil — оболочка GPUI").into()),
+                        appears_transparent: false,
+                        traffic_light_position: None,
+                    }),
+                    window_min_size: Some(gpui::size(px(sizes::WINDOW_MIN_W), px(sizes::WINDOW_MIN_H))),
+                    ..Default::default()
+                },
+                move |window, cx| {
+                    let id = window.window_handle().window_id();
+                    cx.on_window_closed(move |cx, closed| {
+                        if closed == id {
+                            cx.quit();
+                        }
+                    })
+                    .detach();
+                    let weak_slot: WeakSlot = Rc::new(RefCell::new(None));
+                    let entity = cx.new(|cx| {
+                        let mut view = ShellView::with(cx, config, inputs, load_error, snapshot, Rc::clone(&weak_slot));
+                        view.config_path = config_path;
+                        if let Some((profile, events)) = working {
+                            view.attach_working(profile, events, &cli, window, cx);
+                        }
+                        view.server_load();
+                        window.focus(&view.focus_launcher, cx);
+                        if view.can_edit() {
+                            view.desktop_tray_init(window, cx);
+                            view.desktop_quick_init(window, cx);
+                            view.desktop_notify_init(window, cx);
+                            view.desktop_update_init(window, cx);
+                            if start_hidden && !view.desktop_hide(window, cx) {
+                                view.desktop_show(window, cx);
+                            }
+                        }
+                        view
+                    });
+                    *weak_slot.borrow_mut() = Some(entity.downgrade());
+                    entity
+                },
+            )
+        };
+        let opening = if cfg!(debug_assertions) && std::env::var_os("ANVIL_TEST_WINDOW_FAILURE").is_some() {
+            Task::ready(Err(std::io::Error::other("simulated window creation failure").into()))
+        } else {
+            open(cx)
+        };
+        cx.spawn(async move |cx| match opening.await {
+            Ok(_) if !start_hidden => cx.update(|cx| cx.activate(true)),
+            Ok(_) => {}
+            Err(error) => {
+                eprintln!("Failed to open Anvil window: {error}");
+                startup_failed.store(true, std::sync::atomic::Ordering::Release);
+                cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
     });
+    if failed.load(std::sync::atomic::Ordering::Acquire) {
+        std::process::exit(1);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use anvil_core::deck::numbered;
+
+    #[test]
+    fn launcher_searches_the_whole_deck_and_respects_keyboard_layout() {
+        let (config, inputs) = demo_populated();
+        let items = deck_items(&config, &inputs);
+        let offset = PALETTE_COMMANDS.len();
+        let mut labels = vec![String::new(); offset];
+        labels.extend(items.iter().map(|item| item.name.clone()));
+        let find = |query: &str, layout: bool| launcher_results(&labels, query, layout, &items, &[], &config.deck);
+        assert_eq!(find("", true)[0], offset);
+        assert_eq!(find("дфтеукт", true), vec![offset + 1, offset + 2]);
+        assert!(find("дфтеукт", false).is_empty());
+    }
 
     #[test]
     fn demo_populated_matches_core_semantics() {
@@ -2273,6 +2456,10 @@ mod tests {
         let b = parse_cli(&["--config=b.toml".into()]).unwrap();
         assert_eq!(b.mode, Mode::ReadOnly("b.toml".into()));
         assert!(parse_cli(&["--bogus".into()]).is_err());
+        assert!(parse_cli(&["--working=a.toml".into(), "--tray".into()]).unwrap().tray);
+        for mode in ["--demo", "--demo-empty", "--config=a.toml", "--tray"] {
+            assert!(parse_cli(&[mode.into(), "--tray".into()]).is_err());
+        }
         assert!(parse_cli(&["--working=b.toml".into(), "--demo-empty".into()]).is_err());
     }
 

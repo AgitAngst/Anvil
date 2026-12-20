@@ -82,8 +82,11 @@ pub(super) fn parse_click(raw: &str) -> Click {
 
 /// Показываемый запуском журнал: запрошенный по номеру, иначе последний из списка
 /// (список страницы уже свежими первыми и только этого предмета).
-pub(super) fn pick_run<'a>(runs: &'a [Run], wanted: Option<u64>) -> Option<&'a Run> {
-    wanted.and_then(|id| runs.iter().find(|r| r.id == id)).or_else(|| runs.first())
+pub(super) fn pick_run(runs: &[Run], wanted: Option<u64>) -> Option<&Run> {
+    match wanted {
+        Some(id) => runs.iter().find(|r| r.id == id),
+        None => runs.first(),
+    }
 }
 
 /// Заголовок и текст тоста о падении — как `crashed` в egui-оболочке.
@@ -162,6 +165,15 @@ impl ShellView {
             notifier.set_crash(self.config.notify_crash);
         }
         cx.notify();
+    }
+
+    pub(super) fn desktop_notify_hint(&self) {
+        if let Some(notifier) = &self.desktop_notify.notifier {
+            notifier.hint(
+                t("Anvil работает в трее").to_owned(),
+                t("Крестик прячет окно. Выход — в меню значка; запущенное продолжит работать.").to_owned(),
+            );
+        }
     }
 
     /// Задача Кузницы кончилась: долгая и окно не впереди — тост в Windows, щелчок — её журнал.
@@ -286,7 +298,7 @@ mod tests {
         let runs = [run(3, "demo"), run(2, "demo"), run(1, "demo")];
         assert_eq!(pick_run(&runs, Some(2)).map(|r| r.id), Some(2));
         assert_eq!(pick_run(&runs, None).map(|r| r.id), Some(3));
-        assert_eq!(pick_run(&runs, Some(99)).map(|r| r.id), Some(3));
+        assert!(pick_run(&runs, Some(99)).is_none());
     }
 
     #[test]

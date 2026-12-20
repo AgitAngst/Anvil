@@ -150,10 +150,11 @@ impl ShellView {
     /// Щелчок по уведомлению о задаче: проект задачи, вкладка заданий и журнал именно её.
     pub(super) fn desktop_notify_open_job(&mut self, id: JobId, cx: &mut Context<Self>) {
         self.forge_jobs_drain(cx);
-        if let Some(project) = self.forge_jobs.queue.job(id).map(|job| job.project.clone()) {
-            self.forge_project.tabs.insert(project.to_string_lossy().to_lowercase(), super::forge_project::Tab::Jobs);
-            self.forge_selection = Some(project);
-        }
+        let Some(project) = self.forge_jobs.queue.job(id).map(|job| job.project.clone()) else {
+            return;
+        };
+        self.forge_project.tabs.insert(project.to_string_lossy().to_lowercase(), super::forge_project::Tab::Jobs);
+        self.forge_selection = Some(project);
         self.forge_jobs.queue.select(id);
         self.forge_jobs.tab = 1;
         self.forge_jobs.log_tab = 0;

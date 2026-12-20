@@ -49,8 +49,8 @@ impl Notifier {
             identity,
             clicks: Mutex::new(None),
             sent: Mutex::new(VecDeque::new()),
-            send: Arc::new(|toast, identity, clicks| anvil_platform::notification::show(toast, identity, clicks)),
-            foreground: Arc::new(|| in_front()),
+            send: Arc::new(anvil_platform::notification::show),
+            foreground: Arc::new(in_front),
         }
     }
 
@@ -136,7 +136,12 @@ impl Notifier {
         if !dedup_key.is_empty() && !self.claim(dedup_key) {
             return true;
         }
-        self.show(Toast { title, body, launch, buttons: Vec::new() });
+        let buttons = if launch.starts_with("job:") {
+            vec![(crate::i18n::t("Журнал").to_owned(), launch.clone())]
+        } else {
+            Vec::new()
+        };
+        self.show(Toast { title, body, launch, buttons });
         true
     }
 
@@ -220,6 +225,7 @@ mod tests {
         let seen = wait_for(&records, 1);
         assert_eq!(seen.len(), 1);
         assert_eq!(seen[0].2, "job:7");
+        assert_eq!(seen[0].3[0].1, "job:7");
     }
 
     #[test]

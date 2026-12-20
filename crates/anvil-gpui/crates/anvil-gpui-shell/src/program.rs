@@ -50,6 +50,9 @@ fn outcome(run: &Run) -> (String, Option<Tone>) {
 
 /// Источник запуска одной строкой: «сборка deadbeef», «установлена 0.4.0».
 fn run_chip(run: &Run) -> String {
+    if run.source.trim().is_empty() {
+        return format!("#{}", run.id);
+    }
     match run.source.split_once(' ') {
         Some((word, rest)) => {
             let word = anvil_core::i18n::source_word(word);

@@ -2,7 +2,7 @@
 //! (`anvil_platform::hotkey`), открытие палитры в том же окне и возврат
 //! прежнего состояния окна после неё.
 //!
-//! Точка подключения (оркестратор, `main.rs`):
+//! Подключение к `ShellView`:
 //! - поле `desktop_quick: desktop_quick::State` в `ShellView`;
 //! - один раз после `attach_working` (только `--working` и `can_edit()`):
 //!   `desktop_quick_init(window, cx)`;
@@ -124,9 +124,9 @@ impl State {
         if let Some(hotkey) = &self.hotkey {
             while hotkey.pressed.try_recv().is_ok() {}
         }
-        self.task = Some(cx.spawn_in(window, async move |_, cx| {
+        self.task = Some(cx.spawn_in(window, async move |this, cx| {
             while rx.recv().await.is_ok() {
-                if cx.update(|window, cx| ShellView::desktop_quick_poll(window, cx)).is_err() {
+                if this.update_in(cx, |view, window, cx| view.desktop_quick_poll(window, cx)).is_err() {
                     break;
                 }
             }
@@ -135,6 +135,10 @@ impl State {
 }
 
 impl ShellView {
+    /// Команда открывает страницу или диалог в самом Anvil.
+    pub(super) fn desktop_quick_keep(&mut self) {
+        self.desktop_quick.session = None;
+    }
     /// Регистрация сочетания. Один раз после `attach_working`; в демо,
     /// `--config` и заблокированном профиле системных действий нет.
     pub(super) fn desktop_quick_init(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -142,7 +146,9 @@ impl ShellView {
             return;
         }
         let combo = desired_combo(&self.config.quick.hotkey);
-        self.desktop_quick.spawn_hotkey(combo);
+        if self.desktop_quick.hotkey.is_none() {
+            self.desktop_quick.spawn_hotkey(combo);
+        }
         self.desktop_quick.ensure_listener(window, cx);
     }
 
@@ -150,8 +156,8 @@ impl ShellView {
     /// профиля ещё не было (например, `F5` снял блокировку записи), поток
     /// запускается здесь, а задачу окна поднимет init/open с `window`.
     pub(super) fn desktop_quick_sync(&mut self, cx: &mut Context<Self>) {
-        if !self.can_edit() {
-            // Рабочего профиля нет или запись заблокирована: сочетание не
+        if !self.can_edit() || self.desktop_settings.recording {
+            // Профиль заблокирован или идёт запись сочетания: регистрацию не
             // держим. В демо/`--config` потока и так нет — тихий выход.
             if self.desktop_quick.applied.is_some()
                 && let Some(hotkey) = &self.desktop_quick.hotkey
@@ -195,12 +201,12 @@ impl ShellView {
     /// вызов при уже открытом быстром запуске — отмена (как повтор
     /// сочетания в egui-оболочке).
     pub(super) fn desktop_quick_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.desktop_quick.is_active() {
+        if self.desktop_quick_active() {
             self.close_palette(window, cx);
             self.desktop_quick_finish(false, window, cx);
             return;
         }
-        if self.palette_state.is_open() {
+        if self.any_dialog_open() {
             // Обычная палитра уже открыта (Ctrl+K): просто показать окно.
             if self.desktop_hidden() {
                 self.desktop_show(window, cx);

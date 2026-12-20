@@ -2,14 +2,18 @@
 use super::{Cli, Config, Context, Path, PathBuf, Profile, ShellView, Task, Tone, Window};
 use anvil_core::{Lang, ThemeChoice, profile};
 
-pub(super) struct Events(async_channel::Receiver<()>);
+pub(super) struct Events(async_channel::Receiver<()>, bool);
 
 impl Events {
+    pub(super) fn fresh(&self) -> bool {
+        self.1
+    }
     pub(super) fn claim(path: &Path) -> Result<Option<Self>, String> {
         if !cfg!(windows) {
             return Err("working profiles require Windows".into());
         }
-        if profile::claim_anvil_profile(path)? == anvil_platform::InstanceClaim::Taken {
+        let claim = profile::claim_anvil_profile(path)?;
+        if claim == anvil_platform::InstanceClaim::Taken {
             return Ok(None);
         }
         // Одного ожидающего запроса на активацию достаточно.
@@ -20,7 +24,7 @@ impl Events {
                 true
             }
         });
-        Ok(Some(Self(rx)))
+        Ok(Some(Self(rx, claim == anvil_platform::InstanceClaim::Fresh)))
     }
 }
 
@@ -65,15 +69,9 @@ impl ShellView {
         cx: &mut Context<Self>,
     ) {
         let super::Mode::Working(path) = &cli.mode else { unreachable!() };
-        let activation = cx.spawn_in(window, async move |_, cx| {
+        let activation = cx.spawn_in(window, async move |this, cx| {
             while events.0.recv().await.is_ok() {
-                if cx
-                    .update(|window, cx| {
-                        cx.activate(true);
-                        window.activate_window();
-                    })
-                    .is_err()
-                {
+                if this.update_in(cx, |view, window, cx| view.desktop_show(window, cx)).is_err() {
                     break;
                 }
             }
@@ -108,15 +106,18 @@ impl ShellView {
         if let Err(error) = work.profile.save(&next) {
             self.config = work.display_config();
             self.load_error = work.profile.error().map(str::to_owned);
+            self.desktop_sync(cx);
             self.push_toast(format!("{}: {error}", anvil_core::i18n::t("Настройки не сохранены")), Tone::Danger, cx);
             return false;
         }
         anvil_core::runs::set_force_after(self.config.runs.force_after);
+        self.desktop_sync(cx);
         cx.notify();
         true
     }
 
     pub(super) fn reload_working(&mut self, cx: &mut Context<Self>) {
+        self.desktop_settings.recording = false;
         let Some(work) = &mut self.working else { return };
         work.profile = Profile::load(work.path.clone());
         self.load_error = work.profile.error().map(str::to_owned);
@@ -127,10 +128,12 @@ impl ShellView {
                 Tone::Danger,
                 cx,
             );
+            self.desktop_sync(cx);
             return;
         }
         self.config = work.display_config();
         let path = work.path.clone();
+        self.desktop_sync(cx);
         self.server_load();
         self.start_activity(&path, cx);
         self.settings_alias_fields.clear();
@@ -138,6 +141,13 @@ impl ShellView {
         self.sync_appearance = true;
         self.scan_working(cx);
         cx.notify();
+    }
+
+    fn desktop_sync(&mut self, cx: &mut Context<Self>) {
+        self.desktop_tray_sync(cx);
+        self.desktop_quick_sync(cx);
+        self.desktop_notify_sync(cx);
+        self.desktop_update_sync(cx);
     }
 
     fn scan_working(&mut self, cx: &mut Context<Self>) {

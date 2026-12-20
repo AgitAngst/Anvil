@@ -1,5 +1,25 @@
 # Changelog
 
+## Anvil 1.9.0 — Unreleased
+
+- Added Windows tray support to the experimental GPUI shell. `--working PATH
+  --tray` starts hidden only for a new writable session. A missing tray icon
+  leaves a visible window. Reopening the profile activates the existing owner.
+- Connected close-to-tray, explicit exit, running programs, pinned items,
+  service logs and stop requests to the Windows tray menu.
+- Unified quick launch and Ctrl+K. Search includes program names, aliases and
+  commands, with optional English/Russian keyboard layout correction. Cancelling
+  restores focus or returns the window to the tray.
+- Added shortcut capture, cancellation, clearing and registration feedback.
+  Recording a shortcut leaves the saved binding intact until confirmation.
+- Shared notification delivery between shells. GPUI routes job and crash
+  notifications to the corresponding log by ID and suppresses duplicates.
+- Added automatic and manual release checks. Installation of the standard
+  egui package over the GPUI executable is disabled. Window creation errors
+  now terminate the process so the profile can be reopened.
+- The standard executable remains on egui. Windows sign-in startup stays
+  outside the GPUI migration checks for now.
+
 ## Anvil 1.8.0 — Unreleased
 
 - Connected the experimental GPUI Servers page to the same server engine as

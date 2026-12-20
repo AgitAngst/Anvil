@@ -303,8 +303,12 @@ impl Updater {
 
     /// Запустить новую версию. Окно текущей программа закрывает сама, сразу после этого вызова.
     pub fn restart(&self) -> Result<(), String> {
+        self.restart_with(install::restart)
+    }
+
+    fn restart_with(&self, launch: impl FnOnce(&std::path::Path) -> Result<(), String>) -> Result<(), String> {
         let result = match self.state() {
-            State::Ready { exe, .. } => install::restart(&exe),
+            State::Ready { exe, .. } => launch(&exe),
             _ => Err("nothing to restart into".into()),
         };
         if result.is_ok() {
@@ -343,6 +347,30 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpListener;
+
+    #[test]
+    fn restart_only_hands_off_after_successful_launch() {
+        let updater = updater("http://127.0.0.1:1", "1.0.0");
+        assert!(updater.restart_with(|_| panic!("not ready")).is_err());
+        let update = releases::from_tag(
+            "sample",
+            "https://example.invalid",
+            "sample/app",
+            "v2.0.0",
+            Version::parse("2.0.0").unwrap(),
+        );
+        let exe = std::path::PathBuf::from("sample-gpui.exe");
+        updater.set(State::Ready { update, exe: exe.clone() });
+        assert!(updater.restart_with(|_| Err("launch failed".into())).is_err());
+        assert!(!updater.restarting());
+        updater
+            .restart_with(|path| {
+                assert_eq!(path, exe);
+                Ok(())
+            })
+            .unwrap();
+        assert!(updater.restarting());
+    }
 
     #[test]
     fn tag_from_redirect() {
