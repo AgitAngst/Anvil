@@ -1,5 +1,14 @@
 # Changelog
 
+## Anvil 1.6.0 — Unreleased
+
+- The experimental GPUI Deck now reads running processes, local installations, versions and recent runs in Windows working sessions. Demo and file-preview modes cannot control processes.
+- Search the virtualized list, navigate with arrows, open an item with Alt+Enter, run with Enter, build from source with Ctrl+Enter or jump to the Forge with Shift+Enter. The row menu manages profiles, pins, ordering and hidden items.
+- The item page shows instances, recent exits, logs and installed versions. Retry a crashed profile, switch to an instance or request a stop. Force stop requires a separate confirmation and process identity check.
+- Both shells share the run history format and installation reader. Periodic inspection skips installer cleanup and reuses Cargo target paths from the project scan.
+- Fixed duplicate rollback of roots and pinned items when saving a working profile fails.
+- The default shell remains egui. GPUI does not yet cover store installation, Godot export from source or Unity launch.
+
 ## Anvil 1.5.0 — Unreleased
 
 - Introduced `anvil-platform` 0.1.0, a shared Rust crate for desktop integrations with no GUI dependencies.
