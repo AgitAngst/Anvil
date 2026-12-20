@@ -813,6 +813,10 @@ impl ShellView {
             t("Оценка по длительности прогонов, округлённой вверх до минуты; Windows у GitHub считается за две, здесь — за одну."),
         ));
 
+        page
+    }
+
+    pub(super) fn resources_overlay(&mut self, mut page: Div, palette: Palette, cx: &mut Context<Self>) -> Div {
         // Подтверждение очистки — тот же диалог, что у остановки на
         // странице программы; цель — проект и папка из снимка.
         if self.forge_resources.dlg.is_open()

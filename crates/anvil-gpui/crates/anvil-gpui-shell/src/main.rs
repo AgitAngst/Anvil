@@ -1973,8 +1973,10 @@ impl Render for ShellView {
             .child(status);
 
         // Тосты — слоем до диалогов: стопка не перекрывает модальные окна.
-        root = self.stop_overlay(root, palette, cx);
         root = root.child(self.toasts.layer(palette, lang));
+        root = self.stop_overlay(root, palette, cx);
+        root = self.fleet_overlay(root, palette, cx);
+        root = self.resources_overlay(root, palette, cx);
 
         // Меню ⚙: подложка только пока меню открыто (иначе перехватывала бы
         // щелчки), панель — пока видимо, включая уход.

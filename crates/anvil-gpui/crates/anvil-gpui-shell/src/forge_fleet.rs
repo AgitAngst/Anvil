@@ -304,11 +304,10 @@ impl ShellView {
     }
 
     /// Экран «Парк серверов» Кузницы (маршрут `ForgeFleet` подключает каркас).
-    pub(super) fn forge_fleet(&mut self, palette: Palette, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    pub(super) fn forge_fleet(&mut self, palette: Palette, _window: &mut Window, cx: &mut Context<Self>) -> Div {
         self.forge_fleet.ensure_guards(cx);
         let editable = self.can_edit();
         let entries = self.fleet_entries();
-        let lang = self.lang();
 
         let mut page = Self::page_base(palette).text_color(super::col(palette.text));
         // Шапка: заголовок, крутилка проверки и действия.
@@ -443,7 +442,12 @@ impl ShellView {
             }
             body = body.child(div().h(px(12.0)));
         }
-        page = page.child(body);
+        page.child(body)
+    }
+
+    pub(super) fn fleet_overlay(&mut self, mut page: Div, palette: Palette, cx: &mut Context<Self>) -> Div {
+        let lang = self.lang();
+        let editable = self.can_edit();
 
         // Форма записи: поля те же, что в egui; «Добавить» активна только при
         // валидных данных (имя свободно, проба разобрана или пуста).
@@ -592,7 +596,6 @@ impl ShellView {
             );
         }
 
-        let _ = window;
         page
     }
 }
