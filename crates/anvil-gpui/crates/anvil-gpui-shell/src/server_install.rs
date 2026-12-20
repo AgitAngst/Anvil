@@ -99,7 +99,7 @@ impl State {
                             _ => String::new(),
                         },
                     );
-                texts.insert(field.key.clone(), value);
+                texts.insert(format!("form:{}", field.key), value);
             }
         }
         // Сущности полей подписей прежнего манифеста не несут — пересоздать.
@@ -124,7 +124,7 @@ impl State {
 
 /// Значения формы из текстов мастера: всё, кроме имени экземпляра.
 fn server_install_form(texts: &HashMap<String, String>) -> BTreeMap<String, String> {
-    texts.iter().filter(|(key, _)| key.as_str() != "instance").map(|(k, v)| (k.clone(), v.clone())).collect()
+    texts.iter().filter_map(|(k, v)| k.strip_prefix("form:").map(|key| (key.to_owned(), v.clone()))).collect()
 }
 
 /// Проверка формы перед запуском — та же, что у egui и ядра: значения по
@@ -248,6 +248,7 @@ impl ShellView {
         label: &str,
         placeholder: &str,
         mono: bool,
+        password: bool,
     ) -> Entity<TextInput> {
         if let Some(field) = self.server_install.fields.get(key) {
             return field.clone();
@@ -263,6 +264,7 @@ impl ShellView {
                 .element_id(ElementId::from(format!("shell-server-install-field-{key_owned}")))
                 .placeholder(placeholder.to_owned())
                 .mono(mono)
+                .password(password)
                 .value(initial)
                 .clearable(false)
                 .disabled(disabled)
@@ -383,10 +385,10 @@ impl ShellView {
         let mut row = div().flex().flex_col().gap(px(sizes::GAP_Y));
         match field.kind {
             FieldKind::Bool => {
-                let value = self.server_install.server_install_text(&field.key);
+                let value = self.server_install.server_install_text(&format!("form:{}", field.key));
                 let on = matches!(value.trim().to_ascii_lowercase().as_str(), "true" | "on" | "yes" | "1");
                 let focus = self.server_install.server_install_focus(cx, &format!("switch-{}", field.key));
-                let key = field.key.clone();
+                let key = format!("form:{}", field.key);
                 row = row.child(
                     Switch::at(
                         palette,
@@ -414,7 +416,7 @@ impl ShellView {
             }
             FieldKind::Choice => {
                 row = row.child(SectionLabel::decorative(palette, field.label.clone()));
-                let current = self.server_install.server_install_text(&field.key);
+                let current = self.server_install.server_install_text(&format!("form:{}", field.key));
                 let mut options_row = div().flex().flex_row().flex_wrap().gap(px(sizes::GAP_X));
                 for (index, option) in field.options.iter().enumerate() {
                     let focus = self.server_install.server_install_focus(cx, &format!("choice-{}-{index}", field.key));
@@ -425,7 +427,7 @@ impl ShellView {
                     } else {
                         Button::secondary_at(palette, id, option.clone())
                     };
-                    let key = field.key.clone();
+                    let key = format!("form:{}", field.key);
                     let chosen = option.clone();
                     options_row = options_row.child(button.disabled(!editable).focus(focus.clone()).on_click(
                         cx,
@@ -448,9 +450,17 @@ impl ShellView {
                 let placeholder =
                     if kind == FieldKind::Password { String::new() } else { field.default.clone().unwrap_or_default() };
                 let mono = matches!(kind, FieldKind::Number | FieldKind::Port);
-                let entity = self.server_install_field(palette, cx, &field.key, &field.label, &placeholder, mono);
+                let entity = self.server_install_field(
+                    palette,
+                    cx,
+                    &format!("form:{}", field.key),
+                    &field.label,
+                    &placeholder,
+                    mono,
+                    kind == FieldKind::Password,
+                );
                 row = row.child(entity);
-                focuses.push(self.server_install.server_install_focus(cx, &format!("field-{}", field.key)));
+                focuses.push(self.server_install.server_install_focus(cx, &format!("field-form:{}", field.key)));
             }
         }
         (row, focuses)
@@ -464,6 +474,9 @@ impl ShellView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        if !self.server_install_open() {
+            return root;
+        }
         let lang = self.lang();
         let editable = self.can_edit();
         self.server_install.server_install_ensure_guard(cx);
@@ -499,6 +512,7 @@ impl ShellView {
                         "instance",
                         t("Имя экземпляра"),
                         t("основной — оставьте пустым"),
+                        false,
                         false,
                     );
                     form = form.child(entity);
@@ -656,16 +670,19 @@ arg = "--mode {value}"
         let mut state = State::default();
         state.server_install_seed(Some(&manifest), &form(&[("port", "9002"), ("token", "s3cr3t")]), "family");
         assert_eq!(state.server_install_text("instance"), "family");
-        assert_eq!(state.server_install_text("port"), "9002");
-        assert_eq!(state.server_install_text("token"), "s3cr3t");
-        assert_eq!(state.server_install_text("tls"), "true");
-        assert_eq!(state.server_install_text("mode"), "safe");
-        assert_eq!(state.server_install_text("port2"), "");
+        assert_eq!(state.server_install_text("form:port"), "9002");
+        assert_eq!(state.server_install_text("form:token"), "s3cr3t");
+        assert_eq!(state.server_install_text("form:tls"), "true");
+        assert_eq!(state.server_install_text("form:mode"), "safe");
+        assert_eq!(state.server_install_text("form:port2"), "");
+        state.texts.borrow_mut().insert("form:instance".into(), "separate".into());
+        assert_eq!(server_install_form(&state.texts.borrow())["instance"], "separate");
+        assert_eq!(state.server_install_text("instance"), "family");
         // Секреты не переживают закрытия мастера.
         state.machine = Some(Machine::default());
         state.module = Some("example".into());
         state.server_install_clear();
-        assert!(state.server_install_text("token").is_empty());
+        assert!(state.server_install_text("form:token").is_empty());
         assert!(state.machine.is_none() && state.module.is_none());
     }
 

@@ -17,6 +17,13 @@ mod forge_store;
 mod forge_work;
 mod live;
 mod profile;
+mod server_actions;
+mod server_console;
+mod server_install;
+mod server_machines;
+mod server_overview;
+mod server_prompts;
+mod servers;
 mod working;
 use profile::{Mode, Profile};
 use working::Working;
@@ -761,6 +768,15 @@ struct ShellView {
     forge_release: forge_release::State,
     forge_store: forge_store::State,
     forge_fleet: forge_fleet::State,
+    servers: anvil_core::servers::State,
+    server_ui: servers::Ui,
+    server_tab: usize,
+    server_actions: server_actions::State,
+    server_console: server_console::State,
+    server_install: server_install::State,
+    server_machines: server_machines::State,
+    server_overview: server_overview::State,
+    server_prompts: server_prompts::State,
     forge_special: forge_special::State,
     log_open: bool,
     toasts: Toasts,
@@ -851,7 +867,6 @@ struct ShellView {
     focus_build_jobs: Vec<FocusHandle>,
     focus_guard_enabled: FocusHandle,
     focus_guard_block: FocusHandle,
-    focus_show_hidden_modules: FocusHandle,
     focus_add_root: FocusHandle,
     settings_token_field: Entity<TextInput>,
     settings_dyn_focus: HashMap<String, FocusHandle>,
@@ -894,6 +909,7 @@ impl ShellView {
         weak_slot: WeakSlot,
     ) -> Self {
         anvil_core::i18n::set(config.common.language);
+        let (servers, server_ui) = Self::server_init(cx);
         let items = deck_items(&config, &inputs);
         let looks = deck_looks(&config, &items, &snapshot, anvil_core::i18n::now());
         // Пустой Пульт в egui «Недавно» не показывает (empty раньше recent) — так же здесь.
@@ -1003,6 +1019,15 @@ impl ShellView {
             forge_release: Default::default(),
             forge_store: Default::default(),
             forge_fleet: Default::default(),
+            servers,
+            server_ui,
+            server_tab: 0,
+            server_actions: Default::default(),
+            server_console: Default::default(),
+            server_install: Default::default(),
+            server_machines: Default::default(),
+            server_overview: Default::default(),
+            server_prompts: Default::default(),
             forge_special: Default::default(),
             log_open: false,
             toasts: Toasts::new(),
@@ -1076,7 +1101,6 @@ impl ShellView {
             focus_build_jobs: (0..4).map(|_| tab_stop_handle(cx)).collect(),
             focus_guard_enabled: tab_stop_handle(cx),
             focus_guard_block: tab_stop_handle(cx),
-            focus_show_hidden_modules: tab_stop_handle(cx),
             focus_add_root: tab_stop_handle(cx),
             settings_token_field,
             settings_dyn_focus: HashMap::new(),
@@ -1205,6 +1229,11 @@ impl ShellView {
             || self.forge_resources.dlg.is_open()
             || self.forge_fleet.ask_state.is_open()
             || self.forge_fleet.form_state.is_open()
+            || self.server_machines_open()
+            || self.server_install_open()
+            || self.server_prompts_open()
+            || self.server_actions_open()
+            || self.server_console_open()
     }
 
     /// Перейти на маршрут: режим сегментов шапки следует маршруту, кроме
@@ -1256,6 +1285,10 @@ impl ShellView {
     /// В режиме чтения заново получить данные вне потока окна. Пока идёт
     /// запрос, второй F5 не запускает ещё один обход тех же каталогов.
     fn refresh_all(&mut self, cx: &mut Context<Self>) {
+        if self.servers.any_busy() || self.servers.prompt.is_some() || self.servers.reopen.is_some() {
+            self.push_toast(anvil_core::i18n::t("Подождите: на машине идёт работа.").into(), Tone::Warning, cx);
+            return;
+        }
         if self.working.is_some() {
             self.reload_working(cx);
             return;
@@ -1289,6 +1322,7 @@ impl ShellView {
                 config.common.theme = this.config.common.theme;
                 this.config = config;
                 this.inputs = inputs;
+                this.server_load();
                 this.refresh_deck(cx);
             });
         }));
@@ -1665,12 +1699,7 @@ impl ShellView {
             Route::ForgeResources => self.forge_resources(palette, window, cx),
             Route::ForgeFleet => self.forge_fleet(palette, window, cx),
             Route::ForgeStore => self.forge_store(palette, window, cx),
-            Route::ForgeServers => {
-                Self::page_base(palette).child(Title::decorative(palette, self.route.name())).child(Note::decorative(
-                    palette,
-                    anvil_core::i18n::t("Управление серверами пока доступно в основной версии Anvil."),
-                ))
-            }
+            Route::ForgeServers => self.server_page(palette, window, cx),
             Route::Settings => self.settings_content(palette, window, cx),
         }
     }
@@ -1977,6 +2006,7 @@ impl Render for ShellView {
         root = self.stop_overlay(root, palette, cx);
         root = self.fleet_overlay(root, palette, cx);
         root = self.resources_overlay(root, palette, cx);
+        root = self.server_overlays(root, palette, window, cx);
 
         // Меню ⚙: подложка только пока меню открыто (иначе перехватывала бы
         // щелчки), панель — пока видимо, включая уход.
@@ -2180,6 +2210,7 @@ fn main() {
                     if let Some((profile, events)) = working {
                         view.attach_working(profile, events, &cli, window, cx);
                     }
+                    view.server_load();
                     window.focus(&view.focus_launcher, cx);
                     view
                 });
@@ -2384,7 +2415,7 @@ mod tests {
             "Не удалось прочитать настройки",
             "данные только для чтения: запуск и сохранение отключены",
             "запущено",
-            "Управление серверами пока доступно в основной версии Anvil.",
+            "Машины",
             "Шапка окна",
             "Разделы Anvil",
             "Пульт / Кузница",

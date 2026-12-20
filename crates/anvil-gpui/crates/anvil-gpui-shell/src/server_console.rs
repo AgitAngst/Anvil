@@ -180,7 +180,7 @@ impl ShellView {
     /// Подтверждено владельцем: перепроверить цель и запустить через
     /// `server_start` — единственный путь. Поле очищается только при старте,
     /// как очищалось в egui после подтверждения.
-    fn server_console_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn server_console_confirm(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let Some(ask) = self.server_console.take_ask() else { return };
         let selected = self.server_machine().map(|m| m.id);
         let exists = self.config.servers.iter().any(|m| m.id == ask.machine);
@@ -191,9 +191,7 @@ impl ShellView {
         }
         if self.server_start(&ask.machine, Job::Console { command: ask.command }, cx) {
             self.server_console.command_text.borrow_mut().clear();
-            if let Some(field) = self.server_console.command_field.clone() {
-                field.update(cx, |field, cx| field.set_value("", window, cx));
-            }
+            self.server_console.command_field = None;
             cx.notify();
         } else {
             self.push_toast(t("Подождите: на машине идёт работа.").to_owned(), Tone::Warning, cx);
@@ -204,7 +202,7 @@ impl ShellView {
     /// в буфер уходит только `server_console_copy_text`, сырых строк — никогда.
     fn server_console_copy(&mut self, text: String, toast: &'static str, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
-        self.push_toast(t(toast).to_owned(), Tone::Success, cx);
+        self.push_toast(toast.to_owned(), Tone::Success, cx);
     }
 
     /// Строки вывода в прокручиваемой рамке: каждая — моноширинная, смаскированная.
@@ -221,7 +219,8 @@ impl ShellView {
     pub(super) fn server_console(&mut self, palette: Palette, window: &mut Window, cx: &mut Context<Self>) -> Div {
         self.server_console.ensure_guard(cx);
         // Enter в поле: флаг поднят обработчиком поля — теперь, когда есть окно вида.
-        if std::mem::take(&mut *self.server_console.command_submit.borrow_mut()) {
+        let submit = std::mem::take(&mut *self.server_console.command_submit.borrow_mut());
+        if submit {
             self.server_console_ask_open(window, cx);
         }
         let editable = self.can_edit();
@@ -258,7 +257,7 @@ impl ShellView {
                 .disabled(lines.is_empty())
                 .focus(copy_focus)
                 .on_click(cx, move |this, _window, cx| {
-                    this.server_console_copy(copy_text.clone(), "Вывод консоли скопирован", cx);
+                    this.server_console_copy(copy_text.clone(), t("Вывод консоли скопирован"), cx);
                 }),
         );
         page = page.child(row);
@@ -322,7 +321,7 @@ impl ShellView {
                 .disabled(lines.is_empty())
                 .focus(copy_focus)
                 .on_click(cx, move |this, _window, cx| {
-                    this.server_console_copy(copy_text.clone(), "Журнал скопирован", cx);
+                    this.server_console_copy(copy_text.clone(), t("Журнал скопирован"), cx);
                 }),
         );
         page = page.child(row);
@@ -379,7 +378,7 @@ impl ShellView {
                 .disabled(lines.is_empty())
                 .focus(copy_focus)
                 .on_click(cx, move |this, _window, cx| {
-                    this.server_console_copy(copy_text.clone(), "Ход работы скопирован", cx);
+                    this.server_console_copy(copy_text.clone(), t("Ход работы скопирован"), cx);
                 }),
         );
         page = page.child(header);
@@ -526,7 +525,7 @@ mod tests {
     #[test]
     fn copied_text_never_carries_a_secret() {
         let fake = "demo-secret-value-1234";
-        let lines = vec![
+        let lines = [
             format!("$ echo token={fake}"),
             format!("Authorization: Bearer {fake}"),
             "обычная строка вывода".to_owned(),

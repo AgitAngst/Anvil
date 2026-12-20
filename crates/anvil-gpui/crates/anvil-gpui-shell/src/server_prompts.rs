@@ -386,8 +386,7 @@ mod tests {
     fn cancel_drops_the_job() {
         // Отмена любого выхода диалога выбрасывает вопрос целиком: задачу
         // внутри некому стартовать, отпечатка некому записать.
-        let mut state = State::default();
-        state.prompt = Some(trust_prompt());
+        let mut state = State { prompt: Some(trust_prompt()), ..Default::default() };
         state.cancel();
         assert!(state.prompt.is_none());
     }

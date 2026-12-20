@@ -860,6 +860,18 @@ Windows не отдала сведения о дисках (для части д
 Укажите файл закрытого ключа.	Choose the private key file.
 Linux-машины по SSH: Anvil ставит на них серверы ваших программ, обновляет их и показывает журнал. Только проверка порта и ваши команды — в «Парке серверов».	Linux machines over SSH: Anvil installs your programs' servers on them, updates them and shows their log. Port checks and your own commands stay in the Server fleet.
 Машины	Machines
+Журнал (последние 100 строк)	Log (last 100 lines)
+Внешний адрес (IP или имя), если сервер не определит его сам	Public address (IP or hostname) if automatic detection fails
+Сохранённый секрет действует только для прежнего подключения.	The saved secret applies only to the original connection.
+Вывод консоли скопирован	Console output copied
+Журнал скопирован	Log copied
+Машина изменилась: команду не выполнил	The machine changed: the command was not run
+Порт	Port
+уже занят на этой машине.	already in use on this machine.
+уже занят основным экземпляром	already in use by the main instance
+уже занят экземпляром	already in use by instance
+указан в форме дважды	given twice in the form
+Установка сервера	Server installation
 Новый сервер…	New server…
 Машин пока нет. Добавьте адрес, логин и способ входа.	No machines yet. Add an address, a login and a way to sign in.
 Машина не выбрана	No machine selected
@@ -970,7 +982,7 @@ Anvil — оболочка GPUI	Anvil — GPUI shell
 Не удалось прочитать настройки	Could not read settings
 данные только для чтения: запуск и сохранение отключены	read-only data: launching and saving are off
 запущено	running
-Управление серверами пока доступно в основной версии Anvil.	Server management is currently available in the main version of Anvil.
+Для подключения откройте рабочий профиль.	Open a working profile to connect.
 Шапка окна	Window header
 Разделы Anvil	Anvil sections
 Пульт / Кузница	Deck / Forge
@@ -999,7 +1011,6 @@ Anvil — оболочка GPUI	Anvil — GPUI shell
 Открыть файл слов и перечитать правила оболочка GPUI пока не умеет: это действие egui-версии.	The GPUI shell cannot open the words file or re-check the rules yet: that is an egui-version action.
 Токен: github_pat_…	Token: github_pat_…
 Токен хранится в хранилище ключей Windows. Оболочка GPUI его пока не подключает: ввести и сохранить токен можно в egui-версии (Настройки → Кузница).	The token is stored in the Windows credential store. The GPUI shell does not wire it up yet: enter and save the token in the egui version (Settings → Forge).
-Папка модулей, её открытие и перезагрузка появятся с экраном «Серверы» (задача 8.x).	The modules folder, opening it and reloading appear with the Servers screen (task 8.x).
 Повторить запуск	Retry launch
 Поиск программ	Search programs
 Очистить поиск	Clear search

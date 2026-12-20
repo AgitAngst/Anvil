@@ -1,5 +1,20 @@
 # Changelog
 
+## Anvil 1.8.0 — Unreleased
+
+- Connected the experimental GPUI Servers page to the same server engine as
+  the default egui application. Both shells share module discovery, SSH host
+  verification, deployment checks, progress events and per-machine logs.
+- Added machine selection, SSH sign-in forms, cached module status, instance
+  selection, maintenance controls, journal and console views. Opening the
+  page never initiates an SSH connection.
+- Added manifest-driven deployment forms, port conflict recovery and explicit
+  prompts for changed host keys and downloads without a checksum. GPUI runs
+  one server job at a time and requires a writable working profile.
+- Isolated credentials and cached data when the connection target changes.
+  Redacted command echoes and failure details, and excluded form values from
+  debug output. Demo machines are fictional and cannot connect.
+
 ## Anvil 1.7.0 — Unreleased
 
 - The experimental GPUI Forge lists visible projects independently of Deck entries. Libraries can be opened directly. The overview offers filters, Git status and an explicit GitHub refresh.

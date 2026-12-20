@@ -7,6 +7,8 @@ license = "MIT"
 publish = false
 
 [dependencies]
+anvil-servers = { path = "../anvil-servers" }
+tokio.workspace = true
 anvil-update = { path = "../anvil-update", default-features = false }
 toml_edit = "0.25.15"
 semver = "1"

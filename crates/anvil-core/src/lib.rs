@@ -25,6 +25,7 @@ pub mod release;
 pub mod resources;
 pub mod runs;
 pub mod sections;
+pub mod servers;
 pub mod session;
 pub mod source;
 pub mod sources;

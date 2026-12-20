@@ -1,7 +1,7 @@
 //! Записи машин серверов (`[[servers]]` в `anvil.toml`) как данные.
 //!
-//! Без `tone()` (результат — egui-`Tone` набора) и без `Seen::from_status`
-//! (`anvil-servers::status`) — оба остаются в egui-крейте адаптерами.
+//! Преобразование статуса и выбор цвета состояния общие для обеих оболочек:
+//! см. `crate::servers::{seen_from_status, machine_tone}`.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;

@@ -9,14 +9,11 @@
 //! `save_settings`; при отказе прежний список машин возвращается целиком.
 //! Пароль и ключевая фраза живут только в полях формы и в момент сохранения
 //! уходят в хранилище учётных данных (`anvil_servers`), в настройки и в
-//! журналы они не попадают; пустой секрет при изменении — «не менять»
-//! (как в egui), вход через ssh-agent стирает прежний секрет. Смена адреса
-//! или порта при изменении сбрасывает подтверждённый отпечаток ключа машины:
-//! другая цель — доверие подтверждается заново, а модули, архитектура и время
-//! проверки прежней записи сохраняются. После сохранения машина выбирается
-//! (`server_select`) и проверяется (`Job::Check`), как `finish_edit` в egui.
-//! Ограничение набора: у `TextInput` GPUI нет маскировки пароля — поле
-//! «Пароль» показывается открыто (в egui оно `password(true)`).
+//! журналы они не попадают. `TextInput::password` скрывает ввод. Пустое поле
+//! оставляет прежний секрет только при сохранении того же подключения.
+//! При смене адреса, порта, пользователя или способа входа создаётся новый
+//! идентификатор без доверия, секретов и кэша. После сохранения машина
+//! выбирается (`server_select`) и проверяется (`Job::Check`).
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -111,6 +108,7 @@ impl State {
     /// Вычистить секреты из холдера при закрытии окна (текст самих полей
     /// перезапишет следующее открытие формы).
     fn clear_form_secrets(&mut self) {
+        self.fields.clear();
         let mut texts = self.texts.borrow_mut();
         texts.remove("password");
         texts.remove("passphrase");
@@ -127,6 +125,7 @@ fn server_machines_new_id() -> String {
 /// Запись из полей окна или ключ причины, по которой она не годится —
 /// проверки те же, что `Edit::machine` в egui. Пустое название — адрес машины;
 /// дубль названия у другой машины не принимается.
+#[allow(clippy::too_many_arguments)]
 fn server_machines_build(
     host: &str,
     name: &str,
@@ -166,11 +165,7 @@ fn server_machines_build(
     Ok(Machine { name, host: host.to_owned(), port, user: user.to_owned(), login, ..Machine::default() })
 }
 
-/// Вписать построенную запись в список (как `finish_edit` в egui): у
-/// изменяемой машины сохраняются номер, найденные модули, архитектура и время
-/// проверки; отпечаток ключа остаётся только при том же адресе и порте —
-/// смена цели сбрасывает доверие. Изменяемая машина, которой в списке уже
-/// нет, добавляется новой с заданным номером. Возвращается записанная копия.
+/// Сохранять номер, доверие и кэш только у неизменившегося подключения.
 fn server_machines_apply(
     servers: &mut Vec<Machine>,
     mut built: Machine,
@@ -178,12 +173,16 @@ fn server_machines_apply(
     new_id: &str,
 ) -> Machine {
     if let Some(old) = editing_id.and_then(|id| servers.iter_mut().find(|m| m.id == id)) {
-        built.id = old.id.clone();
-        built.modules = std::mem::take(&mut old.modules);
-        built.arch = std::mem::take(&mut old.arch);
-        built.checked = old.checked;
-        if old.host == built.host && old.port == built.port {
+        if old.host == built.host && old.port == built.port && old.user == built.user && old.login == built.login {
+            built.id = old.id.clone();
+            built.modules = std::mem::take(&mut old.modules);
+            built.arch = std::mem::take(&mut old.arch);
+            built.checked = old.checked;
             built.fingerprint = std::mem::take(&mut old.fingerprint);
+        } else {
+            // Новая цель не должна получить секрет прежней записи.
+            built.id = new_id.to_owned();
+            built.fingerprint.clear();
         }
         *old = built.clone();
         return built;
@@ -253,6 +252,7 @@ impl ShellView {
         let owner = cx.entity().downgrade();
         let field = cx.new(|_cx| {
             TextInput::new(palette, label, focus)
+                .password(matches!(key, "password" | "passphrase"))
                 .element_id(ElementId::from(id.clone()))
                 .placeholder(placeholder)
                 .value(initial)
@@ -316,20 +316,7 @@ impl ShellView {
                 texts.insert(key.to_string(), value.clone());
             }
         }
-        // Поля, уже созданные прежними окнами, получают текст сразу; первые
-        // поля создаст overlay уже из холдера выше.
-        let fields: HashMap<&'static str, Entity<TextInput>> = values
-            .iter()
-            .filter_map(|(key, _)| {
-                let id = format!("shell-server-machines-{key}");
-                self.server_machines.fields.get(&id).map(|field| (*key, field.clone()))
-            })
-            .collect();
-        for (key, value) in &values {
-            if let Some(field) = fields.get(key) {
-                field.update(cx, |field, cx| field.set_value(value, window, cx));
-            }
-        }
+        self.server_machines.fields.clear();
         self.server_machines.edit_state.open(window, cx);
         cx.notify();
     }
@@ -377,9 +364,17 @@ impl ShellView {
             LoginKind::Agent => "",
         };
         if let Err(problem) = server_machines_store_secret(&SystemStore::default(), &stored.id, kind, secret) {
+            self.config.servers = backup;
+            self.save_settings(cx);
             self.push_toast(format!("{}: {problem}", t("Пароль не сохранён")), Tone::Danger, cx);
+            return;
+        }
+        if let Some(old) = editing_id.as_ref().filter(|old| **old != stored.id) {
+            self.servers.runtime.remove(old);
+            let _ = SystemStore::default().forget_machine(old);
         }
         self.server_machines.edit_state.complete(window, cx);
+        self.server_machines.clear_form_secrets();
         self.server_machines.texts.borrow_mut().clear();
         self.server_machines.error = None;
         self.server_machines.editing_id = None;
@@ -426,6 +421,7 @@ impl ShellView {
             return;
         }
         let _ = SystemStore::default().forget_machine(&id);
+        self.servers.runtime.remove(&id);
         self.server_machines.clear_remove();
         if was_selected && let Some(first) = self.config.servers.first() {
             let first_id = first.id.clone();
@@ -468,12 +464,14 @@ impl ShellView {
                 t("Файл закрытого ключа"),
                 true,
             );
-            let password_placeholder =
-                if editing { t("оставьте пустым, чтобы не менять") } else { "" };
+            let password_placeholder = if editing {
+                t("Сохранённый секрет действует только для прежнего подключения.")
+            } else {
+                ""
+            };
             let password_field =
                 self.server_machines_field(palette, cx, "password", t("Пароль"), password_placeholder, false);
-            let passphrase_placeholder =
-                if editing { t("оставьте пустым, чтобы не менять") } else { "" };
+            let passphrase_placeholder = password_placeholder;
             let passphrase_field = self.server_machines_field(
                 palette,
                 cx,
@@ -563,12 +561,12 @@ impl ShellView {
                                     let Ok(Ok(Some(paths))) = picked.await else { return };
                                     let Some(path) = paths.into_iter().next() else { return };
                                     let text = path.to_string_lossy().into_owned();
-                                    let _ = this.update_in(cx, |this, window, cx| {
-                                        if let Some(field) =
-                                            this.server_machines.fields.get("shell-server-machines-key-path").cloned()
-                                        {
-                                            field.update(cx, |field, cx| field.set_value(&text, window, cx));
+                                    let _ = this.update_in(cx, |this, _window, cx| {
+                                        if !this.server_machines.edit_state.is_open() {
+                                            return;
                                         }
+                                        this.server_machines.texts.borrow_mut().insert("key-path".into(), text);
+                                        this.server_machines.fields.remove("shell-server-machines-key-path");
                                         cx.notify();
                                     });
                                 })
@@ -759,16 +757,17 @@ mod tests {
         assert_eq!(stored.modules.len(), 1);
         assert_eq!(servers.len(), 1);
 
-        // Другой адрес: доверие сброшено, кэш проверки сохранён.
+        // Другой адрес: доверие, секрет и кэш относятся только к прежней машине.
         let moved = Machine { host: "192.0.2.9".into(), ..Machine::default() };
         let stored = server_machines_apply(&mut servers, moved, Some("m1"), "fresh");
         assert_eq!(stored.fingerprint, "", "new host must re-confirm trust");
-        assert_eq!(stored.modules.len(), 1);
-        assert_eq!(stored.checked, 42);
+        assert!(stored.modules.is_empty());
+        assert_eq!(stored.checked, 0);
+        assert_eq!(stored.id, "fresh");
 
         // Тот же адрес, другой порт: доверие тоже сброшено.
         let with_fp = Machine { host: "192.0.2.9".into(), fingerprint: "SHA256:xyz".into(), ..Machine::default() };
-        server_machines_apply(&mut servers, with_fp, Some("m1"), "fresh");
+        servers[0] = Machine { id: "m1".into(), ..with_fp };
         let re_ported = Machine { host: "192.0.2.9".into(), port: 2222, ..Machine::default() };
         let stored = server_machines_apply(&mut servers, re_ported, Some("m1"), "fresh");
         assert_eq!(stored.fingerprint, "", "new port must re-confirm trust");

@@ -432,7 +432,7 @@ GPUI по-прежнему не повторяют; живой источник 
 | `project.rs` | `View::Project`: Commits, Changes, Ci, Releases, Install, Deps, Rules, Notes | `forge_project`, пять вкладок для Rust | 7.3 | Восстановить проект и вкладку |
 | `release.rs` | Мастер выпуска | `forge_release` | 7.4 | Пройти до запрета без публикации |
 | `resources.rs` | `View::Resources` | `forge_resources` | 7.1 | Нет SMART, папка сборки отсутствует |
-| `servers.rs` | `View::Servers`, диалоги | нет | 8.1–8.3 | Обрыв соединения, журнал без пароля |
+| `servers.rs` | `View::Servers`, диалоги | `ForgeServers`, `server_*`, общее ядро `anvil_core::servers` | 8.1–8.3 | Обрыв соединения, журнал без пароля; [стенд](SERVERS.md) |
 | `settings.rs` | `settings_open`, Ctrl+, | пять вкладок | 5.4 | Сохранить и перечитать, обработать отказ записи |
 | `sidebar.rs` | Список проектов Кузницы | проекты и разделы | 4.2 | Выбрать проект из обзора и вернуться |
 | `store.rs` | `View::Store` | `forge_store` | 7.5 | Отказ при неверной сумме, очередь обновлений |

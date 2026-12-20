@@ -9,7 +9,7 @@
 //!
 //! Системные функции, которых у GPUI-оболочки ещё нет (глобальное сочетание
 //! быстрого запуска, трей, автозапуск, открытие папок, файл слов, хранилище
-//! ключей GitHub и папка модулей серверов), показаны отключёнными со
+//! ключей GitHub), показаны отключёнными со
 //! строкой-пояснением рядом: недоступное честно подписано, а не притворяется
 //! рабочим. Когда `can_edit()` ложен (демо без `--config`, файл недоступен
 //! для записи), все сохраняющие элементы отключены и экран это говорит
@@ -116,7 +116,7 @@ impl ShellView {
             1 => self.settings_deck(palette, window, cx),
             2 => self.settings_launch(palette, cx),
             3 => self.settings_engines(palette, cx),
-            _ => self.settings_forge(palette, cx),
+            _ => self.settings_forge(palette, cx).child(self.server_settings(palette, window, cx)),
         };
         page.child(body)
     }
@@ -1183,33 +1183,6 @@ impl ShellView {
             t("Токен хранится в хранилище ключей Windows. Оболочка GPUI его пока не подключает: ввести и сохранить токен можно в egui-версии (Настройки → Кузница)."),
         ));
 
-        // Серверы: переключатель скрытых модулей — конфиг; папка модулей,
-        // её открытие и перезагрузка — системные функции следующих этапов.
-        body = body.child(section(palette, "shell-settings-servers", "Серверы"));
-        body = body.child(self.settings_switch(
-            palette,
-            "shell-settings-show-hidden-modules",
-            "Скрытые модули",
-            self.config.show_hidden_modules,
-            self.focus_show_hidden_modules.clone(),
-            !editable,
-            cx,
-            |this, on, cx| {
-                let old = this.config.show_hidden_modules;
-                this.config.show_hidden_modules = on;
-                if !this.save_settings(cx) {
-                    this.config.show_hidden_modules = old;
-                }
-            },
-        ));
-        body = body.child(Note::decorative(
-            palette,
-            t("Модули с hidden = true в манифесте видны в «Серверы» только при включённом переключателе."),
-        ));
-        body = body.child(Note::decorative(
-            palette,
-            t("Папка модулей, её открытие и перезагрузка появятся с экраном «Серверы» (задача 8.x)."),
-        ));
         body
     }
 }

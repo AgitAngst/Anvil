@@ -301,7 +301,7 @@ fn password_clipboard_text(text: &str, range: Range<usize>, password: bool) -> O
     if password {
         return None;
     }
-    let selected = &text[range];
+    let selected = text.get(range)?;
     (!selected.is_empty()).then(|| selected.to_owned())
 }
 
@@ -1971,7 +1971,7 @@ mod tests {
         assert_eq!(shown, "••••");
         assert_eq!(adjusted, 0..4);
         assert!(!shown.contains('🚀') && !shown.contains('б') && !shown.contains('a'));
-        let (shown, adjusted) = password_platform_text(text, 3..1, true);
+        let (shown, adjusted) = password_platform_text(text, std::ops::Range { start: 3, end: 1 }, true);
         assert_eq!(shown, "••");
         assert_eq!(adjusted, 1..3);
         // Обычный режим не изменился: настоящий UTF-16 и настоящий текст.
@@ -1985,7 +1985,7 @@ mod tests {
         let text = "секрет";
         assert_eq!(password_clipboard_text(text, 0..text.len(), true), None);
         assert_eq!(password_clipboard_text(text, 0..2, true), None);
-        assert_eq!(password_clipboard_text(text, 0..2, false).as_deref(), Some("се"));
+        assert_eq!(password_clipboard_text(text, 0.."се".len(), false).as_deref(), Some("се"));
         assert_eq!(password_clipboard_text(text, 1..1, false), None);
     }
 

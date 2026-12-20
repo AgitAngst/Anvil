@@ -131,6 +131,7 @@ impl ShellView {
         }
         self.config = work.display_config();
         let path = work.path.clone();
+        self.server_load();
         self.start_activity(&path, cx);
         self.settings_alias_fields.clear();
         self.settings_alias_texts.borrow_mut().clear();

@@ -253,9 +253,7 @@ impl ShellView {
             data_dir,
         });
         self.server_actions.uninstall_text.borrow_mut().clear();
-        if let Some(field) = &self.server_actions.uninstall_field {
-            field.update(cx, |field, cx| field.set_value("", window, cx));
-        }
+        self.server_actions.uninstall_field = None;
         self.server_actions.uninstall_state.open(window, cx);
         cx.notify();
     }

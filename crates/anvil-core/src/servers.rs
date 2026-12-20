@@ -429,7 +429,12 @@ enum Stream {
 
 /// Выполнить команду от root, показав её дословно: `$ команда`, строки вывода и код выхода.
 fn run_logged(r: &mut dyn Remote, sink: &mut Sink, command: &str, to: Stream) -> Result<Output, Fail> {
-    sink.log(format!("$ {command}"));
+    if matches!(to, Stream::Console) {
+        sink.log("$ …");
+        sink.console(&console_echo(command));
+    } else {
+        sink.log(format!("$ {command}"));
+    }
     let out = r
         .root(command, &mut |line: &str| match to {
             Stream::Log => sink.log(line),
@@ -614,8 +619,7 @@ pub fn journal(r: &mut dyn Remote, sink: &mut Sink, m: &Manifest, instance: Opti
     if out.ok() { Ok(()) } else { Err(failed(sink, &out)) }
 }
 
-/// Строка эха консольной команды для вкладки консоли: токены в самой команде маскируются
-/// так же, как в выводе (известных секретов здесь ещё нет — задача только стартует).
+/// Эхо проходит через Sink после входа, когда известны секреты машины.
 fn console_echo(command: &str) -> String {
     format!("$ {}", redact::mask(command))
 }
@@ -890,10 +894,8 @@ impl State {
         };
         runtime.busy = Some(job.label());
         runtime.progress = None;
-        match &job {
-            Job::Journal { .. } => runtime.journal.clear(),
-            Job::Console { command } => runtime.console.push(console_echo(command)),
-            _ => {}
+        if matches!(job, Job::Journal { .. }) {
+            runtime.journal.clear();
         }
         let request = Request { machine: machine.clone(), manifests, job };
         let (tx, wake) = (self.tx.clone(), self.wake.clone());
@@ -1821,7 +1823,7 @@ cmd = "systemctl restart {service}"
                 }
                 if self.breaks { Err("connection broke token=zz999999".into()) } else { Ok(Output::default()) }
             }
-            fn upload(&mut self, _: &[u8], _: &mut dyn FnMut(u64, u64)) -> Result<(), String> {
+            fn upload(&mut self, _: &[u8], _: &str, _: &mut dyn FnMut(u64, u64)) -> Result<(), String> {
                 Ok(())
             }
         }
@@ -1845,7 +1847,7 @@ cmd = "systemctl restart {service}"
         let mut sink = Sink::new(&mut out);
         sink.hide("console-secret");
         let mut says = Says { lines: vec!["out console-secret token=zz999999".into()], breaks: false };
-        console(&mut says, &mut sink, "echo hi").unwrap();
+        console(&mut says, &mut sink, "echo console-secret").unwrap();
         assert!(emitted.contains(&Emit::Console("out … token=…".into())));
         let shown = format!("{emitted:?}");
         assert!(!shown.contains("console-secret") && !shown.contains("zz999999"));

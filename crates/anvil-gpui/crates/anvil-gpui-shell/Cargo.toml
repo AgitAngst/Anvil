@@ -7,6 +7,7 @@ publish.workspace = true
 description = "Оболочка Anvil на GPUI: демо, просмотр и рабочий профиль настроек"
 
 [dependencies]
+anvil-servers = { path = "../../../anvil-servers" }
 gpui-kit-gallery = { path = "../gpui-kit-gallery" }
 anvil-core = { path = "../../../anvil-core" }
 anvil-update = { path = "../../../anvil-update", default-features = false }

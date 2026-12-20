@@ -25,9 +25,9 @@ use anvil_gpui::palette::Palette;
 use anvil_gpui::sizes;
 use anvil_gpui::{Badge, Button, Card, CardTitle, EmptyState, FieldRow, Mono, Note, SectionLabel, Switch, Tone};
 use gpui::prelude::*;
-use gpui::{div, px, Context, Div, ElementId, FocusHandle, Window};
+use gpui::{Context, Div, ElementId, FocusHandle, Window, div, px};
 
-use super::{col, ShellView};
+use super::{ShellView, col};
 
 /// Строка словаря ядра, как принято в оболочке.
 fn t(ru: &'static str) -> &'static str {
@@ -129,17 +129,10 @@ impl ShellView {
         let modules = server_overview_visible(&machine.modules, &|seen| self.servers.shown(&seen.module, show_hidden));
         let manifests: Vec<Option<anvil_servers::Manifest>> =
             modules.iter().map(|seen| self.server_manifest(&seen.module)).collect();
-        let busy = self.servers.busy(&machine.id);
+        let busy = self.servers.any_busy();
         let editable = self.can_edit();
 
-        let mut body = div()
-            .id(ElementId::from("shell-server-overview-scroll"))
-            .flex_1()
-            .min_h(px(0.0))
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap(px(sizes::GAP_SECTIONS));
+        let mut body = div().w_full().flex().flex_col().gap(px(sizes::GAP_SECTIONS));
         if modules.is_empty() {
             body = body.child(
                 EmptyState::new(
@@ -189,9 +182,15 @@ impl ShellView {
                 );
             }
             for (key, value) in &seen.extra {
+                let label = key.to_ascii_lowercase();
+                let safe = if ["token", "password", "secret", "passphrase"].iter().any(|part| label.contains(part)) {
+                    "…".to_owned()
+                } else {
+                    anvil_servers::redact::mask(value)
+                };
                 card = card.child(
                     FieldRow::decorative(palette, key.clone())
-                        .child(Mono::decorative(palette, value.clone()).color(palette.text).truncate(true)),
+                        .child(Mono::decorative(palette, safe).color(palette.text).truncate(true)),
                 );
             }
             card = card.child(div().h(px(sizes::GAP_Y)));
@@ -330,6 +329,44 @@ impl ShellView {
         ));
 
         if let Some(folder) = &folder {
+            let blocked = !editable || self.servers.any_busy();
+            let folder_path = folder.clone();
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(sizes::GAP_X))
+                    .child(
+                        Button::secondary(palette, "server-open-dir", t("Открыть папку"))
+                            .disabled(blocked)
+                            .focus(self.server_overview.server_overview_focus(cx, "open-dir"))
+                            .on_click(cx, move |this, _, cx| {
+                                if !this.can_edit() {
+                                    return;
+                                }
+                                if let Err(error) = std::fs::create_dir_all(&folder_path)
+                                    .map_err(|e| e.to_string())
+                                    .and_then(|()| anvil_platform::open_folder(&folder_path))
+                                {
+                                    this.push_toast(error, Tone::Danger, cx);
+                                }
+                            }),
+                    )
+                    .child(
+                        Button::secondary(palette, "server-reload", t("Перечитать"))
+                            .disabled(blocked)
+                            .focus(self.server_overview.server_overview_focus(cx, "reload"))
+                            .on_click(cx, |this, _, cx| {
+                                if this.can_edit()
+                                    && !this.servers.any_busy()
+                                    && let Some(path) = this.working_path()
+                                {
+                                    this.servers.reload(&path);
+                                    cx.notify();
+                                }
+                            }),
+                    ),
+            );
             body = body.child(Note::decorative(palette, t("Манифесты модулей — файлы .toml в папке:")));
             body =
                 body.child(Mono::decorative(palette, folder.display().to_string()).color(palette.text).truncate(true));
@@ -395,7 +432,12 @@ mod tests {
         let unchecked = server_overview_empty_text(&machine);
         machine.checked = 1;
         let checked = server_overview_empty_text(&machine);
-        assert_eq!(untrusted, t("Ключ машины ещё не подтверждён. Нажмите «Проверить»: Anvil покажет отпечаток, и после вашего подтверждения подключится."));
+        assert_eq!(
+            untrusted,
+            t(
+                "Ключ машины ещё не подтверждён. Нажмите «Проверить»: Anvil покажет отпечаток, и после вашего подтверждения подключится."
+            )
+        );
         assert_eq!(
             unchecked,
             t("Машину ещё не проверяли. Нажмите «Проверить»: Anvil найдёт, какие серверы на ней стоят.")
