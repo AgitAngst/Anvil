@@ -68,8 +68,24 @@
 //! cx.entity(self.search.clone())
 //! ```
 //!
+//! Парольное поле (`.password(true)`): видимый текст — по одному
+//! маркеру `•` на каждый символ (не байт и не юнит UTF-16: астральный
+//! символ — один маркер), но значение программы (`text_value`/`on_change`/
+//! `on_submit`) остаётся настоящим. Платформе и дикторам поле отдаёт
+//! замаскированный вид согласованно: длины и диапазоны в единицах UTF-16
+//! в парольном режиме — индексы символов замаскированной строки
+//! (`text_for_range` возвращает маркеры, а не буквы), `aria_value` —
+//! маркеры; курсор, выделение, IME-подстановка и мышь пересчитываются
+//! между настоящими байтами UTF-8 и замаскированными координатами в
+//! единственном месте — помощниках `password_*` ниже. Копирование в
+//! буфер обмена в парольном режиме ничего не пишет; вырезание (Ctrl+X)
+//! удаляет выделение локально, тоже не трогая буфер. Ограничение GPUI:
+//! окно кандидатов IME платформа рисует из собственной композиции, поэтому
+//! строку композиции (`replace_and_mark_text_in_range`) скрыть из
+//! кандидат-окна отсюда нельзя — скрыты вид, `text_for_range` и a11y.
+//!
 //! Ограничения: одна строка (переводы строки и табы при вставке вырезаются),
-//! нет подстановки пароля/маски и автодополнения — они не из `anvil-ui`;
+//! нет автодополнения — оно не из `anvil-ui`;
 //! `bounds_for_range`/`character_index_for_point` опираются на последний
 //! отрисованный кадр (до первого кадра — `None`/границы элемента);
 //! отключённое поле в UIA показывает `IsEnabled=True` — GPUI 0.3 не отдаёт
@@ -173,6 +189,120 @@ fn utf8_range_to_utf16(text: &str, range: Range<usize>) -> Range<usize> {
 /// управляющие символы вставки вырезаются. Пробелы не трогаются.
 fn sanitize_single_line(text: &str) -> String {
     text.chars().filter(|ch| !ch.is_control()).collect()
+}
+
+// ─── Парольная маска: настоящий текст ↔ замаскированный вид ─────────────────
+// Маска — один маркер на Unicode-символ настоящего текста: экран, платформа
+// (IME) и дикторы видят только маркеры, а ядро (`Core`) хранит настоящий
+// текст и байтовые смещения в нём. Все пересчёты между двумя мирами —
+// только здесь: настоящая байтовая граница ↔ индекс символа ↔ байтовое
+// смещение в замаскированной строке ↔ юнит UTF-16 замаскированной строки
+// (маркер — BMP, один юнит, поэтому UTF-16-индекс маски равен индексу
+// символа). Обычный режим везде тождественен прежним пересчётам.
+
+/// Маркер пароля на экране и в платформенном виде.
+const PASSWORD_MASK: char = '•';
+
+/// Замаскированный вид текста: маркер на каждый символ (астральный —
+/// один, буквенно-цифровой длины маркеров не выдают).
+fn password_mask(text: &str) -> String {
+    text.chars().map(|_| PASSWORD_MASK).collect()
+}
+
+/// Байтовое смещение начала символа с индексом `char_index` (за концом —
+/// конец строки). Индекс символа — единственная мера длины маски.
+fn password_char_byte(text: &str, char_index: usize) -> usize {
+    text.char_indices().nth(char_index).map_or(text.len(), |(byte, _)| byte)
+}
+
+/// Индекс символа настоящего текста для настоящей байтовой границы
+/// (смещение внутри символа прижимается вниз к его началу).
+fn password_char_index(text: &str, real_byte: usize) -> usize {
+    let byte = snap_boundary_down(text, real_byte);
+    text[..byte].chars().count()
+}
+
+/// Настоящая граница → смещение в замаскированной строке (байты):
+/// индекс символа × длина маркера; обычный режим — смещение как есть.
+fn password_display_offset(text: &str, real_byte: usize, password: bool) -> usize {
+    if password {
+        password_char_index(text, real_byte) * PASSWORD_MASK.len_utf8()
+    } else {
+        snap_boundary_down(text, real_byte)
+    }
+}
+
+/// Диапазон настоящего текста → диапазон замаскированной строки (байты
+/// маркеров) для прогонов отрисовки: выделение и IME-подчёркивание.
+fn password_display_range(text: &str, range: Range<usize>, password: bool) -> Range<usize> {
+    let start = password_display_offset(text, range.start, password);
+    let end = password_display_offset(text, range.end, password);
+    start.min(end)..start.max(end)
+}
+
+/// Смещение в замаскированной строке (байт нарисованной линии) →
+/// настоящая байтовая граница: по индексу символа в маске; обычный
+/// режим — как есть, с прижатием к границе символа.
+fn password_real_byte_for_display_offset(text: &str, display_byte: usize, password: bool) -> usize {
+    if password {
+        let char_index = display_byte / PASSWORD_MASK.len_utf8();
+        password_char_byte(text, char_index)
+    } else {
+        snap_boundary_down(text, display_byte)
+    }
+}
+
+/// Настоящий диапазон → диапазон в единицах UTF-16 платформенного вида:
+/// в парольном режиме это индексы символов маски, иначе — прежний
+/// пересчёт по настоящему тексту.
+fn password_platform_range(text: &str, range: &Range<usize>, password: bool) -> Range<usize> {
+    if password {
+        let start = password_char_index(text, range.start);
+        let end = password_char_index(text, range.end);
+        start.min(end)..start.max(end)
+    } else {
+        utf8_range_to_utf16(text, range.clone())
+    }
+}
+
+/// Диапазон в единицах UTF-16 платформенного вида → настоящий диапазон
+/// в байтах: обратный к [`password_platform_range`]; концы прижимаются
+/// к длине и упорядочиваются, как в `utf16_range_to_utf8`.
+fn password_real_range_for_platform(text: &str, range: Range<usize>, password: bool) -> Range<usize> {
+    if password {
+        let count = text.chars().count();
+        let start = password_char_byte(text, range.start.min(count));
+        let end = password_char_byte(text, range.end.min(count));
+        start.min(end)..start.max(end)
+    } else {
+        utf16_range_to_utf8(text, range)
+    }
+}
+
+/// Текст для платформы по диапазону платформенного вида и его же
+/// подтверждённый диапазон: в парольном режиме — только маркеры
+/// (настоящие символы IME и дикторам не уходят), иначе — прежний путь.
+fn password_platform_text(text: &str, range_utf16: Range<usize>, password: bool) -> (String, Range<usize>) {
+    if password {
+        let masked = password_real_range_for_platform(text, range_utf16, true);
+        let adjusted = password_platform_range(text, &masked, true);
+        let shown = PASSWORD_MASK.to_string().repeat(adjusted.end - adjusted.start);
+        (shown, adjusted)
+    } else {
+        let range = utf16_range_to_utf8(text, range_utf16);
+        let adjusted = utf8_range_to_utf16(text, range.clone());
+        (text[range].to_owned(), adjusted)
+    }
+}
+
+/// Что копирование кладёт в буфер: в парольном режиме — ничего
+/// (`None` и для пустого выделения, и для полного), иначе — выделенное.
+fn password_clipboard_text(text: &str, range: Range<usize>, password: bool) -> Option<String> {
+    if password {
+        return None;
+    }
+    let selected = &text[range];
+    (!selected.is_empty()).then(|| selected.to_owned())
 }
 
 // ─── Ядро редактирования (чистая логика, без GPUI) ───────────────────────────
@@ -498,6 +628,9 @@ pub struct TextInput {
     /// Моноширинный текст 13 (`text_field_named` с `mono` в egui-наборе: пути,
     /// правила, команды), иначе обычный текст 14 ([`BODY`]).
     mono: bool,
+    /// Парольное поле: вид, платформа и a11y — только маркеры (см. шапку
+    /// модуля); значение программы остаётся настоящим.
+    password: bool,
     /// Ошибка поля: рамка 1 px `danger` старше фокуса (как `text_field` с
     /// `error` в egui-наборе); пару к полю рисует вызывающий (`ErrorLine`).
     error: bool,
@@ -550,6 +683,7 @@ impl TextInput {
             placeholder,
             search,
             mono: false,
+            password: false,
             error: false,
             clear_name: SharedString::default(),
             clearable: search,
@@ -593,6 +727,16 @@ impl TextInput {
     /// (путь, правило), как поле с `mono` в egui-наборе.
     pub fn mono(mut self, mono: bool) -> TextInput {
         self.mono = mono;
+        self
+    }
+
+    /// Парольное поле: на экране, платформе (IME-диапазоны и длины — в
+    /// индексах символов маски) и в `aria_value` — только маркеры `•`,
+    /// по одному на символ; копирование в буфер отключено, вырезание не
+    /// пишет в буфер. `text_value`/`on_change`/`on_submit` отдают
+    /// настоящее значение — оно нужно вызывающему для входа.
+    pub fn password(mut self, password: bool) -> TextInput {
+        self.password = password;
         self
     }
 
@@ -717,6 +861,20 @@ impl TextInput {
         self.mono
     }
 
+    /// Парольное ли поле сейчас (после `.password(..)`/`.set_password(..)`).
+    pub fn is_password(&self) -> bool {
+        self.password
+    }
+
+    /// Сменить парольный режим на ходу: текст, выделение и композиция не
+    /// трогаются — меняется только вид, платформенные координаты и a11y.
+    pub fn set_password(&mut self, password: bool, cx: &mut Context<Self>) {
+        if self.password != password {
+            self.password = password;
+            cx.notify();
+        }
+    }
+
     /// Ошибка ли поля сейчас (после `.error(..)`/`.set_error(..)`).
     pub fn has_error(&self) -> bool {
         self.error
@@ -776,7 +934,7 @@ impl TextInput {
     /// вызывающий путь.
     fn replace_utf16(&mut self, range: Option<Range<usize>>, text: &str) -> bool {
         let byte_range = match range {
-            Some(range) => utf16_range_to_utf8(&self.core.text, range),
+            Some(range) => password_real_range_for_platform(&self.core.text, range, self.password),
             None => self.core.platform_range(),
         };
         let clean = sanitize_single_line(text);
@@ -838,6 +996,8 @@ impl TextInput {
                     // Без выделения вырезать нечего: delete_backward здесь
                     // удалил бы символ слева, а copy_selection пустым
                     // выделением буфер не трогает — остаётся полное бездействие.
+                    // Парольное поле: copy_selection ничего не пишет, а
+                    // выделение удаляется локально.
                     if !self.core.range().is_empty() {
                         self.copy_selection(cx);
                         self.core.delete_backward();
@@ -868,9 +1028,10 @@ impl TextInput {
     }
 
     fn copy_selection(&self, cx: &mut Context<Self>) {
-        let selected = &self.core.text[self.core.range()];
-        if !selected.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(selected.to_owned()));
+        // Парольное поле в буфер ничего не пишет (ни копированием, ни
+        // вырезанием выше) — настоящее значение наружу не уходит.
+        if let Some(selected) = password_clipboard_text(&self.core.text, self.core.range(), self.password) {
+            cx.write_to_clipboard(ClipboardItem::new_string(selected));
         }
     }
 
@@ -882,6 +1043,9 @@ impl TextInput {
         let Some(byte) = self.paint.borrow().byte_index_for_point(event.position) else {
             return;
         };
+        // Нарисованная линия в парольном поле — маска: её байты пересчитываются
+        // в настоящие границы по индексу символа-маркера.
+        let byte = password_real_byte_for_display_offset(&self.core.text, byte, self.password);
         let byte = snap_boundary_down(&self.core.text, byte);
         match event.click_count {
             0 | 1 => {
@@ -909,6 +1073,7 @@ impl TextInput {
         let Some(byte) = self.paint.borrow().byte_index_for_point(event.position) else {
             return;
         };
+        let byte = password_real_byte_for_display_offset(&self.core.text, byte, self.password);
         self.core.set_selection(anchor, snap_boundary_down(&self.core.text, byte));
         cx.notify();
     }
@@ -987,13 +1152,22 @@ impl Render for TextInput {
         let weak = entity.downgrade();
 
         // Снапшот для отрисовки кадра: текст, выделение, композиция.
+        // Парольное поле рисуется маской, поэтому каретка, выделение и
+        // marked в снапшоте — уже смещения в нарисованной строке (байты
+        // маркеров), а ядро хранит настоящие; пересчёт — `password_*`.
         let text = self.core.text.clone();
         let has_text = !text.is_empty();
-        let aria_text = text.clone();
-        let selection = self.core.range();
-        let marked = self.core.marked.clone();
-        let caret_byte = self.core.caret();
-        let display_text: SharedString = if text.is_empty() { self.placeholder.clone() } else { text.clone().into() };
+        let aria_text: SharedString = if self.password { password_mask(&text).into() } else { text.clone().into() };
+        let selection = password_display_range(&text, self.core.range(), self.password);
+        let marked = self.core.marked.clone().map(|marked| password_display_range(&text, marked, self.password));
+        let caret_byte = password_display_offset(&text, self.core.caret(), self.password);
+        let display_text: SharedString = if text.is_empty() {
+            self.placeholder.clone()
+        } else if self.password {
+            password_mask(&text).into()
+        } else {
+            text.clone().into()
+        };
         let text_color = if self.disabled { palette.faint } else { palette.text };
         // Моноширинное поле — роль 13, обычное — основной текст 14.
         let role: TextRole = if self.mono { TextRole::mono(13.0) } else { BODY };
@@ -1013,13 +1187,15 @@ impl Render for TextInput {
                         ..Default::default()
                     }]
                 } else {
-                    shaped_runs(&text, &marked, role.font(), col(text_color))
+                    // Прогоны — по нарисованной строке: в парольном поле это
+                    // маска, а marked/снапшот выше уже в её байтовых смещениях.
+                    shaped_runs(&display_text, &marked, role.font(), col(text_color))
                 };
                 let line = window.text_system().shape_line(display_text.clone(), role.size_px(), &runs, None);
 
                 // Прокрутка за кареткой: сначала верхняя граница по длине,
                 // затем каретка обязана быть видна целиком.
-                let caret = if text.is_empty() { 0 } else { caret_byte.min(text.len()) };
+                let caret = if text.is_empty() { 0 } else { caret_byte.min(display_text.len()) };
                 let caret_x = f32::from(line.x_for_index(caret));
                 let width = f32::from(bounds.size.width);
                 let mut state = paint_state.borrow_mut();
@@ -1170,7 +1346,10 @@ impl Render for TextInput {
                             entity.update(cx, |this, cx| {
                                 // Явный диапазон выделения: у a11y-действия своя
                                 // семантика, marked-подстановка пути IME здесь не нужна.
-                                let selected = utf8_range_to_utf16(&this.core.text, this.core.range());
+                                // Координаты — платформенные (в парольном поле
+                                // это индексы символов маски, см. `replace_utf16`).
+                                let selected =
+                                    password_platform_range(&this.core.text, &this.core.range(), this.password);
                                 if !this.disabled && this.replace_utf16(Some(selected), &value) {
                                     this.after_text_change(window, cx);
                                 }
@@ -1192,7 +1371,12 @@ impl Render for TextInput {
                                 if this.disabled {
                                     return;
                                 }
-                                let whole = 0..utf16_len(&this.core.text);
+                                let whole = 0..password_platform_range(
+                                    &this.core.text,
+                                    &(0..this.core.text.len()),
+                                    this.password,
+                                )
+                                .end;
                                 if this.replace_utf16(Some(whole), &value) {
                                     this.after_text_change(window, cx);
                                 }
@@ -1278,9 +1462,12 @@ impl EntityInputHandler for TextInput {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<String> {
-        let range = utf16_range_to_utf8(&self.core.text, range_utf16);
-        *adjusted_range = Some(utf8_range_to_utf16(&self.core.text, range.clone()));
-        Some(self.core.text[range].to_owned())
+        // Парольное поле отдаёт платформе только маску: настоящие символы
+        // в IME/дикторы не уходят, а координаты согласованы с длиной и
+        // выделениями ниже (индексы символов маски, не юниты настоящего).
+        let (shown, adjusted) = password_platform_text(&self.core.text, range_utf16, self.password);
+        *adjusted_range = Some(adjusted);
+        Some(shown)
     }
 
     fn selected_text_range(
@@ -1293,13 +1480,13 @@ impl EntityInputHandler for TextInput {
             return None;
         }
         Some(UTF16Selection {
-            range: utf8_range_to_utf16(&self.core.text, self.core.range()),
+            range: password_platform_range(&self.core.text, &self.core.range(), self.password),
             reversed: self.core.reversed(),
         })
     }
 
     fn marked_text_range(&self, _window: &mut Window, _cx: &mut Context<Self>) -> Option<Range<usize>> {
-        self.core.marked.as_ref().map(|marked| utf8_range_to_utf16(&self.core.text, marked.clone()))
+        self.core.marked.as_ref().map(|marked| password_platform_range(&self.core.text, marked, self.password))
     }
 
     fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1343,7 +1530,7 @@ impl EntityInputHandler for TextInput {
         // marked целиком, иначе каждое обновление дописывает композицию
         // к предыдущей. Без композиции `None` — текущее выделение.
         let byte_range = match range {
-            Some(range) => utf16_range_to_utf8(&self.core.text, range),
+            Some(range) => password_real_range_for_platform(&self.core.text, range, self.password),
             None => self.core.platform_range(),
         };
         let clean = sanitize_single_line(new_text);
@@ -1377,9 +1564,14 @@ impl EntityInputHandler for TextInput {
         let Some(line) = state.line.as_ref() else {
             return Some(element_bounds);
         };
-        let range = utf16_range_to_utf8(&self.core.text, range_utf16);
-        let x0 = state.origin.x + line.x_for_index(range.start);
-        let x1 = state.origin.x + line.x_for_index(range.end);
+        // Диапазон платформы — в её координатах; линия нарисована из
+        // платформенного вида (маски в парольном поле), поэтому в линию
+        // идут смещения нарисованной строки.
+        let range = password_real_range_for_platform(&self.core.text, range_utf16, self.password);
+        let start = password_display_offset(&self.core.text, range.start, self.password);
+        let end = password_display_offset(&self.core.text, range.end, self.password);
+        let x0 = state.origin.x + line.x_for_index(start);
+        let x1 = state.origin.x + line.x_for_index(end);
         let height = line.ascent + line.descent;
         Some(Bounds::new(point(x0, state.origin.y), gpui::size(x1 - x0, height)))
     }
@@ -1404,18 +1596,29 @@ impl EntityInputHandler for TextInput {
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
         let byte = self.paint.borrow().byte_index_for_point(point_in_window)?;
+        if self.password {
+            // Платформенный индекс — в координатах маски: символ = маркер,
+            // пустое поле рисует подсказку, и его индекс всегда 0.
+            if self.core.text.is_empty() {
+                return Some(0);
+            }
+            let real = password_real_byte_for_display_offset(&self.core.text, byte, true);
+            return Some(password_char_index(&self.core.text, real));
+        }
         Some(utf8_offset_to_utf16(&self.core.text, snap_boundary_down(&self.core.text, byte)))
     }
 
     fn set_selected_text_range(&mut self, range_utf16: Range<usize>, window: &mut Window, cx: &mut Context<Self>) {
-        let range = utf16_range_to_utf8(&self.core.text, range_utf16);
+        let range = password_real_range_for_platform(&self.core.text, range_utf16, self.password);
         self.core.set_selection(range.start, range.end);
         window.notify_text_selection_changed(&self.focus_handle);
         cx.notify();
     }
 
     fn text_length_utf16(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> Option<usize> {
-        Some(utf16_len(&self.core.text))
+        // Длина платформенного вида: в парольном поле — число маркеров
+        // (символов), а не юнитов UTF-16 настоящего текста.
+        Some(password_platform_range(&self.core.text, &(0..self.core.text.len()), self.password).end)
     }
 
     fn accepts_text_input(&self, _window: &mut Window, _cx: &mut Context<Self>) -> bool {
@@ -1432,7 +1635,7 @@ impl EntityInputHandler for TextInput {
     }
 
     fn text_input_editable_range(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> Option<Range<usize>> {
-        Some(0..utf16_len(&self.core.text))
+        Some(0..password_platform_range(&self.core.text, &(0..self.core.text.len()), self.password).end)
     }
 }
 
@@ -1727,6 +1930,65 @@ mod tests {
         assert_eq!(plain[0].len, text.len());
     }
 
+    #[test]
+    fn password_mask_is_one_bullet_per_char() {
+        assert_eq!(password_mask(""), "");
+        assert_eq!(password_mask("пароль"), "••••••");
+        // Астральный символ — один маркер, а не суррогатная пара и не байты.
+        assert_eq!(password_mask("a🚀б"), "•••");
+        assert_eq!(password_mask("a🚀б").chars().count(), 3);
+        // Маркер BMP: длина маски в юнитах UTF-16 равна числу символов.
+        assert_eq!(utf16_len(&password_mask("a🚀б")), 3);
+    }
+
+    #[test]
+    fn password_offsets_roundtrip_unicode_and_astral() {
+        // Байты: a=0..1, 🚀=1..5, б=5..7, в=7..9; символы: 0,1,2,3.
+        let text = "a🚀бв";
+        for (real, display) in [(0, 0), (1, 3), (5, 6), (7, 9), (9, 12)] {
+            assert_eq!(password_display_offset(text, real, true), display, "real {real}");
+            assert_eq!(password_real_byte_for_display_offset(text, display, true), real, "display {display}");
+        }
+        // Смещение внутри настоящего символа и внутри маркера не рвёт их.
+        assert_eq!(password_display_offset(text, 2, true), 3);
+        assert_eq!(password_real_byte_for_display_offset(text, 4, true), 1);
+        assert_eq!(password_real_byte_for_display_offset(text, 999, true), text.len());
+        assert_eq!(password_display_range(text, 1..5, true), 3..6);
+        // Обычный режим — тождество с прижатием к границе.
+        assert_eq!(password_display_offset(text, 5, false), 5);
+        assert_eq!(password_real_byte_for_display_offset(text, 2, false), 1);
+    }
+
+    #[test]
+    fn password_platform_view_hides_real_text() {
+        let text = "a🚀бв";
+        // Настоящие байты «🚀» (1..5) в платформенных координатах — 1..2:
+        // индекс символа, а не пара суррогатов настоящего текста.
+        assert_eq!(password_platform_range(text, &(1..5), true), 1..2);
+        assert_eq!(password_real_range_for_platform(text, 1..2, true), 1..5);
+        // За концом и наоборот — прижатие без паники и без настоящего текста.
+        let (shown, adjusted) = password_platform_text(text, 0..999, true);
+        assert_eq!(shown, "••••");
+        assert_eq!(adjusted, 0..4);
+        assert!(!shown.contains('🚀') && !shown.contains('б') && !shown.contains('a'));
+        let (shown, adjusted) = password_platform_text(text, 3..1, true);
+        assert_eq!(shown, "••");
+        assert_eq!(adjusted, 1..3);
+        // Обычный режим не изменился: настоящий UTF-16 и настоящий текст.
+        let (shown, adjusted) = password_platform_text(text, 0..4, false);
+        assert_eq!(shown, "a🚀б");
+        assert_eq!(adjusted, 0..4);
+    }
+
+    #[test]
+    fn password_clipboard_helper_never_leaks() {
+        let text = "секрет";
+        assert_eq!(password_clipboard_text(text, 0..text.len(), true), None);
+        assert_eq!(password_clipboard_text(text, 0..2, true), None);
+        assert_eq!(password_clipboard_text(text, 0..2, false).as_deref(), Some("се"));
+        assert_eq!(password_clipboard_text(text, 1..1, false), None);
+    }
+
     // ─── Настоящий путь обработки: клавиши идут через dispatch окна в
     // `on_key_down`, IME — методами `EntityInputHandler`, которые зовёт
     // платформа (а не напрямую в `Core`, как тесты выше). ───────────────────
@@ -1740,6 +2002,23 @@ mod tests {
         let value = value.to_owned();
         let (view, cx) = cx.add_window_view(|_, cx| {
             TextInput::new(Palette::new(true, Accent::ALL[0]), "Поле", cx.focus_handle()).value(value)
+        });
+        let handle = cx.update(|_, app| view.read(app).focus_handle());
+        cx.update(|window, cx| {
+            window.focus(&handle, cx);
+            window.activate_window();
+        });
+        (view, cx)
+    }
+
+    /// Парольное поле настоящим путём: фокус поставлен, маска включена.
+    fn gpui_password_input<'a>(
+        cx: &'a mut gpui::TestAppContext,
+        value: &str,
+    ) -> (gpui::Entity<TextInput>, &'a mut gpui::VisualTestContext) {
+        let value = value.to_owned();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            TextInput::new(Palette::new(true, Accent::ALL[0]), "Пароль", cx.focus_handle()).password(true).value(value)
         });
         let handle = cx.update(|_, app| view.read(app).focus_handle());
         cx.update(|window, cx| {
@@ -1815,6 +2094,65 @@ mod tests {
             v.replace_text_in_range(None, "", window, cx);
             assert_eq!(v.text_value(), "аб!привет");
             assert_eq!(v.core.marked, None);
+        });
+    }
+
+    /// Парольное поле: Ctrl+C и Ctrl+X настоящего значения в буфер не
+    /// пишут (буфер как был), а вырезание с выделением удаляет только
+    /// локально; значение программы при этом остаётся настоящим.
+    #[gpui::test]
+    fn password_copy_and_cut_never_write_clipboard(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = gpui_password_input(cx, "секрет");
+        assert!(cx.update(|_, app| view.read(app).is_password()));
+        cx.write_to_clipboard(ClipboardItem::new_string("исходный буфер".to_owned()));
+        // Платформенное выделение в координатах маски: 6 символов.
+        view.update_in(cx, |v, window, cx| v.set_selected_text_range(0..6, window, cx));
+
+        cx.simulate_keystrokes("ctrl-c");
+        assert_eq!(clipboard_text(cx).as_deref(), Some("исходный буфер"), "Ctrl+C в буфер не пишет");
+        assert_eq!(cx.update(|_, app| view.read(app).text_value().to_owned()), "секрет");
+
+        cx.simulate_keystrokes("ctrl-x");
+        assert_eq!(clipboard_text(cx).as_deref(), Some("исходный буфер"), "Ctrl+X в буфер не пишет");
+        assert_eq!(
+            cx.update(|_, app| view.read(app).text_value().to_owned()),
+            "",
+            "вырезание удаляет выделение локально"
+        );
+    }
+
+    /// Парольное поле настоящим путём IME: платформа видит только маску
+    /// (длина и диапазоны — индексы символов, `text_for_range` — маркеры),
+    /// а подстановки по маскированным диапазонам попадают в настоящие
+    /// байты, включая астральный символ и живую композицию.
+    #[gpui::test]
+    fn password_ime_sees_only_masked_coordinates(cx: &mut gpui::TestAppContext) {
+        // Байты настоящего текста: а=0..2, б=2..4, 🚀=4..8; символов 3,
+        // настоящих юнитов UTF-16 было бы 4.
+        let (view, cx) = gpui_password_input(cx, "аб🚀");
+        view.update_in(cx, |v, window, cx| {
+            let mut adjusted = None;
+            let shown = v.text_for_range(0..3, &mut adjusted, window, cx).expect("текст для платформы");
+            assert_eq!(shown, "•••", "платформе — только маркеры");
+            assert_eq!(adjusted, Some(0..3));
+            assert_eq!(v.text_length_utf16(window, cx), Some(3), "длина маски в символах");
+
+            // Маскированный диапазон 2..3 — целый астральный символ.
+            v.set_selected_text_range(2..3, window, cx);
+            assert_eq!(v.selection(), 4..8, "выделение в настоящих байтах");
+            let selected = v.selected_text_range(false, window, cx).expect("выделение платформы");
+            assert_eq!(selected.range, 2..3);
+
+            // Замена по маскированному диапазону бьёт настоящий символ.
+            v.replace_text_in_range(Some(2..3), "!", window, cx);
+            assert_eq!(v.text_value(), "аб!");
+
+            // Живая композиция: marked в настоящих байтах, платформе — маской.
+            v.replace_and_mark_text_in_range(None, "ж", Some(1..1), window, cx);
+            assert_eq!(v.text_value(), "аб!ж");
+            let marked = v.core.marked.clone().expect("композиция активна");
+            assert_eq!(&v.core.text[marked], "ж");
+            assert_eq!(v.marked_text_range(window, cx), Some(3..4));
         });
     }
 }
