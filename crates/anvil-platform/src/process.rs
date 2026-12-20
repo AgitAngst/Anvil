@@ -82,54 +82,6 @@ fn unix_from_filetime(ft: windows_sys::Win32::Foundation::FILETIME) -> Option<i6
     (ticks != 0 && secs > 0).then_some(secs)
 }
 
-/// Показать окно процесса поверх остальных: развернуть, если свёрнуто, и дать фокус.
-/// `false` — видимого окна у процесса нет (например, программа спряталась в трей).
-#[cfg(windows)]
-pub fn focus_window(pid: u32) -> bool {
-    use windows_sys::Win32::Foundation::{HWND, LPARAM};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GW_OWNER, GetWindow, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SW_RESTORE,
-        SetForegroundWindow, ShowWindow,
-    };
-
-    struct Search {
-        pid: u32,
-        found: HWND,
-    }
-    unsafe extern "system" fn visit(hwnd: HWND, data: LPARAM) -> i32 {
-        // SAFETY: `data` — указатель на `Search` из кадра `focus_window`, живой всё время обхода.
-        let search = unsafe { &mut *(data as *mut Search) };
-        let mut owner_pid = 0u32;
-        // SAFETY: обычные запросы к окну, которое нам дал EnumWindows.
-        unsafe {
-            GetWindowThreadProcessId(hwnd, &mut owner_pid);
-            if owner_pid == search.pid && IsWindowVisible(hwnd) != 0 && GetWindow(hwnd, GW_OWNER).is_null() {
-                search.found = hwnd;
-                return 0;
-            }
-        }
-        1
-    }
-
-    let mut search = Search { pid, found: std::ptr::null_mut() };
-    // SAFETY: колбэк получает указатель на `search`, который живёт до конца вызова.
-    unsafe {
-        EnumWindows(Some(visit), &mut search as *mut Search as LPARAM);
-        if search.found.is_null() {
-            return false;
-        }
-        if IsIconic(search.found) != 0 {
-            ShowWindow(search.found, SW_RESTORE);
-        }
-        SetForegroundWindow(search.found) != 0
-    }
-}
-
-#[cfg(not(windows))]
-pub fn focus_window(_pid: u32) -> bool {
-    false
-}
-
 /// Вне Windows Anvil пока не следит за процессами.
 #[cfg(not(windows))]
 pub fn snapshot() -> Snapshot {
@@ -162,25 +114,6 @@ pub fn wait_exit(pid: u32, timeout: std::time::Duration) -> bool {
 fn missing_process(error: std::io::Error) -> bool {
     // Отказ доступа не означает, что процесс завершился.
     error.raw_os_error() == Some(windows_sys::Win32::Foundation::ERROR_INVALID_PARAMETER as i32)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[cfg(windows)]
-    #[test]
-    fn denied_handle_does_not_confirm_exit() {
-        assert!(!missing_process(std::io::Error::from_raw_os_error(5)));
-        assert!(missing_process(std::io::Error::from_raw_os_error(87)));
-        assert!(!wait_exit(std::process::id(), std::time::Duration::ZERO));
-        assert!(!same_process(std::process::id(), 0));
-    }
-
-    #[test]
-    fn refuse_process_group_zero() {
-        assert!(force_stop(0).is_err());
-    }
 }
 
 #[cfg(not(windows))]
@@ -373,3 +306,23 @@ pub fn ctrl_break(pid: u32) -> bool {
         ok
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn denied_handle_does_not_confirm_exit() {
+        assert!(!missing_process(std::io::Error::from_raw_os_error(5)));
+        assert!(missing_process(std::io::Error::from_raw_os_error(87)));
+        assert!(!wait_exit(std::process::id(), std::time::Duration::ZERO));
+        assert!(!same_process(std::process::id(), 0));
+    }
+
+    #[test]
+    fn refuse_process_group_zero() {
+        assert!(force_stop(0).is_err());
+    }
+}
+
