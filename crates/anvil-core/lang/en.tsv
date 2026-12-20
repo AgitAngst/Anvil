@@ -977,3 +977,25 @@ Anvil — оболочка GPUI	Anvil — GPUI shell
 Запуск программ пока недоступен.	Launching programs is not available yet.
 Строка состояния	Status bar
 только чтение · без сохранения	read-only · no saving
+Оформление	Appearance
+Тема	Theme
+Система	System
+Светлая	Light
+Тёмная	Dark
+Язык	Language
+Разделы настроек	Settings sections
+Проверять при запуске	Check at startup
+Предлагать пред-выпуски	Offer pre-releases
+Программа сама узнаёт о новых версиях на GitHub. Больше ничего наружу не отправляет.	The program checks GitHub for new versions on its own. Nothing else is sent out.
+выбран	selected
+У предметов только обычный профиль.	Items only have the default profile.
+Настройки сейчас нельзя менять: оболочка работает без сохранения (демо или файл настроек недоступен для записи).	Settings cannot be changed right now: the shell runs without saving (demo mode, or the settings file is not writable).
+Глобальное сочетание пока меняется только в egui-версии Anvil: оболочка GPUI его ещё не регистрирует.	The global shortcut can still only be changed in the egui version of Anvil: the GPUI shell does not register it yet.
+Автозапуск оболочка GPUI пока не подключает: запись в реестре не читается и не пишется.	The GPUI shell does not wire up autostart yet: the registry entry is neither read nor written.
+Открытие папок оболочка GPUI пока не выполняет.	The GPUI shell does not open folders yet.
+Выбор редактора Godot оболочка GPUI пока не выполняет: обнаружение движков придёт с экранами Кузницы.	The GPUI shell does not pick the Godot editor yet: engine detection arrives with the Forge screens.
+Список редакторов из Unity Hub оболочка GPUI пока не читает.	The GPUI shell does not read the Unity Hub editors list yet.
+Открыть файл слов и перечитать правила оболочка GPUI пока не умеет: это действие egui-версии.	The GPUI shell cannot open the words file or re-check the rules yet: that is an egui-version action.
+Токен: github_pat_…	Token: github_pat_…
+Токен хранится в хранилище ключей Windows. Оболочка GPUI его пока не подключает: ввести и сохранить токен можно в egui-версии (Настройки → Кузница).	The token is stored in the Windows credential store. The GPUI shell does not wire it up yet: enter and save the token in the egui version (Settings → Forge).
+Папка модулей, её открытие и перезагрузка появятся с экраном «Серверы» (задача 8.x).	The modules folder, opening it and reloading appear with the Servers screen (task 8.x).

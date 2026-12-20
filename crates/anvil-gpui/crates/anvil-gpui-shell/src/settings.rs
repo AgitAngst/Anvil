@@ -1,0 +1,1227 @@
+//! Экран настроек GPUI (задача 5.4 OpenSpec `migrate-anvil-desktop`): те же
+//! секции, что egui (`crates/anvil/src/ui/settings.rs`), вкладками «Общее»,
+//! «Пульт», «Запуск», «Движки», «Кузница». Кнопки «Сохранить» нет: каждое
+//! изменение правит `self.config`, зовёт `save_settings`, а при отказе записи
+//! возвращает прежнее значение; корни после успешной записи пересканируются
+//! (`refresh_all`), выбор профиля и списки Пульта — пересчитываются
+//! (`refresh_deck`). Тема и язык здесь дублируют шапку окна (там они тоже
+//! живут и сохраняются через `set_theme`/`set_lang` самого вида).
+//!
+//! Системные функции, которых у GPUI-оболочки ещё нет (глобальное сочетание
+//! быстрого запуска, трей, автозапуск, открытие папок, файл слов, хранилище
+//! ключей GitHub и папка модулей серверов), показаны отключёнными со
+//! строкой-пояснением рядом: недоступное честно подписано, а не притворяется
+//! рабочим. Когда `can_edit()` ложен (демо без `--config`, файл недоступен
+//! для записи), все сохраняющие элементы отключены и экран это говорит
+//! заметкой сверху, а не молча игнорирует нажатия.
+
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use anvil_core::config::{Config, OpenOn, Output};
+use anvil_core::deck::{Group, Kind, chosen, numbered, profiles};
+use anvil_gpui::a11y::tab_stop_handle;
+use anvil_gpui::choice::{Segmented, SegmentedOption, TabOption, Tabs};
+use anvil_gpui::icons::Icon;
+use anvil_gpui::palette::Palette;
+use anvil_gpui::sizes;
+use anvil_gpui::{Button, Dot, FieldRow, IconButton, Mono, Note, SectionLabel, Switch, TextInput, Title, Tone};
+use anvil_gpui::{Lang as GpuiLang, ThemeChoice as GpuiTheme};
+use gpui::prelude::*;
+use gpui::{Context, Div, ElementId, Entity, FocusHandle, Window, div, px};
+
+use super::{ShellMode, ShellView, col, lang_core, lang_gpui, project_label, theme_core, theme_gpui};
+
+/// Строка словаря ядра, как принято в оболочке.
+fn t(ru: &'static str) -> &'static str {
+    anvil_core::i18n::t(ru)
+}
+
+/// Вкладки экрана в том же порядке, что диалог egui-настроек.
+const SETTINGS_TABS: [&str; 5] = ["Общее", "Пульт", "Запуск", "Движки", "Кузница"];
+
+/// Заголовок раздела вкладки (подпись набора, как `section_label` в egui).
+fn section(palette: Palette, id: &'static str, label: &'static str) -> SectionLabel {
+    SectionLabel::new(palette, id, t(label))
+}
+
+/// Палевое поле строки пути/списка: подложка `raised`, скругление контроля,
+/// моноширинный текст слева, действие справа (как `path_row` в egui).
+fn path_row(palette: Palette, text: impl Into<gpui::SharedString>, trailing: Div) -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(sizes::GAP_X))
+        .w_full()
+        .rounded(px(sizes::RADIUS_CONTROL))
+        .bg(col(palette.raised))
+        .px(px(10.0))
+        .py(px(sizes::GAP_Y))
+        .child(div().flex_1().min_w(px(0.0)).child(Mono::decorative(palette, text)))
+        .child(trailing)
+}
+
+/// Включить вид проекта по маркерам папки (как `App::enable_kind_of` в egui):
+/// папку только что добавили к корням — проекты в ней должны находиться.
+fn enable_kind_of(config: &mut Config, dir: &Path) {
+    let want = if dir.join("Cargo.toml").exists() {
+        Some("rust")
+    } else if dir.join("project.godot").exists() {
+        Some("godot")
+    } else if dir.join("Assets").join("ProjectSettings").join("ProjectVersion.txt").exists() {
+        Some("unity")
+    } else {
+        None
+    };
+    if let Some(kind) = want
+        && !config.kinds.iter().any(|k| k.eq_ignore_ascii_case(kind))
+    {
+        config.kinds.push(kind.to_owned());
+    }
+}
+
+impl ShellView {
+    /// Экран настроек: заголовок, вкладки и тело выбранной секции.
+    pub(crate) fn settings_content(&mut self, palette: Palette, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let editable = self.can_edit();
+        let mut page = Self::page_base(palette).child(Title::decorative(palette, t("Настройки"))).child(
+            Tabs::new(
+                palette,
+                "shell-settings-tabs",
+                t("Разделы настроек"),
+                SETTINGS_TABS.iter().map(|key| TabOption::new(t(key))).collect(),
+                self.settings_tab,
+            )
+            .focus_handles(self.focus_settings_tabs.clone())
+            .on_select(cx, |this, index, _window, cx| {
+                if index == this.settings_tab {
+                    return;
+                }
+                // Псевдонимы уходят в конфиг при смене вкладки, как `flush`
+                // в egui при уходе с вкладки «Пульт» (не на каждую букву).
+                this.settings_flush_aliases(cx);
+                this.settings_tab = index;
+                cx.notify();
+            }),
+        );
+        if !editable {
+            page = page.child(Note::decorative(
+                palette,
+                t("Настройки сейчас нельзя менять: оболочка работает без сохранения (демо или файл настроек недоступен для записи)."),
+            ));
+        }
+        let body = match self.settings_tab {
+            0 => self.settings_general(palette, cx),
+            1 => self.settings_deck(palette, window, cx),
+            2 => self.settings_launch(palette, cx),
+            3 => self.settings_engines(palette, cx),
+            _ => self.settings_forge(palette, cx),
+        };
+        page.child(body)
+    }
+
+    /// Ручка фокуса строки списка по стабильному ключу: создаётся один раз
+    /// и кэшируется — новая ручка каждый кадр теряла бы место в Tab.
+    fn settings_focus(&mut self, cx: &mut Context<Self>, id: &str) -> FocusHandle {
+        self.settings_dyn_focus.entry(id.to_owned()).or_insert_with(|| tab_stop_handle(cx)).clone()
+    }
+
+    /// Переключатель секции: новое значение отдаётся `apply`, который правит
+    /// конфиг и откатывает при отказе записи.
+    #[allow(clippy::too_many_arguments)]
+    fn settings_switch(
+        &self,
+        palette: Palette,
+        id: &'static str,
+        name: &'static str,
+        value: bool,
+        focus: FocusHandle,
+        disabled: bool,
+        cx: &mut Context<Self>,
+        apply: impl Fn(&mut ShellView, bool, &mut Context<ShellView>) + 'static,
+    ) -> Switch {
+        Switch::new(palette, id, t(name), value).disabled(disabled).focus(focus).on_click(
+            cx,
+            move |this, _window, cx| {
+                apply(this, !value, cx);
+                cx.notify();
+            },
+        )
+    }
+
+    /// Применить набранные псевдонимы в конфиг и сохранить (если изменились).
+    /// Поле пишет текст в общий холдер (`settings_alias_texts`), сюда он
+    /// попадает при уходе с вкладки Пульта, смене экрана и действиях строк.
+    pub(crate) fn settings_flush_aliases(&mut self, cx: &mut Context<Self>) {
+        if self.settings_alias_texts.borrow().is_empty() {
+            return;
+        }
+        let texts = self.settings_alias_texts.borrow().clone();
+        let backup = self.config.deck.aliases.clone();
+        let mut changed = false;
+        for (key, text) in &texts {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                changed |= self.config.deck.aliases.remove(key).is_some();
+            } else if self.config.deck.aliases.get(key).map(String::as_str) != Some(trimmed) {
+                changed = true;
+                self.config.deck.aliases.insert(key.clone(), trimmed.to_owned());
+            }
+        }
+        if changed && !self.save_settings(cx) {
+            self.config.deck.aliases = backup;
+        }
+    }
+
+    /// Поле псевдонима закреплённого предмета: сущность создаётся один раз
+    /// на ключ предмета и кэшируется; текст в конфиг применяет
+    /// [`Self::settings_flush_aliases`], а не `on_change` — иначе сохранение
+    /// на диске шло бы на каждую букву.
+    fn settings_alias_field(
+        &mut self,
+        palette: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        item_key: &str,
+        current: &str,
+    ) -> Entity<TextInput> {
+        if let Some(field) = self.settings_alias_fields.get(item_key) {
+            return field.clone();
+        }
+        let disabled = !self.can_edit();
+        let focus = tab_stop_handle(cx);
+        let texts = Rc::clone(&self.settings_alias_texts);
+        let key = item_key.to_owned();
+        let id = format!("shell-settings-alias-{item_key}");
+        let field = cx.new(|_cx| {
+            TextInput::new(palette, t("псевдоним"), focus)
+                .element_id(ElementId::from(id))
+                .placeholder(t("псевдоним"))
+                .mono(true)
+                .clearable(false)
+                .disabled(disabled)
+                .on_change(move |value, _window, _cx| {
+                    texts.borrow_mut().insert(key.clone(), value.to_owned());
+                })
+        });
+        field.update(cx, |field, cx| field.set_value(current, window, cx));
+        self.settings_alias_texts.borrow_mut().entry(item_key.to_owned()).or_insert_with(|| current.to_owned());
+        self.settings_alias_fields.insert(item_key.to_owned(), field.clone());
+        field
+    }
+
+    /// Добавить папку с проектами: системный выбор папки, дедуп по тому же
+    /// правилу папок, вид проекта включается, запись, перескан.
+    fn settings_add_root(&mut self, cx: &mut Context<Self>) {
+        if !self.can_edit() {
+            return;
+        }
+        let picked = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(t("Папка с проектами").into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else { return };
+            let Some(dir) = paths.into_iter().next() else { return };
+            let _ = this.update(cx, |this, cx| {
+                if this.config.roots.iter().any(|r| anvil_core::source::same_dir(r, &dir)) {
+                    return;
+                }
+                enable_kind_of(&mut this.config, &dir);
+                this.config.roots.push(dir);
+                if this.save_settings(cx) {
+                    this.refresh_all(cx);
+                } else {
+                    this.config.roots.pop();
+                }
+            });
+        })
+        .detach();
+    }
+
+    // ─── Общее: оформление (тема/язык — те же, что в шапке) и обновления ───
+
+    fn settings_general(&mut self, palette: Palette, cx: &mut Context<Self>) -> Div {
+        let editable = self.can_edit();
+        let mut body = div().flex().flex_col().gap(px(sizes::GAP_SECTIONS));
+        body = body.child(section(palette, "shell-settings-appearance", "Оформление"));
+        body = body.child(
+            FieldRow::new(palette, "shell-settings-row-theme", t("Тема")).child(
+                Segmented::new(
+                    palette,
+                    "shell-settings-theme",
+                    t("Тема"),
+                    vec![
+                        SegmentedOption::new(GpuiTheme::System, t("Система")).icon(Icon::Monitor).disabled(!editable),
+                        SegmentedOption::new(GpuiTheme::Light, t("Светлая")).icon(Icon::Sun).disabled(!editable),
+                        SegmentedOption::new(GpuiTheme::Dark, t("Тёмная")).icon(Icon::Moon).disabled(!editable),
+                    ],
+                    theme_gpui(self.config.common.theme),
+                )
+                .focus_handles(self.focus_set_theme.clone())
+                .on_change(cx, |this, choice, window, cx| this.set_theme(theme_core(choice), window, cx)),
+            ),
+        );
+        body = body.child(
+            FieldRow::new(palette, "shell-settings-row-lang", t("Язык")).child(
+                Segmented::new(
+                    palette,
+                    "shell-settings-lang",
+                    t("Язык"),
+                    vec![
+                        SegmentedOption::new(GpuiLang::Ru, GpuiLang::Ru.native_name()).disabled(!editable),
+                        SegmentedOption::new(GpuiLang::En, GpuiLang::En.native_name()).disabled(!editable),
+                    ],
+                    lang_gpui(self.config.common.language),
+                )
+                .focus_handles(self.focus_set_lang.clone())
+                .on_change(cx, |this, lang, window, cx| this.set_lang(lang_core(lang), window, cx)),
+            ),
+        );
+        body = body.child(section(palette, "shell-settings-updates", "Обновления"));
+        body = body.child(self.settings_switch(
+            palette,
+            "shell-settings-check-updates",
+            "Проверять при запуске",
+            self.config.common.check_updates,
+            self.focus_check_updates.clone(),
+            !editable,
+            cx,
+            |this, on, cx| {
+                let old = this.config.common.check_updates;
+                this.config.common.check_updates = on;
+                if !this.save_settings(cx) {
+                    this.config.common.check_updates = old;
+                }
+            },
+        ));
+        body = body.child(self.settings_switch(
+            palette,
+            "shell-settings-prerelease",
+            "Предлагать пред-выпуски",
+            self.config.common.prerelease,
+            self.focus_prerelease.clone(),
+            !editable || !self.config.common.check_updates,
+            cx,
+            |this, on, cx| {
+                let old = this.config.common.prerelease;
+                this.config.common.prerelease = on;
+                if !this.save_settings(cx) {
+                    this.config.common.prerelease = old;
+                }
+            },
+        ));
+        body = body.child(Note::decorative(
+            palette,
+            t("Программа сама узнаёт о новых версиях на GitHub. Больше ничего наружу не отправляет."),
+        ));
+        body
+    }
+
+    // ─── Пульт: закреплённое, профили предметов, убранное ───
+
+    fn settings_deck(&mut self, palette: Palette, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let editable = self.can_edit();
+        let mut body = div().flex().flex_col().gap(px(sizes::GAP_SECTIONS));
+
+        // Закреплённое: строки в порядке Пульта (нумерация Alt+1…9 — как у
+        // Пульта и палитры), закреплённое вне Пульта — в конце без номера.
+        body = body.child(section(palette, "shell-settings-pinned", "Закреплённое"));
+        if self.config.deck.pinned.is_empty() {
+            body = body.child(Note::decorative(
+                palette,
+                t("Ничего не закреплено — закрепить можно в меню строки Пульта (Ctrl+P)."),
+            ));
+        } else {
+            body = body.child(Note::decorative(
+                palette,
+                t("Alt+1…9 в быстром запуске и на Пульте — по этому порядку. Псевдоним: набрать его точно — предмет первым."),
+            ));
+            struct PinnedRow {
+                key: String,
+                name: String,
+                group: Option<Group>,
+            }
+            let mut rows: Vec<PinnedRow> = numbered(&self.items, &self.config.deck)
+                .iter()
+                .map(|item| PinnedRow { key: item.key.clone(), name: item.name.clone(), group: Some(item.group) })
+                .collect();
+            for key in self.config.deck.pinned.clone() {
+                if !rows.iter().any(|r| r.key == key) {
+                    rows.push(PinnedRow { key: key.clone(), name: key.clone(), group: None });
+                }
+            }
+            for (n, row) in rows.iter().enumerate() {
+                let on_deck = row.group.is_some();
+                // Сосед — только в той же группе на Пульте: группы идут в своём порядке.
+                let same = |other: Option<&PinnedRow>| other.is_some_and(|o| on_deck && o.group == row.group);
+                let up_on = same(n.checked_sub(1).and_then(|i| rows.get(i)));
+                let down_on = same(rows.get(n + 1));
+                let keys = if on_deck && n < 9 { format!("Alt+{}", n + 1) } else { String::new() };
+
+                let mut line = div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(sizes::GAP_X))
+                    .child(div().w(px(48.0)).flex_none().child(Mono::decorative(palette, keys)))
+                    .child(div().flex_1().min_w(px(0.0)).child(if on_deck {
+                        div().child(row.name.clone())
+                    } else {
+                        div().child(Mono::decorative(palette, row.name.clone()))
+                    }));
+                if on_deck {
+                    let alias = self.config.deck.aliases.get(&row.key).cloned().unwrap_or_default();
+                    let field = self.settings_alias_field(palette, window, cx, &row.key, &alias);
+                    line = line.child(div().w(px(140.0)).flex_none().child(field));
+                }
+                let row_key = row.key.clone();
+                let up_key = n.checked_sub(1).and_then(|i| rows.get(i)).filter(|_| up_on).map(|o| o.key.clone());
+                let down_key = rows.get(n + 1).filter(|_| down_on).map(|o| o.key.clone());
+                let focus_for = |this: &mut ShellView, cx: &mut Context<ShellView>, suffix: &str| {
+                    this.settings_focus(cx, &format!("pinned:{suffix}:{}", row_key))
+                };
+                line = line
+                    .child(
+                        IconButton::at(
+                            palette,
+                            ElementId::named_usize("shell-settings-pinned-up", n),
+                            Icon::ChevronUp,
+                            t("Выше"),
+                        )
+                        .disabled(!editable || !up_on)
+                        .focus(focus_for(self, cx, "up"))
+                        .on_click(cx, {
+                            let row_key = row_key.clone();
+                            move |this, _window, cx| {
+                                this.settings_flush_aliases(cx);
+                                let Some(other) = up_key.clone() else { return };
+                                let pos = |keys: &[String], k: &str| keys.iter().position(|x| x == k);
+                                let keys = this.config.deck.pinned.clone();
+                                let (a, b) = (pos(&keys, &row_key), pos(&keys, &other));
+                                if let (Some(a), Some(b)) = (a, b) {
+                                    this.config.deck.pinned.swap(a, b);
+                                    if this.save_settings(cx) {
+                                        this.refresh_deck(cx);
+                                    } else {
+                                        this.config.deck.pinned.swap(a, b);
+                                    }
+                                }
+                            }
+                        }),
+                    )
+                    .child(
+                        IconButton::at(
+                            palette,
+                            ElementId::named_usize("shell-settings-pinned-down", n),
+                            Icon::ArrowDown,
+                            t("Ниже"),
+                        )
+                        .disabled(!editable || !down_on)
+                        .focus(focus_for(self, cx, "down"))
+                        .on_click(cx, {
+                            let row_key = row_key.clone();
+                            move |this, _window, cx| {
+                                this.settings_flush_aliases(cx);
+                                let Some(other) = down_key.clone() else { return };
+                                let pos = |keys: &[String], k: &str| keys.iter().position(|x| x == k);
+                                let keys = this.config.deck.pinned.clone();
+                                if let (Some(a), Some(b)) = (pos(&keys, &row_key), pos(&keys, &other)) {
+                                    this.config.deck.pinned.swap(a, b);
+                                    if this.save_settings(cx) {
+                                        this.refresh_deck(cx);
+                                    } else {
+                                        this.config.deck.pinned.swap(a, b);
+                                    }
+                                }
+                            }
+                        }),
+                    )
+                    .child(
+                        IconButton::at(
+                            palette,
+                            ElementId::named_usize("shell-settings-pinned-unpin", n),
+                            Icon::Close,
+                            t("Открепить"),
+                        )
+                        .disabled(!editable)
+                        .focus(focus_for(self, cx, "unpin"))
+                        .on_click(cx, {
+                            let row_key = row_key.clone();
+                            move |this, _window, cx| {
+                                this.settings_flush_aliases(cx);
+                                let pinned_backup = this.config.deck.pinned.clone();
+                                let alias_backup = this.config.deck.aliases.get(&row_key).cloned();
+                                this.config.deck.pinned.retain(|k| *k != row_key);
+                                this.config.deck.aliases.remove(&row_key);
+                                this.settings_alias_fields.remove(&row_key);
+                                this.settings_alias_texts.borrow_mut().remove(&row_key);
+                                if this.save_settings(cx) {
+                                    this.refresh_deck(cx);
+                                } else {
+                                    this.config.deck.pinned = pinned_backup;
+                                    if let Some(alias) = alias_backup {
+                                        this.config.deck.aliases.insert(row_key.clone(), alias);
+                                    }
+                                }
+                            }
+                        }),
+                    );
+                if !on_deck {
+                    line = line.child(Note::decorative(palette, t("не на Пульте")));
+                }
+                body = body.child(
+                    div()
+                        .rounded(px(sizes::RADIUS_CONTROL))
+                        .bg(col(palette.raised))
+                        .px(px(10.0))
+                        .py(px(sizes::GAP_Y))
+                        .child(line),
+                );
+            }
+        }
+
+        // Профили предметов: выбор того профиля, с которым Пульт запускает
+        // предмет (пустой — встроенный «обычный»). Показываются предметы,
+        // у которых выбор вообще есть.
+        body = body.child(section(palette, "shell-settings-profiles", "Профили"));
+        struct ProfileRow {
+            key: String,
+            name: String,
+            options: Vec<(String, String)>,
+            selected: String,
+        }
+        let mut profile_rows: Vec<ProfileRow> = Vec::new();
+        for item in &self.items {
+            let presets = self.config.project(&item.project).presets;
+            let list = profiles(item, &presets, false);
+            if list.len() < 2 {
+                continue;
+            }
+            let selected = chosen(&list, self.config.deck.profile.get(&item.key).map(String::as_str)).name.clone();
+            profile_rows.push(ProfileRow {
+                key: item.key.clone(),
+                name: item.name.clone(),
+                options: list.iter().map(|p| (p.name.clone(), p.label())).collect(),
+                selected,
+            });
+        }
+        if profile_rows.is_empty() {
+            body = body.child(Note::decorative(palette, t("У предметов только обычный профиль.")));
+        }
+        for row in &profile_rows {
+            // Выбор профиля — ряд кнопок: `Segmented` набора принимает только
+            // `Copy`-значения и статичный id, а здесь значение — имя профиля
+            // строкой и ряд у каждого предмета свой. Выбранный профиль —
+            // кнопка `Secondary` с пометкой «выбран» в имени для диктора:
+            // цвет не единственный носитель состояния.
+            let item_key = row.key.clone();
+            let mut choices = div().flex().flex_row().items_center().gap(px(sizes::GAP_X));
+            for (i, (name, label)) in row.options.iter().enumerate() {
+                let selected = *name == row.selected;
+                let spoken = if selected {
+                    format!("{}: {} ({})", row.name, label, t("выбран"))
+                } else {
+                    format!("{}: {}", row.name, label)
+                };
+                let choice_key = item_key.clone();
+                let choice_name = name.clone();
+                let id = ElementId::from(format!("shell-settings-profile-{}-{i}", row.key));
+                let button = if selected {
+                    Button::secondary_at(palette, id, spoken)
+                } else {
+                    Button::ghost_at(palette, id, spoken)
+                };
+                choices = choices.child(
+                    button
+                        .label(label.clone())
+                        .disabled(!editable)
+                        .focus(self.settings_focus(cx, &format!("profile:{}:{i}", row.key)))
+                        .on_click(cx, move |this, _window, cx| {
+                            let old = this.config.deck.profile.get(&choice_key).cloned();
+                            if choice_name.is_empty() {
+                                this.config.deck.profile.remove(&choice_key);
+                            } else {
+                                this.config.deck.profile.insert(choice_key.clone(), choice_name.clone());
+                            }
+                            if this.save_settings(cx) {
+                                this.refresh_deck(cx);
+                            } else {
+                                match old {
+                                    Some(old) => {
+                                        this.config.deck.profile.insert(choice_key.clone(), old);
+                                    }
+                                    None => {
+                                        this.config.deck.profile.remove(&choice_key);
+                                    }
+                                }
+                            }
+                        }),
+                );
+            }
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(sizes::GAP_Y))
+                    .w_full()
+                    .child(div().child(row.name.clone()))
+                    .child(choices),
+            );
+        }
+
+        // Убранное с Пульта — вернуть.
+        body = body.child(section(palette, "shell-settings-removed", "Убрано с Пульта"));
+        if self.config.deck.removed.is_empty() {
+            body = body.child(Note::decorative(palette, t("Ничего не убрано.")));
+        }
+        let removed_rows: Vec<(String, String)> = self
+            .config
+            .deck
+            .removed
+            .iter()
+            .map(|key| {
+                let (project, what) = key.rsplit_once('|').unwrap_or((key.as_str(), ""));
+                let path = self.inputs.iter().map(|p| &p.path).find(|p| p.to_string_lossy().to_lowercase() == project);
+                let name = project_label(path.map_or(Path::new(project), PathBuf::as_path));
+                let label = if what == "engine" || what.is_empty() { name } else { format!("{name} · {what}") };
+                (key.clone(), label)
+            })
+            .collect();
+        for (n, (key, label)) in removed_rows.iter().enumerate() {
+            let restore_key = key.clone();
+            body = body.child(path_row(
+                palette,
+                label.clone(),
+                div().child(
+                    Button::ghost_at(
+                        palette,
+                        ElementId::named_usize("shell-settings-removed-restore", n),
+                        format!("{}: {label}", t("Вернуть")),
+                    )
+                    .label(t("Вернуть"))
+                    .disabled(!editable)
+                    .focus(self.settings_focus(cx, &format!("removed:{key}")))
+                    .on_click(cx, move |this, _window, cx| {
+                        let Some(index) = this.config.deck.removed.iter().position(|k| *k == restore_key) else {
+                            return;
+                        };
+                        let removed = this.config.deck.removed.remove(index);
+                        if this.save_settings(cx) {
+                            this.refresh_deck(cx);
+                        } else {
+                            this.config.deck.removed.insert(index, removed);
+                        }
+                    }),
+                ),
+            ));
+        }
+        body
+    }
+
+    // ─── Запуск: быстрый запуск, окно и трей, запуски и журналы ───
+
+    fn settings_launch(&mut self, palette: Palette, cx: &mut Context<Self>) -> Div {
+        let editable = self.can_edit();
+        let mut body = div().flex().flex_col().gap(px(sizes::GAP_SECTIONS));
+
+        body = body.child(section(palette, "shell-settings-quick", "Быстрый запуск"));
+        // Глобальное сочетание: регистрация и захват следующего нажатия у
+        // GPUI-оболочки пока не подключены (lifecycle Windows — задача 9.x),
+        // поэтому поле показывает заданное сочетание, а кнопка изменения
+        // отключена с пояснением, а не открывает мнимый захват.
+        let combo = if self.config.quick.hotkey.trim().is_empty() {
+            t("Сочетание не задано").to_owned()
+        } else {
+            self.config.quick.hotkey.clone()
+        };
+        body = body.child(
+            FieldRow::new(palette, "shell-settings-row-hotkey", t("Сочетание клавиш")).child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(sizes::GAP_X))
+                    .child(Mono::decorative(palette, combo))
+                    .child(
+                        Button::ghost(palette, "shell-settings-hotkey-change", t("Изменить…"))
+                            .disabled(true)
+                            .focus(self.focus_hotkey_change.clone()),
+                    ),
+            ),
+        );
+        body = body.child(Note::decorative(
+            palette,
+            t("Глобальное сочетание пока меняется только в egui-версии Anvil: оболочка GPUI его ещё не регистрирует."),
+        ));
+        body = body.child(self.settings_switch(
+            palette,
+            "shell-settings-close-after",
+            "Закрывать быстрый запуск после запуска",
+            self.config.quick.close_after,
+            self.focus_close_after.clone(),
+            !editable,
+            cx,
+            |this, on, cx| {
+                let old = this.config.quick.close_after;
+                this.config.quick.close_after = on;
+                if !this.save_settings(cx) {
+                    this.config.quick.close_after = old;
+                }
+            },
+        ));
+        body = body.child(self.settings_switch(
+            palette,
+            "shell-settings-layout",
+            "Искать и в русской раскладке («фь еу» = «am te»)",
+            self.config.quick.layout,
+            self.focus_layout.clone(),
+            !editable,
+            cx,
+            |this, on, cx| {
+                let old = this.config.quick.layout;
+                this.config.quick.layout = on;
+                if !this.save_settings(cx) {
+                    this.config.quick.layout = old;
+                }
+            },
+        ));
+
+        body = body.child(section(palette, "shell-settings-window", "Окно и трей"));
+        body = body.child(
+            FieldRow::new(palette, "shell-settings-row-open-on", t("Открывать на")).child(
+                Segmented::new(
+                    palette,
+                    "shell-settings-open-on",
+                    t("Открывать на"),
+                    vec![
+                        SegmentedOption::new(OpenOn::Deck, t("Пульте")).disabled(!editable),
+                        SegmentedOption::new(OpenOn::Forge, t("Кузнице")).disabled(!editable),
+                        SegmentedOption::new(OpenOn::Last, t("Где был")).disabled(!editable),
+                    ],
+                    self.config.window.open_on,
+                )
+                .focus_handles(self.focus_open_on.clone())
+                .on_change(cx, |this, value, _window, cx| {
+                    let before = this.config.window.open_on;
+                    this.config.window.open_on = value;
+                    this.config.window.last = if this.mode == ShellMode::Forge { OpenOn::Forge } else { OpenOn::Deck };
+                    if !this.save_settings(cx) {
+                        this.config.window.open_on = before;
+                    }
+                    cx.notify();
+                }),
+            ),
+        );
+        // Трей и автозапуск GPUI-оболочка ещё не создаёт и не регистрирует:
+        // переключатели показаны отключёнными с теми же пояснениями, что egui
+        // при отсутствии значка трея, а не как ложные текущие состояния.
+        body = body.child(self.settings_switch(
+            palette,
+            "shell-settings-close-tray",
+            "Крестик прячет Anvil в трей",
+            self.config.window.close_to_tray,
+            self.focus_close_tray.clone(),
+            true,
+            cx,
+            |_this, _on, _cx| {},
+        ));
+        body = body.child(Note::decorative(palette, t("Трея нет: значок не создался")));
+        body = body.child(self.settings_switch(
+            palette,
+            "shell-settings-autostart",
+            "Запускать Anvil при входе в Windows, сразу в трей",
+            false,
+            self.focus_autostart.clone(),
+            true,
+            cx,
+            |_this, _on, _cx| {},
+        ));
+        body = body.child(Note::decorative(
+            palette,
+            t("Автозапуск оболочка GPUI пока не подключает: запись в реестре не читается и не пишется."),
+        ));
+        body = body.child(Note::decorative(
+            palette,
+            t("Выход из Anvil ничего не останавливает: запущенное продолжит работать."),
+        ));
+
+        body = body.child(section(palette, "shell-settings-runs", "Запуски"));
+        body = body.child(self.settings_switch(
+            palette,
+            "shell-settings-notify-crash",
+            "Уведомлять, если программа упала",
+            self.config.notify_crash,
+            self.focus_notify_crash.clone(),
+            !editable,
+            cx,
+            |this, on, cx| {
+                let old = this.config.notify_crash;
+                this.config.notify_crash = on;
+                if !this.save_settings(cx) {
+                    this.config.notify_crash = old;
+                }
+            },
+        ));
+        body = body.child(self.settings_switch(
+            palette,
+            "shell-settings-notify",
+            "Уведомлять о конце долгих задач",
+            self.config.notify,
+            self.focus_notify.clone(),
+            !editable,
+            cx,
+            |this, on, cx| {
+                let old = this.config.notify;
+                this.config.notify = on;
+                if !this.save_settings(cx) {
+                    this.config.notify = old;
+                }
+            },
+        ));
+        body = body.child(
+            FieldRow::new(palette, "shell-settings-row-output", t("Писать вывод")).child(
+                Segmented::new(
+                    palette,
+                    "shell-settings-output",
+                    t("Писать вывод"),
+                    vec![
+                        SegmentedOption::new(Output::Services, t("Службы и сборки")).disabled(!editable),
+                        SegmentedOption::new(Output::All, t("Всё")).disabled(!editable),
+                        SegmentedOption::new(Output::Nothing, t("Ничего")).disabled(!editable),
+                    ],
+                    self.config.runs.output,
+                )
+                .focus_handles(self.focus_output.clone())
+                .on_change(cx, |this, value, _window, cx| {
+                    let before = this.config.runs.output;
+                    this.config.runs.output = value;
+                    if !this.save_settings(cx) {
+                        this.config.runs.output = before;
+                    }
+                    cx.notify();
+                }),
+            ),
+        );
+        let output_note = match self.config.runs.output {
+            Output::Services => {
+                t("Вывод установленных программ не пишется — бережём диск. На запуск — до двух файлов по 5 МБ.")
+            }
+            Output::All => {
+                t("Пишется вывод всех запусков — и установленных программ, и игр. На запуск — до двух файлов по 5 МБ.")
+            }
+            Output::Nothing => t("Вывод запусков в файлы не пишется."),
+        };
+        body = body.child(Note::decorative(palette, output_note));
+        let runs_dir = self.settings_runs_dir();
+        body = body.child(
+            FieldRow::new(palette, "shell-settings-row-runs-dir", t("Журналы и данные")).child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(sizes::GAP_X))
+                    .child(
+                        Button::secondary(palette, "shell-settings-runs-open", t("Открыть папку"))
+                            .disabled(true)
+                            .focus(self.focus_runs_open.clone()),
+                    )
+                    .child(
+                        div().flex_1().min_w(px(0.0)).child(Mono::decorative(palette, runs_dir.display().to_string())),
+                    ),
+            ),
+        );
+        body = body.child(Note::decorative(palette, t("Открытие папок оболочка GPUI пока не выполняет.")));
+        body = body.child(
+            FieldRow::new(palette, "shell-settings-row-force-after", t("Принудительно останавливать через")).child(
+                Segmented::new(
+                    palette,
+                    "shell-settings-force-after",
+                    t("Принудительно останавливать через"),
+                    vec![
+                        SegmentedOption::new(5u32, t("5 с")).disabled(!editable),
+                        SegmentedOption::new(10u32, t("10 с")).disabled(!editable),
+                        SegmentedOption::new(30u32, t("30 с")).disabled(!editable),
+                    ],
+                    self.config.runs.force_after,
+                )
+                .focus_handles(self.focus_force_after.clone())
+                .on_change(cx, |this, value, _window, cx| {
+                    let before = this.config.runs.force_after;
+                    this.config.runs.force_after = value;
+                    if !this.save_settings(cx) {
+                        this.config.runs.force_after = before;
+                    }
+                    cx.notify();
+                }),
+            ),
+        );
+        body = body.child(Note::decorative(
+            palette,
+            t("Столько ждать, пока программа закроется сама; потом — вопрос, остановить ли принудительно."),
+        ));
+        body
+    }
+
+    /// Папка журналов запусков — тем же правилом, что egui
+    /// (`runs::default_dir`): портативная — рядом с `anvil.toml`, иначе
+    /// `%LOCALAPPDATA%\Anvil\run`. Только текст строки: открыть папку
+    /// оболочка пока не умеет (см. пояснение на вкладке).
+    fn settings_runs_dir(&self) -> PathBuf {
+        if let Some(config_path) = &self.config_path {
+            let portable = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf));
+            if portable.as_deref().is_some_and(|dir| config_path.parent() == Some(dir)) {
+                return config_path.with_file_name("run");
+            }
+        }
+        std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("Anvil")
+            .join("run")
+    }
+
+    // ─── Движки: редактор Godot, редакторы Unity из Hub ───
+
+    fn settings_engines(&mut self, palette: Palette, _cx: &mut Context<Self>) -> Div {
+        let mut body = div().flex().flex_col().gap(px(sizes::GAP_SECTIONS));
+
+        body = body.child(section(palette, "shell-settings-godot", "Godot"));
+        let editor = self.config.godot.clone();
+        let (dot_tone, state) = match &editor {
+            Some(_) => (Tone::Success, t("найден")),
+            None => (Tone::Warning, t("не найден")),
+        };
+        let mut godot_line = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(sizes::GAP_X))
+            .child(div().child("Godot"))
+            .child(Dot::decorative(palette, dot_tone))
+            .child(Note::decorative(palette, state));
+        // Выбор exe редактора и поиск в PATH оболочка пока не выполняет:
+        // обнаружение движков — не часть записи настроек (5.4), кнопка
+        // отключена с пояснением ниже, а не открывает мнимый выбор.
+        if editor.is_some() {
+            godot_line = godot_line.child(
+                Button::ghost(palette, "shell-settings-godot-path", t("Искать в PATH"))
+                    .disabled(true)
+                    .focus(self.focus_godot_path.clone()),
+            );
+        }
+        godot_line = godot_line.child(
+            Button::secondary(palette, "shell-settings-godot-choose", t("Выбрать…"))
+                .disabled(true)
+                .focus(self.focus_godot_choose.clone()),
+        );
+        body = body.child(godot_line);
+        if let Some(path) = &editor {
+            body = body.child(Mono::decorative(palette, path.display().to_string()));
+        }
+        let need: Vec<String> = self
+            .inputs
+            .iter()
+            .filter(|p| p.kind == Kind::Godot)
+            .map(|p| match p.engine_version.as_ref().and_then(|v| v.clone()) {
+                Some(v) => format!("{} ({v})", project_label(&p.path)),
+                None => project_label(&p.path),
+            })
+            .collect();
+        if !need.is_empty() {
+            body = body.child(Note::decorative(palette, format!("{} {}", t("Нужен для:"), need.join(", "))));
+        }
+        body = body.child(Note::decorative(
+            palette,
+            t("Выбор редактора Godot оболочка GPUI пока не выполняет: обнаружение движков придёт с экранами Кузницы."),
+        ));
+
+        body = body.child(section(palette, "shell-settings-unity", "Unity"));
+        body = body.child(
+            FieldRow::new(palette, "shell-settings-row-unity-editors", t("Редакторы из Unity Hub"))
+                .child(Note::decorative(palette, t("Список редакторов из Unity Hub оболочка GPUI пока не читает."))),
+        );
+        body = body.child(Note::decorative(palette, t("Проект открывается в версии из его ProjectVersion.txt.")));
+        for project in self.inputs.iter().filter(|p| p.kind == Kind::Unity) {
+            let Some(version) = project.engine_version.as_ref().and_then(|v| v.clone()) else { continue };
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(sizes::GAP_X))
+                    .child(div().child(project_label(&project.path)))
+                    .child(Mono::decorative(palette, version)),
+            );
+        }
+        body
+    }
+
+    // ─── Кузница: корни, скрытые, виды, опрос, сборка, страж, GitHub, серверы ───
+
+    fn settings_forge(&mut self, palette: Palette, cx: &mut Context<Self>) -> Div {
+        let editable = self.can_edit();
+        let mut body = div().flex().flex_col().gap(px(sizes::GAP_SECTIONS));
+
+        body = body.child(section(palette, "shell-settings-roots", "Папки с проектами"));
+        body = body.child(Note::decorative(
+            palette,
+            t("Проект — это сама папка или её подпапка, где есть Cargo.toml, project.godot или проект Unity."),
+        ));
+        let roots = self.config.roots.clone();
+        for (n, root) in roots.iter().enumerate() {
+            let remove_path = root.clone();
+            body = body.child(path_row(
+                palette,
+                root.display().to_string(),
+                div().child(
+                    IconButton::at(
+                        palette,
+                        ElementId::named_usize("shell-settings-root-remove", n),
+                        Icon::Trash,
+                        format!("{}: {}", t("Убрать папку"), root.display()),
+                    )
+                    .disabled(!editable)
+                    .focus(self.settings_focus(cx, &format!("root:{}", root.display())))
+                    .on_click(cx, move |this, _window, cx| {
+                        let Some(index) = this.config.roots.iter().position(|r| *r == remove_path) else {
+                            return;
+                        };
+                        let removed = this.config.roots.remove(index);
+                        if this.save_settings(cx) {
+                            this.refresh_all(cx);
+                        } else {
+                            this.config.roots.insert(index, removed);
+                        }
+                    }),
+                ),
+            ));
+        }
+        body = body.child(
+            Button::secondary(palette, "shell-settings-root-add", t("Добавить папку…"))
+                .disabled(!editable)
+                .focus(self.focus_add_root.clone())
+                .on_click(cx, |this, _window, cx| this.settings_add_root(cx)),
+        );
+
+        if !self.config.hidden.is_empty() {
+            body = body.child(section(palette, "shell-settings-hidden", "Скрытые проекты"));
+            let hidden = self.config.hidden.clone();
+            for (n, path) in hidden.iter().enumerate() {
+                let restore_path = path.clone();
+                body = body.child(path_row(
+                    palette,
+                    project_label(path),
+                    div().child(
+                        Button::ghost_at(
+                            palette,
+                            ElementId::named_usize("shell-settings-hidden-restore", n),
+                            format!("{}: {}", t("Вернуть"), project_label(path)),
+                        )
+                        .label(t("Вернуть"))
+                        .disabled(!editable)
+                        .focus(self.settings_focus(cx, &format!("hidden:{}", path.display())))
+                        .on_click(cx, move |this, _window, cx| {
+                            let Some(index) = this.config.hidden.iter().position(|p| *p == restore_path) else {
+                                return;
+                            };
+                            let removed = this.config.hidden.remove(index);
+                            if this.save_settings(cx) {
+                                this.refresh_deck(cx);
+                            } else {
+                                this.config.hidden.insert(index, removed);
+                            }
+                        }),
+                    ),
+                ));
+            }
+        }
+
+        body = body.child(section(palette, "shell-settings-kinds", "Виды проектов"));
+        for (n, (kind, label)) in
+            [("rust", "Rust"), ("godot", "Godot"), ("unity", "Unity"), ("git", "Git (просто репозиторий)")]
+                .iter()
+                .enumerate()
+        {
+            let on = self.config.kinds.iter().any(|k| k.eq_ignore_ascii_case(kind));
+            let kind_owned = kind.to_string();
+            body = body.child(self.settings_switch(
+                palette,
+                match n {
+                    0 => "shell-settings-kind-rust",
+                    1 => "shell-settings-kind-godot",
+                    2 => "shell-settings-kind-unity",
+                    _ => "shell-settings-kind-git",
+                },
+                label,
+                on,
+                self.focus_kinds[n].clone(),
+                !editable,
+                cx,
+                move |this, on, cx| {
+                    let backup = this.config.kinds.clone();
+                    if on {
+                        if !this.config.kinds.iter().any(|k| k.eq_ignore_ascii_case(&kind_owned)) {
+                            this.config.kinds.push(kind_owned.clone());
+                        }
+                    } else {
+                        this.config.kinds.retain(|k| !k.eq_ignore_ascii_case(&kind_owned));
+                    }
+                    if this.save_settings(cx) {
+                        this.refresh_all(cx);
+                    } else {
+                        this.config.kinds = backup;
+                    }
+                },
+            ));
+        }
+
+        body = body.child(section(palette, "shell-settings-fetch", "Опрос origin"));
+        body = body.child(
+            FieldRow::new(palette, "shell-settings-row-fetch", t("Проверять новые коммиты")).child(
+                Segmented::new(
+                    palette,
+                    "shell-settings-fetch",
+                    t("Проверять новые коммиты"),
+                    vec![
+                        SegmentedOption::new(0u32, t("вручную")).disabled(!editable),
+                        SegmentedOption::new(5u32, t("5 мин")).disabled(!editable),
+                        SegmentedOption::new(15u32, t("15 мин")).disabled(!editable),
+                        SegmentedOption::new(60u32, t("час")).disabled(!editable),
+                    ],
+                    self.config.fetch_minutes,
+                )
+                .focus_handles(self.focus_fetch.clone())
+                .on_change(cx, |this, value, _window, cx| {
+                    let before = this.config.fetch_minutes;
+                    this.config.fetch_minutes = value;
+                    if !this.save_settings(cx) {
+                        this.config.fetch_minutes = before;
+                    }
+                    cx.notify();
+                }),
+            ),
+        );
+        body = body.child(Note::decorative(
+            palette,
+            t("git fetch только узнаёт о новом на origin и ничего не меняет в рабочей копии."),
+        ));
+
+        body = body.child(section(palette, "shell-settings-build", "Сборка"));
+        body = body.child(
+            FieldRow::new(palette, "shell-settings-row-build-jobs", t("Сборок разом (cargo -j)")).child(
+                Segmented::new(
+                    palette,
+                    "shell-settings-build-jobs",
+                    t("Сборок разом (cargo -j)"),
+                    vec![
+                        SegmentedOption::new(0u32, t("авто")).disabled(!editable),
+                        SegmentedOption::new(8u32, "8").disabled(!editable),
+                        SegmentedOption::new(4u32, "4").disabled(!editable),
+                        SegmentedOption::new(2u32, "2").disabled(!editable),
+                    ],
+                    self.config.build_jobs,
+                )
+                .focus_handles(self.focus_build_jobs.clone())
+                .on_change(cx, |this, value, _window, cx| {
+                    let before = this.config.build_jobs;
+                    this.config.build_jobs = value;
+                    if !this.save_settings(cx) {
+                        this.config.build_jobs = before;
+                    }
+                    cx.notify();
+                }),
+            ),
+        );
+        body = body.child(Note::decorative(
+            palette,
+            t("Меньше — медленнее, но надёжнее: большим workspace может не хватить памяти на компоновку."),
+        ));
+
+        // Страж правил: переключатели — конфиг; повторная проверка проектов
+        // и файл слов оболочка не подключают (задачи 7.4 и системные функции).
+        body = body.child(section(palette, "shell-settings-guard", "Страж правил"));
+        body = body.child(self.settings_switch(
+            palette,
+            "shell-settings-guard-enabled",
+            "Проверять правила проектов",
+            self.config.guard.enabled,
+            self.focus_guard_enabled.clone(),
+            !editable,
+            cx,
+            |this, on, cx| {
+                let old = this.config.guard.enabled;
+                this.config.guard.enabled = on;
+                if !this.save_settings(cx) {
+                    this.config.guard.enabled = old;
+                }
+            },
+        ));
+        body = body.child(self.settings_switch(
+            palette,
+            "shell-settings-guard-block",
+            "Не давать выпускать при нарушениях",
+            self.config.guard.block_release,
+            self.focus_guard_block.clone(),
+            !editable,
+            cx,
+            |this, on, cx| {
+                let old = this.config.guard.block_release;
+                this.config.guard.block_release = on;
+                if !this.save_settings(cx) {
+                    this.config.guard.block_release = old;
+                }
+            },
+        ));
+        body = body.child(Note::decorative(
+            palette,
+            t("Слова, которых не должно быть в публичных репозиториях. Файл лежит рядом с anvil.toml и в git не попадает."),
+        ));
+        body = body.child(Note::decorative(
+            palette,
+            t("Открыть файл слов и перечитать правила оболочка GPUI пока не умеет: это действие egui-версии."),
+        ));
+
+        // GitHub: токен хранится в хранилище ключей ОС — оболочка его пока
+        // не подключает, поэтому поле ввода отключено всегда, а не только
+        // без прав: вводить «в никуда» экран не даёт.
+        body = body.child(section(palette, "shell-settings-github", "GitHub"));
+        body = body.child(div().w_full().child(self.settings_token_field.clone()));
+        body = body.child(Note::decorative(
+            palette,
+            t("Токен хранится в хранилище ключей Windows. Оболочка GPUI его пока не подключает: ввести и сохранить токен можно в egui-версии (Настройки → Кузница)."),
+        ));
+
+        // Серверы: переключатель скрытых модулей — конфиг; папка модулей,
+        // её открытие и перезагрузка — системные функции следующих этапов.
+        body = body.child(section(palette, "shell-settings-servers", "Серверы"));
+        body = body.child(self.settings_switch(
+            palette,
+            "shell-settings-show-hidden-modules",
+            "Скрытые модули",
+            self.config.show_hidden_modules,
+            self.focus_show_hidden_modules.clone(),
+            !editable,
+            cx,
+            |this, on, cx| {
+                let old = this.config.show_hidden_modules;
+                this.config.show_hidden_modules = on;
+                if !this.save_settings(cx) {
+                    this.config.show_hidden_modules = old;
+                }
+            },
+        ));
+        body = body.child(Note::decorative(
+            palette,
+            t("Модули с hidden = true в манифесте видны в «Серверы» только при включённом переключателе."),
+        ));
+        body = body.child(Note::decorative(
+            palette,
+            t("Папка модулей, её открытие и перезагрузка появятся с экраном «Серверы» (задача 8.x)."),
+        ));
+        body
+    }
+}
