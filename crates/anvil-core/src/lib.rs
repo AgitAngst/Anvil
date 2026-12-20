@@ -14,6 +14,7 @@ pub mod machine;
 pub mod marks;
 pub mod meta;
 pub mod navigation;
+pub mod profile;
 pub mod sections;
 pub mod session;
 pub mod source;

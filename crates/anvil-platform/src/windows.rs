@@ -101,45 +101,118 @@ fn with_key(name: &str, f: impl FnOnce(windows_sys::Win32::System::Registry::HKE
     if status == 0 { Ok(()) } else { Err(format!("registry: {status}")) }
 }
 
-pub(super) fn claim_instance(prefix: &str, config: &std::path::Path) -> crate::InstanceClaim {
-    use crate::InstanceClaim;
-    use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, WAIT_ABANDONED, WAIT_OBJECT_0};
-    use windows_sys::Win32::System::Threading::{
-        CreateMutexW, EVENT_MODIFY_STATE, OpenEventW, SetEvent, WaitForSingleObject,
-    };
-    let mutex_name = wide(&crate::instance_name(prefix, config, "instance"));
-    // SAFETY: строки оканчиваются нулём; дескриптор мьютекса нарочно живёт до конца процесса —
-    // Windows освободит его при выходе.
-    unsafe {
-        let mutex = CreateMutexW(std::ptr::null(), 1, mutex_name.as_ptr());
-        if mutex.is_null() || GetLastError() != ERROR_ALREADY_EXISTS {
-            return InstanceClaim::Fresh;
-        }
-        let event_name = wide(&crate::instance_name(prefix, config, "show"));
-        let event = OpenEventW(EVENT_MODIFY_STATE, 0, event_name.as_ptr());
+/// Создать событие «покажись» сразу при занятии места. Дескриптор нарочно живёт до конца
+/// процесса. Если событие уже есть (мы новый владелец после перезапуска, а объект ещё не
+/// уничтожен), `CreateEventW` вернёт его же — это не ошибка.
+fn create_show_event(prefix: &str, canonical: &std::path::Path) -> Result<usize, String> {
+    use windows_sys::Win32::Foundation::GetLastError;
+    use windows_sys::Win32::System::Threading::CreateEventW;
+    let name = wide(&crate::instance_name(prefix, canonical, "show"));
+    // SAFETY: строка оканчивается нулём; событие с автосбросом, изначально не подано.
+    let event = unsafe { CreateEventW(std::ptr::null(), 0, 0, name.as_ptr()) };
+    if event.is_null() {
+        // SAFETY: только чтение кода последней ошибки.
+        let error = unsafe { GetLastError() };
+        return Err(format!("show event: {error}"));
+    }
+    Ok(event as usize)
+}
+
+/// Сигналить владельцу «покажись». Владелец мог ещё не создать событие: новый создаёт его
+/// при занятии места, а прежний egui — только при старте прослушивания; ранний повторный
+/// запуск потому ждёт событие до 5 с, а не теряет активацию. Не дождались или сигнал не
+/// прошёл — `Err`: активация не состоялась, и притворяться нечем.
+fn signal_show(prefix: &str, canonical: &std::path::Path) -> Result<(), String> {
+    use std::time::{Duration, Instant};
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError};
+    use windows_sys::Win32::System::Threading::{EVENT_MODIFY_STATE, OpenEventW, SetEvent};
+    let name = wide(&crate::instance_name(prefix, canonical, "show"));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut last_error = 0;
+    loop {
+        // SAFETY: строка оканчивается нулём и живёт до конца вызова.
+        let event = unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr()) };
         if !event.is_null() {
-            SetEvent(event);
-            windows_sys::Win32::Foundation::CloseHandle(event);
+            // SAFETY: дескриптор только что открыт этим потоком; закрывается ниже.
+            let signalled = unsafe { SetEvent(event) };
+            let error = if signalled == 0 { unsafe { GetLastError() } } else { 0 };
+            // SAFETY: дескриптор из OpenEventW выше, закрывается один раз.
+            unsafe { CloseHandle(event) };
+            return if signalled != 0 { Ok(()) } else { Err(format!("show event signal: {error}")) };
         }
-        let result = WaitForSingleObject(mutex, 5000);
-        if result == WAIT_OBJECT_0 || result == WAIT_ABANDONED {
-            InstanceClaim::Restarted
-        } else {
-            InstanceClaim::Taken
+        // SAFETY: только чтение кода последней ошибки.
+        last_error = unsafe { GetLastError() };
+        if Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Err(format!("show event: {last_error}"))
+}
+
+pub(super) fn claim_instance(prefix: &str, config: &std::path::Path) -> Result<crate::InstanceClaim, String> {
+    use crate::InstanceClaim;
+    use windows_sys::Win32::Foundation::{
+        ERROR_ALREADY_EXISTS, GetLastError, SetLastError, WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    };
+    use windows_sys::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
+    let canonical = super::canonical_profile_path(config);
+    let mutex_name = wide(&crate::instance_name(prefix, &canonical, "instance"));
+    // SAFETY: только сброс кода последней ошибки перед созданием, чтобы успех отличался
+    // от «объект уже был» надёжно, а не по остатку от прошлых вызовов этого потока.
+    unsafe { SetLastError(0) };
+    // SAFETY: строка оканчивается нулём; дескриптор мьютекса нарочно живёт до конца процесса —
+    // Windows освободит его при выходе. Создатель владеет мьютексом сразу (bInitialOwner=1).
+    let mutex = unsafe { CreateMutexW(std::ptr::null(), 1, mutex_name.as_ptr()) };
+    // SAFETY: только чтение кода последней ошибки, сразу после создания.
+    let created_error = unsafe { GetLastError() };
+    if mutex.is_null() {
+        return Err(format!("instance mutex: {created_error}"));
+    }
+    if created_error != ERROR_ALREADY_EXISTS {
+        // Свежий владелец: событие «покажись» нужно уже сейчас, иначе повторный запуск
+        // в первые мгновения (до прослушивания) потеряет активацию.
+        create_show_event(prefix, &canonical)?;
+        return Ok(InstanceClaim::Fresh);
+    }
+    // Место занято: сначала разбудить владельца, потом дождаться его конца (перезапуск
+    // после обновления) или честно сказать `Taken`. Владелец умер, пока ждали событие, —
+    // ожидание ниже вернёт `Restarted`, а неудавшийся сигнал уже не важен.
+    let signalled = signal_show(prefix, &canonical);
+    // SAFETY: дескриптор из CreateMutexW выше, не закрывается.
+    let result = unsafe { WaitForSingleObject(mutex, 5000) };
+    match result {
+        WAIT_OBJECT_0 | WAIT_ABANDONED => {
+            create_show_event(prefix, &canonical)?;
+            Ok(InstanceClaim::Restarted)
+        }
+        WAIT_TIMEOUT => {
+            signalled?;
+            Ok(InstanceClaim::Taken)
+        }
+        result => {
+            // WAIT_FAILED и всё прочее — ошибка ожидания, а не `Taken`.
+            // SAFETY: только чтение кода последней ошибки.
+            Err(format!("instance mutex wait {result}: {}", unsafe { GetLastError() }))
         }
     }
 }
 
 pub(super) fn listen_show(prefix: &str, config: &std::path::Path, mut on_show: impl FnMut() -> bool + Send + 'static) {
-    use windows_sys::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObject};
-    let wide: Vec<u16> = crate::instance_name(prefix, config, "show").encode_utf16().chain([0]).collect();
-    // SAFETY: событие с автосбросом; дескриптор живёт в потоке до конца процесса.
-    let event = unsafe { CreateEventW(std::ptr::null(), 0, 0, wide.as_ptr()) };
-    if event.is_null() {
-        return;
-    }
-    let event = event as usize;
-    let _ = std::thread::Builder::new().name("instance-show".into()).spawn(move || {
+    use windows_sys::Win32::System::Threading::INFINITE;
+    use windows_sys::Win32::System::Threading::WaitForSingleObject;
+    let canonical = super::canonical_profile_path(config);
+    // Событие обычно уже создано при занятии места и, возможно, уже подано ранним
+    // повторным запуском: автосброс хранит сигнал до первого ожидания, поэтому первый
+    // же `WaitForSingleObject` потока ниже сразу позовёт `on_show`.
+    let event = match create_show_event(prefix, &canonical) {
+        Ok(event) => event,
+        Err(error) => {
+            eprintln!("instance listen: {error}");
+            return;
+        }
+    };
+    let spawned = std::thread::Builder::new().name("instance-show".into()).spawn(move || {
         loop {
             // SAFETY: дескриптор из CreateEventW выше, не закрывается.
             let result = unsafe { WaitForSingleObject(event as _, INFINITE) };
@@ -148,6 +221,9 @@ pub(super) fn listen_show(prefix: &str, config: &std::path::Path, mut on_show: i
             }
         }
     });
+    if let Err(error) = spawned {
+        eprintln!("instance listen: thread: {error}");
+    }
 }
 
 /// Показать окно процесса поверх остальных: развернуть, если свёрнуто, и дать фокус.
@@ -324,7 +400,7 @@ mod tests {
     #[test]
     fn two_processes_same_and_different_config_paths() {
         if let Ok(config) = std::env::var(HOLDER_CONFIG) {
-            assert_eq!(claim_instance(PREFIX, Path::new(&config)), InstanceClaim::Fresh);
+            assert_eq!(claim_instance(PREFIX, Path::new(&config)), Ok(InstanceClaim::Fresh));
             let ready = PathBuf::from(std::env::var(HOLDER_READY).unwrap());
             std::fs::write(&ready, "").unwrap();
             let release = PathBuf::from(std::env::var(HOLDER_RELEASE).unwrap());
@@ -364,8 +440,8 @@ mod tests {
 
         assert!(holder_ready, "holder process did not claim the instance");
         assert!(holder_alive, "holder process exited before the claims");
-        assert_eq!(same_claim, Some(InstanceClaim::Taken));
-        assert_eq!(other_claim, Some(InstanceClaim::Fresh));
+        assert_eq!(same_claim, Some(Ok(InstanceClaim::Taken)));
+        assert_eq!(other_claim, Some(Ok(InstanceClaim::Fresh)));
         assert!(holder_exited, "holder process did not exit on release");
     }
 }
