@@ -14,6 +14,7 @@ pub mod marks;
 pub mod meta;
 pub mod navigation;
 pub mod sections;
+pub mod session;
 pub mod source;
 pub mod theme;
 pub mod wake;

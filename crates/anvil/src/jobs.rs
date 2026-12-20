@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
+use anvil_core::session::Session;
 use anvil_update::install::Source;
 
 use crate::installs;
@@ -173,7 +174,7 @@ pub enum Cmd {
 }
 
 pub fn spawn(
-    wake: crate::wake::Wake,
+    session: Session,
     notifier: Arc<crate::notify::Notifier>,
 ) -> (Sender<Cmd>, Receiver<Event>, Sender<Event>) {
     let (cmd_tx, cmd_rx) = std::sync::mpsc::channel();
@@ -181,13 +182,13 @@ pub fn spawn(
     let events = event_tx.clone();
     std::thread::Builder::new()
         .name("anvil-jobs".into())
-        .spawn(move || Runner { wake, events: event_tx, queue: VecDeque::new(), notifier }.run(cmd_rx))
+        .spawn(move || Runner { session, events: event_tx, queue: VecDeque::new(), notifier }.run(cmd_rx))
         .expect("spawn jobs");
     (cmd_tx, event_rx, events)
 }
 
 struct Runner {
-    wake: crate::wake::Wake,
+    session: Session,
     events: Sender<Event>,
     queue: VecDeque<(JobId, Spec)>,
     notifier: Arc<crate::notify::Notifier>,
@@ -202,8 +203,7 @@ enum Output {
 
 impl Runner {
     fn send(&self, event: Event) {
-        let _ = self.events.send(event);
-        (self.wake)();
+        let _ = self.session.send_now(&self.events, event);
     }
 
     fn run(mut self, commands: Receiver<Cmd>) {
@@ -224,19 +224,29 @@ impl Runner {
                 let title = format!("Anvil · {}", crate::worker::display_name(&spec.project));
                 self.notifier.job_done(title, text, started.elapsed());
             }
-            self.send(Event::Finished(id, outcome));
+            // Завершение заявлено в сессии один раз: повторное событие не уйдёт.
+            if self.session.finish_job(id) {
+                self.send(Event::Finished(id, outcome));
+            }
         }
     }
 
     /// Команда во время работы или ожидания. Возвращает `true`, если отменили текущую задачу.
     fn accept(&mut self, cmd: Cmd, current: Option<JobId>) -> bool {
         match cmd {
-            Cmd::Run(id, spec) => self.queue.push_back((id, *spec)),
+            // Дубль с тем же номером сессия отклоняет ещё до очереди.
+            Cmd::Run(id, spec) => {
+                if self.session.enqueue_job(id) {
+                    self.queue.push_back((id, *spec));
+                }
+            }
             Cmd::Cancel(id) if Some(id) == current => return true,
             Cmd::Cancel(id) => {
                 if let Some(pos) = self.queue.iter().position(|(queued, _)| *queued == id) {
                     self.queue.remove(pos);
-                    self.send(Event::Finished(id, Outcome { cancelled: true, ..Outcome::default() }));
+                    if self.session.finish_job(id) {
+                        self.send(Event::Finished(id, Outcome { cancelled: true, ..Outcome::default() }));
+                    }
                 }
             }
         }
@@ -249,7 +259,10 @@ impl Runner {
 
     /// Выполнить задачу; итог отправляет вызывающий.
     fn execute(&mut self, id: JobId, spec: &Spec, commands: &Receiver<Cmd>) -> Outcome {
-        self.send(Event::Started(id));
+        // Старт заявлен один раз: повторный Started оболочка не увидит.
+        if self.session.start_job(id) {
+            self.send(Event::Started(id));
+        }
         let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
         let outcome = self.execute_steps(id, spec, commands, &mut moved);
         // Сборка не удалась — отодвинутый exe возвращается: «из кода» и дальше запускает прежнюю сборку.
@@ -762,7 +775,7 @@ mod tests {
             }
         });
         let runner = Runner {
-            wake,
+            session: Session::new(wake),
             events: tx,
             queue: VecDeque::new(),
             notifier: Arc::new(crate::notify::Notifier::new(false, PathBuf::new())),

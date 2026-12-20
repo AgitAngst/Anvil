@@ -22,6 +22,7 @@ use crate::registry;
 use crate::sources;
 use crate::tasks::{self, Job, Locked, Resolve, Task, UnitsCache};
 use crate::worker::{self, Busy, Cmd, Event, Project};
+use anvil_core::session::{Session, SnapshotSlot};
 
 pub const ACCENT: Accent = Accent::VIOLET;
 
@@ -252,6 +253,10 @@ pub struct App {
     units_path: PathBuf,
     commands: Sender<Cmd>,
     events: Receiver<Event>,
+    /// Общая сессия ядра: поколение рабочего потока и фазы задач (worker/jobs).
+    session: Session,
+    /// Последний снимок процессов рабочего потока; читается при принятом событии.
+    procs_slot: SnapshotSlot<Snapshot>,
     last_fetch: Instant,
     was_focused: bool,
     /// Значок в трее; `None` — трея нет (не Windows или не создался): крестик закрывает Anvil.
@@ -321,7 +326,9 @@ impl App {
             let ctx = cc.egui_ctx.clone();
             Arc::new(move || ctx.request_repaint_of(egui::ViewportId::ROOT))
         };
-        let (commands, events) = worker::spawn(wake.clone());
+        // Одна сессия ядра на оба фоновых потока: Wake, поколение и фазы задач.
+        let session = Session::new(wake.clone());
+        let (commands, events, procs_slot) = worker::spawn(session.clone());
         let cache = config_path.with_file_name("cache");
         let _ = std::fs::create_dir_all(&cache);
         let runs_path = cache.join("runs.json");
@@ -337,7 +344,7 @@ impl App {
         let notifier = Arc::new(crate::notify::Notifier::new(config.notify, config_path.with_file_name("cache")));
         notifier.set_crash(config.notify_crash);
         crate::runs::set_force_after(config.runs.force_after);
-        let (job_commands, job_events, _) = jobs::spawn(wake.clone(), notifier.clone());
+        let (job_commands, job_events, _) = jobs::spawn(session.clone(), notifier.clone());
         // Трей, сочетание и щелчки по уведомлениям будят окно, даже спрятанное.
         let servers_state = crate::servers::State::new(wake.clone(), &config_path);
         let (clicks_tx, clicks) = std::sync::mpsc::channel();
@@ -460,6 +467,8 @@ impl App {
             units_path,
             commands,
             events,
+            session,
+            procs_slot,
             last_fetch: Instant::now(),
             was_focused: true,
             tray,
@@ -1159,8 +1168,12 @@ impl App {
     }
 
     fn apply(&mut self, event: Event) {
+        // Поздний ответ поколения, которое уже перекрыто новым, не применяется.
+        if !self.session.accept_worker(event.generation()) {
+            return;
+        }
         match event {
-            Event::Found(found) => {
+            Event::Found(_, found) => {
                 // Зависимости: сразу — прошлое знание из кеша, в фоне — проверка устаревшего.
                 let rust: Vec<PathBuf> =
                     found.iter().filter(|(_, k)| *k == registry::Kind::Rust).map(|(p, _)| p.clone()).collect();
@@ -1181,7 +1194,7 @@ impl App {
                 }
                 self.scanning = false;
             }
-            Event::Project(update) => {
+            Event::Project(_, update) => {
                 let path = update.path.clone();
                 if let Some(project) = self.projects.iter_mut().find(|p| p.path == update.path) {
                     project.merge(*update);
@@ -1189,9 +1202,13 @@ impl App {
                 self.refresh_installs(&path);
                 self.refreshed_at = Some(i18n::now());
             }
-            Event::Procs(snapshot) => self.procs = snapshot,
-            Event::Busy(busy) => self.busy = busy,
-            Event::Fetched { failed, first_error } => {
+            Event::Procs(_) => {
+                if let Some((_, snapshot)) = self.procs_slot.get() {
+                    self.procs = snapshot;
+                }
+            }
+            Event::Busy(_, busy) => self.busy = busy,
+            Event::Fetched { failed, first_error, .. } => {
                 if let Some(error) = first_error {
                     let head = if failed == 1 {
                         t("origin не ответил").to_owned()
@@ -2115,6 +2132,9 @@ impl App {
         if excess > 0 {
             let old: Vec<JobId> =
                 self.jobs.iter().filter(|j| j.finished.is_some()).take(excess).map(|j| j.id).collect();
+            for id in &old {
+                self.session.forget_job(*id);
+            }
             self.jobs.retain(|j| !old.contains(&j.id));
         }
         let showing_running = self.jobs.iter().any(|j| Some(j.id) == self.log_job && j.running());
@@ -2275,23 +2295,26 @@ impl App {
                 self.force_confirm = Some((name.unwrap_or_else(|| format!("PID {pid}")), pid, started));
             }
             jobs::Event::Started(id) => {
+                // Повторный или запоздалый после конца старт время и журнал не трогает.
                 if let Some(job) = self.job_mut(id) {
-                    job.started = Some(Instant::now());
+                    if job.started.is_none() && job.finished.is_none() {
+                        job.started = Some(Instant::now());
+                        self.log_job = Some(id);
+                    }
                 }
-                self.log_job = Some(id);
             }
             jobs::Event::Lines(id, lines) => {
-                if let Some(job) = self.job_mut(id) {
+                if let Some(job) = self.job_mut(id) && job.finished.is_none() {
                     job.lines.extend(lines);
                 }
             }
             jobs::Event::Units(id, units) => {
-                if let Some(job) = self.job_mut(id) {
+                if let Some(job) = self.job_mut(id) && job.finished.is_none() {
                     job.units = units;
                 }
             }
             jobs::Event::Diag(id, diag) => {
-                if let Some(job) = self.job_mut(id) {
+                if let Some(job) = self.job_mut(id) && job.finished.is_none() {
                     job.diags.push(diag);
                 }
             }
@@ -2338,6 +2361,10 @@ impl App {
             }
         }
         let Some(job) = self.job_mut(id) else { return };
+        // Повторное Finished: итоги и тосты ровно один раз.
+        if job.finished.is_some() {
+            return;
+        }
         let took = job.started.map_or(Duration::ZERO, |s| s.elapsed());
         let was_started = job.started.is_some();
         job.finished = Some((outcome.clone(), took));
