@@ -1,9 +1,13 @@
-//! Значок в трее (§7.9): меню «Запущено» и «Закреплено», «Быстрый запуск», «Открыть Anvil»,
-//! «Выход»; левый щелчок — быстрый запуск, двойной — окно. Красная точка на значке — что-то упало
-//! или не удалось, пока окна не видно.
+//! Значок в трее (§7.9) со стороны приложения: переводы меню, просьбы окна
+//! (`Request`), сборка строк меню и передача системной части в `anvil-platform`.
 //!
-//! Значок живёт в главном потоке (там же, где окно): его сообщения разбирает цикл окна, а
-//! обработчики отправляют просьбы в канал и будят окно.
+//! Системную часть — значок, его меню и события щелчков — создаёт `anvil_platform::tray`:
+//! платформа получает RGBA-значок, подпись-подсказку и готовые строки меню
+//! с непрозрачными id; id обратно разбирает `Request::parse`. Красная точка —
+//! что-то упало или не удалось, пока окна не видно.
+//!
+//! Значок живёт в главном потоке (там же, где окно): его сообщения разбирает цикл
+//! окна, а обработчики отправляют просьбы в канал и будят окно.
 
 use std::sync::mpsc::Sender;
 
@@ -21,7 +25,6 @@ pub enum Request {
     Stop(String),
 }
 
-#[cfg_attr(not(windows), allow(dead_code))]
 impl Request {
     fn id(&self) -> String {
         match self {
@@ -53,32 +56,12 @@ impl Request {
     }
 }
 
-/// Сколько Windows ждёт второго щелчка, чтобы счесть его двойным.
-#[cfg(windows)]
+/// Сколько ОС ждёт второго щелчка, чтобы счесть его двойным: спрашивает платформа.
 pub fn double_click() -> std::time::Duration {
-    // SAFETY: вызов без аргументов.
-    let ms = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() };
-    std::time::Duration::from_millis(u64::from(ms.clamp(200, 900)))
+    anvil_platform::tray::double_click()
 }
 
-#[cfg(not(windows))]
-pub fn double_click() -> std::time::Duration {
-    std::time::Duration::from_millis(500)
-}
-
-/// Открыто ли сейчас всплывающее меню (меню трея): пересобрать его — значит закрыть под курсором.
-#[cfg(windows)]
-fn menu_open() -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GUI_POPUPMENUMODE, GUITHREADINFO, GetGUIThreadInfo};
-    // SAFETY: структура на стеке, размер задан перед вызовом; 0 — поток, который сейчас впереди.
-    unsafe {
-        let mut info: GUITHREADINFO = std::mem::zeroed();
-        info.cbSize = std::mem::size_of::<GUITHREADINFO>() as u32;
-        GetGUIThreadInfo(0, &mut info) != 0 && info.flags & GUI_POPUPMENUMODE != 0
-    }
-}
-
-/// Строка меню трея.
+/// Строка меню трея со стороны приложения: переведённый текст и `Request`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Entry {
     /// Заголовок группы: серый, не нажимается.
@@ -90,153 +73,60 @@ pub enum Entry {
     Separator,
 }
 
-#[cfg(windows)]
-pub struct Tray {
-    icon: tray_icon::TrayIcon,
-    plain: tray_icon::Icon,
-    dot: tray_icon::Icon,
-    alert: bool,
-    menu: Vec<Entry>,
+impl Entry {
+    /// Строка системной части: тот же текст, id — из `Request`.
+    fn to_platform(&self) -> anvil_platform::tray::Entry {
+        use anvil_platform::tray::Entry as Platform;
+        match self {
+            Entry::Header(text) => Platform::Header(text.clone()),
+            Entry::Item(text, hint, request) => {
+                Platform::Item { label: text.clone(), hint: hint.clone(), id: request.id() }
+            }
+            Entry::Sub(text, items) => Platform::Sub {
+                label: text.clone(),
+                items: items.iter().map(|(label, request)| (label.clone(), request.id())).collect(),
+            },
+            Entry::Separator => Platform::Separator,
+        }
+    }
 }
 
-#[cfg(windows)]
+pub struct Tray {
+    inner: anvil_platform::tray::Tray,
+}
+
 impl Tray {
     /// Значок с меню; просьбы — в `tx`, после каждой окно будится.
     pub fn new(tx: Sender<Request>, wake: crate::wake::Wake, menu: Vec<Entry>) -> Result<Tray, String> {
-        use tray_icon::menu::MenuEvent;
-        use tray_icon::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-
         const SIZE: u32 = 32;
-        let base = include_bytes!(concat!(env!("OUT_DIR"), "/tray.rgba")).to_vec();
-        let plain = tray_icon::Icon::from_rgba(base.clone(), SIZE, SIZE).map_err(|e| e.to_string())?;
-        let dot = tray_icon::Icon::from_rgba(with_dot(base, SIZE), SIZE, SIZE).map_err(|e| e.to_string())?;
-        let icon = TrayIconBuilder::new()
-            .with_icon(plain.clone())
-            .with_tooltip("Anvil")
-            .with_menu(Box::new(build(&menu)?))
-            // Левый щелчок — быстрый запуск, меню — по правому.
-            .with_menu_on_left_click(false)
-            .build()
-            .map_err(|e| e.to_string())?;
-
-        // Обработчики ставятся один раз на процесс (второй вызов молча не действует): пункты
-        // различаются по id, поэтому меню можно пересобирать.
-        let (menu_tx, menu_wake) = (tx.clone(), wake.clone());
-        MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
-            if let Some(request) = Request::parse(&event.id.0) {
-                let _ = menu_tx.send(request);
-                menu_wake();
-            }
-        }));
-        TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
+        let rgba = include_bytes!(concat!(env!("OUT_DIR"), "/tray.rgba")).to_vec();
+        let entries: Vec<anvil_platform::tray::Entry> = menu.iter().map(Entry::to_platform).collect();
+        let inner = anvil_platform::tray::Tray::new(rgba, SIZE, "Anvil", entries, move |event| {
+            use anvil_platform::tray::TrayEvent;
             let request = match event {
-                TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } => {
-                    Request::Quick
-                }
-                TrayIconEvent::DoubleClick { button: MouseButton::Left, .. } => Request::Show,
-                _ => return,
+                TrayEvent::Click => Request::Quick,
+                TrayEvent::DoubleClick => Request::Show,
+                TrayEvent::Menu(id) => match Request::parse(&id) {
+                    Some(request) => request,
+                    // Заголовки и подменю: id не разбирается — не действие.
+                    None => return,
+                },
             };
             let _ = tx.send(request);
             wake();
-        }));
-        Ok(Tray { icon, plain, dot, alert: false, menu })
+        })?;
+        Ok(Tray { inner })
     }
 
     /// Красная точка на значке.
     pub fn set_alert(&mut self, on: bool) {
-        if on != self.alert {
-            self.alert = on;
-            let icon = if on { self.dot.clone() } else { self.plain.clone() };
-            let _ = self.icon.set_icon(Some(icon));
-        }
+        self.inner.set_alert(on);
     }
 
     /// Пересобрать меню, если оно изменилось.
     pub fn set_menu(&mut self, entries: Vec<Entry>) {
-        // Меню открыто — не трогать: пересобранное закрыло бы его под курсором. Через секунду снова.
-        if entries == self.menu || menu_open() {
-            return;
-        }
-        if let Ok(menu) = build(&entries) {
-            self.icon.set_menu(Some(Box::new(menu)));
-            self.menu = entries;
-        }
+        self.inner.set_menu(entries.iter().map(Entry::to_platform).collect());
     }
-}
-
-#[cfg(windows)]
-fn build(entries: &[Entry]) -> Result<tray_icon::menu::Menu, String> {
-    use tray_icon::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
-
-    let err = |e: tray_icon::menu::Error| e.to_string();
-    let menu = Menu::new();
-    for (n, entry) in entries.iter().enumerate() {
-        match entry {
-            Entry::Header(text) => {
-                menu.append(&MenuItem::with_id(format!("header:{n}"), text, false, None)).map_err(err)?;
-            }
-            Entry::Item(text, keys, request) => {
-                // Клавиши — после табуляции: так Windows ставит их справа, как у сочетаний.
-                let text = match keys {
-                    Some(keys) => format!("{text}\t{keys}"),
-                    None => text.clone(),
-                };
-                menu.append(&MenuItem::with_id(request.id(), text, true, None)).map_err(err)?;
-            }
-            Entry::Sub(text, items) => {
-                let sub = Submenu::with_id(format!("sub:{n}"), text, true);
-                for (label, request) in items {
-                    sub.append(&MenuItem::with_id(request.id(), label, true, None)).map_err(err)?;
-                }
-                menu.append(&sub).map_err(err)?;
-            }
-            Entry::Separator => menu.append(&PredefinedMenuItem::separator()).map_err(err)?,
-        }
-    }
-    Ok(menu)
-}
-
-/// Красная точка Ø6 из 16 в правом нижнем углу, с прозрачным кольцом (§7.9): видна на любой
-/// панели задач.
-#[cfg(windows)]
-fn with_dot(mut px: Vec<u8>, size: u32) -> Vec<u8> {
-    let [dr, dg, db] = [0xF2_u8, 0x67, 0x6B];
-    let s = size as f32;
-    let (r, ring) = (s * 3.0 / 16.0, s / 16.0);
-    let c = s - r - ring;
-    for y in 0..size {
-        for x in 0..size {
-            let d = ((x as f32 + 0.5 - c).powi(2) + (y as f32 + 0.5 - c).powi(2)).sqrt();
-            let i = ((y * size + x) * 4) as usize;
-            let hole = (r + ring + 0.5 - d).clamp(0.0, 1.0);
-            let a = f32::from(px[i + 3]) / 255.0 * (1.0 - hole);
-            let cover = (r + 0.5 - d).clamp(0.0, 1.0);
-            let out = cover + a * (1.0 - cover);
-            if out > 0.0 {
-                for (k, dc) in [dr, dg, db].into_iter().enumerate() {
-                    let v = (f32::from(dc) * cover + f32::from(px[i + k]) * a * (1.0 - cover)) / out;
-                    px[i + k] = v.round() as u8;
-                }
-            }
-            px[i + 3] = (out * 255.0).round() as u8;
-        }
-    }
-    px
-}
-
-/// Вне Windows трея нет: крестик закрывает Anvil.
-#[cfg(not(windows))]
-pub struct Tray;
-
-#[cfg(not(windows))]
-impl Tray {
-    pub fn new(_tx: Sender<Request>, _wake: crate::wake::Wake, _menu: Vec<Entry>) -> Result<Tray, String> {
-        Err("no tray".to_owned())
-    }
-
-    pub fn set_alert(&mut self, _on: bool) {}
-
-    pub fn set_menu(&mut self, _entries: Vec<Entry>) {}
 }
 
 #[cfg(test)]
@@ -256,5 +146,20 @@ mod tests {
             assert_eq!(Request::parse(&request.id()), Some(request));
         }
         assert_eq!(Request::parse("header:3"), None);
+    }
+
+    #[test]
+    fn entries_carry_the_request_id_to_the_platform() {
+        use anvil_platform::tray::Entry as Platform;
+        assert_eq!(
+            Entry::Item("Открыть Anvil".into(), None, Request::Show).to_platform(),
+            Platform::Item { label: "Открыть Anvil".into(), hint: None, id: "show".into() }
+        );
+        assert_eq!(
+            Entry::Sub("Служба".into(), vec![("Журнал".into(), Request::Page("k".into()))]).to_platform(),
+            Platform::Sub { label: "Служба".into(), items: vec![("Журнал".into(), "page:k".into())] }
+        );
+        assert_eq!(Entry::Header("Anvil".into()).to_platform(), Platform::Header("Anvil".into()));
+        assert_eq!(Entry::Separator.to_platform(), Platform::Separator);
     }
 }

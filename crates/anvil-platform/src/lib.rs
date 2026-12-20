@@ -1,11 +1,13 @@
 //! Системные интеграции. Имена приложений и политика уведомлений остаются у вызывающей стороны.
 
+use std::path::Path;
+
 #[cfg(feature = "credentials")]
 pub mod credentials;
+pub mod notification;
 pub mod process;
 pub mod storage;
-use std::path::Path;
-pub mod notification;
+pub mod tray;
 
 #[cfg(windows)]
 mod windows;

@@ -8,13 +8,18 @@ publish.workspace = true
 
 [features]
 credentials = ["dep:keyring"]
+# Значок в трее (`tray-icon`) подключается только этой фичей: без неё модуль
+# `tray` — заглушка, а зависимость не тянется в ядро и общий UI.
+tray = ["dep:tray-icon"]
 
 [target.'cfg(windows)'.dependencies]
 keyring = { workspace = true, optional = true }
 windows = { version = "0.62.2", features = ["Data_Xml_Dom", "UI_Notifications"] }
+tray-icon = { version = "0.25.1", optional = true }
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
     "Win32_Globalization",
+    "Win32_Security",
     "Win32_System_Console",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_Storage_FileSystem",
