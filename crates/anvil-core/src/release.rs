@@ -1,9 +1,12 @@
 //! Выпуск версии (общее ядро обеих оболочек): какой будет версия, что поменять
-//! в `Cargo.toml`, черновик заметок, есть ли workflow выпуска и тег. Упаковка
-//! архивов и публикация в GitHub Release остаются в egui-приложении
-//! (`crates/anvil/src/release.rs`): сетевой публикации здесь нет, и тестовый
-//! прогон мастера выпуска ничего наружу не отправляет.
+//! в `Cargo.toml`, черновик заметок, есть ли workflow выпуска и тег, состояние
+//! git-репозитория, сценарий выпуска шагами ([`Step`]) и его исполнение
+//! ([`run_steps`] — исполнитель передаётся вызывающим, поэтому тесты гоняют
+//! сценарий на подмене без реальных команд) и упаковка архивов по соглашению
+//! (`docs/RELEASES.md`). Сама публикация в GitHub Release остаётся в
+//! egui-приложении (`crates/anvil/src/release.rs`): нужен токен и сеть.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -198,6 +201,244 @@ pub fn tag_exists(dir: &Path, tag: &str) -> bool {
     output("git", dir, &["rev-parse", "-q", "--verify", &format!("refs/tags/{tag}")]).is_ok()
 }
 
+/// Упаковать по соглашению: `<bin>-X.Y.Z-windows-x64.zip` на каждый бинарник и общий `SHA256SUMS`.
+pub fn package(exes: &[(String, PathBuf)], version: &Version, out: &Path) -> Result<Vec<PathBuf>, String> {
+    std::fs::create_dir_all(out).map_err(|e| e.to_string())?;
+    let mut files = Vec::new();
+    let mut sums = String::new();
+    for (bin, exe) in exes {
+        let name = anvil_update::asset_name(bin, version);
+        let path = out.join(&name);
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).map_err(|e| e.to_string())?);
+        let file_name = exe.file_name().ok_or("no exe name")?.to_string_lossy().into_owned();
+        zip.start_file(file_name, zip::write::SimpleFileOptions::default()).map_err(|e| e.to_string())?;
+        let data = std::fs::read(exe).map_err(|e| format!("{}: {e}", exe.display()))?;
+        zip.write_all(&data).map_err(|e| e.to_string())?;
+        zip.finish().map_err(|e| e.to_string())?;
+        sums.push_str(&format!("{}  {name}\n", anvil_update::install::sha256(&path)?));
+        files.push(path);
+    }
+    let sums_path = out.join("SHA256SUMS");
+    std::fs::write(&sums_path, sums).map_err(|e| e.to_string())?;
+    files.push(sums_path);
+    Ok(files)
+}
+
+/// Как выпуск попадёт вовне: собирает CI по тегу, сам Anvil или только локально.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Ci,
+    Upload,
+    Local,
+}
+
+/// Режим по признакам проекта: workflow выпуска и GitHub вне проекта не видны
+/// адресу `origin`, его даёт вызывающий (в egui — токен и разбор URL).
+pub fn mode_of(github: bool, has_workflow: bool) -> Mode {
+    match (github, has_workflow) {
+        (true, true) => Mode::Ci,
+        (true, false) => Mode::Upload,
+        (false, _) => Mode::Local,
+    }
+}
+
+/// `owner/name` из адреса GitHub (`https://…`, `git@github.com:…`, `ssh://…`), иначе `None`.
+pub fn github_repo(url: &str) -> Option<String> {
+    let url = url.trim();
+    let rest = url
+        .strip_prefix("https://github.com/")
+        .or_else(|| url.strip_prefix("http://github.com/"))
+        .or_else(|| url.strip_prefix("git@github.com:"))
+        .or_else(|| url.strip_prefix("ssh://git@github.com/"))?;
+    let rest = rest.trim_end_matches('/').strip_suffix(".git").unwrap_or(rest);
+    let mut parts = rest.split('/');
+    let owner = parts.next()?;
+    let name = parts.next()?;
+    (!owner.is_empty() && !name.is_empty() && parts.next().is_none()).then(|| format!("{owner}/{name}"))
+}
+
+/// Состояние git-репозитория для проверок мастера (только чтение).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitState {
+    pub changes: usize,
+    pub branch: Option<String>,
+    pub upstream: bool,
+    pub ahead: u32,
+    pub behind: u32,
+    pub remote_url: Option<String>,
+}
+
+/// Снимок репозитория одним `git status --porcelain --branch` и адресом origin.
+pub fn git_state(dir: &Path) -> Option<GitState> {
+    let status = output("git", dir, &["status", "--porcelain", "--branch"]).ok()?;
+    let mut state = GitState {
+        changes: 0,
+        branch: None,
+        upstream: false,
+        ahead: 0,
+        behind: 0,
+        remote_url: output("git", dir, &["remote", "get-url", "origin"]).ok().map(|u| u.trim().to_owned()),
+    };
+    for line in status.lines() {
+        if let Some(header) = line.strip_prefix("## ") {
+            // `## main...origin/main [ahead 1, behind 2]`, `## No commits yet on main`.
+            let head = header.split(" [").next().unwrap_or(header);
+            state.branch = head.split("...").next().map(str::trim).filter(|b| !b.is_empty()).map(str::to_owned);
+            if head.contains("...") {
+                state.upstream = true;
+            }
+            if let Some((_, rest)) = header.split_once('[') {
+                for part in rest.trim_end_matches(']').split(',') {
+                    let part = part.trim();
+                    if let Some(n) = part.strip_prefix("ahead ") {
+                        state.ahead = n.trim().parse().unwrap_or(0);
+                    } else if let Some(n) = part.strip_prefix("behind ") {
+                        state.behind = n.trim().parse().unwrap_or(0);
+                    }
+                }
+            }
+        } else if !line.is_empty() {
+            state.changes += 1;
+        }
+    }
+    Some(state)
+}
+
+/// Один шаг сценария выпуска. Исполняет его не ядро, а вызывающий
+/// ([`run_steps`] принимает исполнителя), поэтому шаг — только данные.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Step {
+    Write { path: PathBuf, text: String },
+    Run { dir: PathBuf, program: String, args: Vec<String> },
+    Package { exes: Vec<(String, PathBuf)>, version: Version, out: PathBuf },
+    Publish { repo: String, tag: String, notes: String, prerelease: bool, out: PathBuf },
+}
+
+impl Step {
+    /// Одна строка для плана и журнала.
+    pub fn describe(&self) -> String {
+        match self {
+            Step::Write { path, .. } => format!("write {}", path.display()),
+            Step::Run { program, args, .. } => format!("{} {}", program, args.join(" ")),
+            Step::Package { version, out, .. } => format!("package v{version} → {}", out.display()),
+            Step::Publish { repo, tag, .. } => format!("publish {repo} {tag}"),
+        }
+    }
+}
+
+/// Вход построения сценария выпуска (всё, что мастер знает к этому моменту).
+pub struct PlanInput {
+    pub dir: PathBuf,
+    pub branch: String,
+    pub upstream: bool,
+    pub mode: Mode,
+    pub version: Version,
+    pub edits: Vec<FileEdit>,
+    pub notes: String,
+    /// Выбранные бинарники: имя и пакет.
+    pub bins: Vec<(String, String)>,
+    pub target_dir: PathBuf,
+    pub repo: Option<String>,
+}
+
+/// Сценарий выпуска по порядку egui-мастера: правки манифестов → lock → (не-CI:
+/// сборка и упаковка до коммита) → заметки файлом → коммит → тег → push →
+/// публикация Release только в режиме загрузки.
+pub fn build_steps(input: PlanInput) -> Vec<Step> {
+    let PlanInput { dir, branch, upstream, mode, version, edits, notes, bins, target_dir, repo } = input;
+    let s = |x: &str| x.to_owned();
+    let tag = format!("v{version}");
+    let work = target_dir.join("anvil-release");
+    let out = work.join(&tag);
+    let notes_file = work.join(format!("{tag}.md"));
+    let mut steps: Vec<Step> =
+        edits.iter().map(|e| Step::Write { path: e.path.clone(), text: e.text.clone() }).collect();
+    steps.push(Step::Run {
+        dir: dir.clone(),
+        program: s("cargo"),
+        args: vec![s("update"), s("--workspace"), s("--offline")],
+    });
+    if mode != Mode::Ci {
+        let mut args = vec![s("build"), s("--release")];
+        let mut packages: Vec<String> = Vec::new();
+        for (bin, package) in &bins {
+            args.extend([s("-p"), package.clone()]);
+            args.extend([s("--bin"), bin.clone()]);
+            if !packages.contains(package) {
+                packages.push(package.clone());
+            }
+        }
+        steps.push(Step::Run { dir: dir.clone(), program: s("cargo"), args });
+        let suffix = std::env::consts::EXE_SUFFIX;
+        let exes = bins
+            .iter()
+            .map(|(bin, _)| (bin.clone(), target_dir.join("release").join(format!("{bin}{suffix}"))))
+            .collect();
+        steps.push(Step::Package { exes, version: version.clone(), out: out.clone() });
+    }
+    steps.push(Step::Write { path: notes_file.clone(), text: notes.clone() });
+    steps.push(Step::Run { dir: dir.clone(), program: s("git"), args: vec![s("add"), s("-u")] });
+    steps.push(Step::Run {
+        dir: dir.clone(),
+        program: s("git"),
+        args: vec![s("commit"), s("-m"), format!("Release {tag}")],
+    });
+    steps.push(Step::Run {
+        dir: dir.clone(),
+        program: s("git"),
+        args: vec![
+            s("tag"),
+            s("-a"),
+            tag.clone(),
+            s("--cleanup=verbatim"),
+            s("-F"),
+            notes_file.to_string_lossy().into_owned(),
+        ],
+    });
+    if mode != Mode::Local || upstream {
+        steps.push(Step::Run {
+            dir: dir.clone(),
+            program: s("git"),
+            args: vec![s("push"), s("--atomic"), s("origin"), branch, tag.clone()],
+        });
+    }
+    if mode == Mode::Upload
+        && let Some(repo) = repo
+    {
+        steps.push(Step::Publish { repo, tag, notes, prerelease: version.is_prerelease(), out });
+    }
+    steps
+}
+
+/// Итог исполнения сценария: журнал успешных шагов и первый упавший.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunOutcome {
+    pub log: Vec<String>,
+    pub failed: Option<String>,
+}
+
+impl RunOutcome {
+    pub fn done(&self) -> bool {
+        self.failed.is_none()
+    }
+}
+
+/// Исполнить шаги по порядку исполнителем вызывающего; первый отказ останавливает
+/// сценарий (наружу ничего не уходит после упавшей сборки — как в egui-мастере).
+pub fn run_steps<F: FnMut(&Step) -> Result<String, String>>(steps: &[Step], mut exec: F) -> RunOutcome {
+    let mut outcome = RunOutcome { log: Vec::new(), failed: None };
+    for step in steps {
+        match exec(step) {
+            Ok(line) => outcome.log.push(format!("{} — {}", step.describe(), line)),
+            Err(error) => {
+                outcome.failed = Some(format!("{}: {error}", step.describe()));
+                break;
+            }
+        }
+    }
+    outcome
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -250,5 +491,89 @@ winhelp = { path = "crates/winhelp", version = "=0.1.0" }
             ["workspace.package.version", "dependencies.core", "target.cfg(windows).dependencies.winhelp"]
         );
         assert!(edit_manifest("[package]\nname = \"x\"\nversion = \"9.9.9\"\n", "0.1.0", "0.2.0").unwrap().is_none());
+    }
+
+    #[test]
+    fn package_by_convention() {
+        let dir = std::env::temp_dir().join(format!("anvil-release-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("demo.exe");
+        std::fs::write(&exe, b"binary").unwrap();
+        let files = package(&[("demo".into(), exe)], &v("0.2.1"), &dir.join("out")).unwrap();
+        let names: Vec<String> = files.iter().map(|f| f.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        assert_eq!(names, [anvil_update::asset_name("demo", &v("0.2.1")), "SHA256SUMS".into()]);
+        let sums = std::fs::read_to_string(&files[1]).unwrap();
+        assert_eq!(
+            anvil_update::expected_sum(&sums, &names[0]),
+            Some(anvil_update::install::sha256(&files[0]).unwrap())
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn plan(mode: Mode) -> PlanInput {
+        PlanInput {
+            dir: PathBuf::from("proj"),
+            branch: "main".into(),
+            upstream: true,
+            mode,
+            version: v("0.4.0"),
+            edits: vec![FileEdit { path: PathBuf::from("proj/Cargo.toml"), text: "x".into(), what: vec![] }],
+            notes: "## v0.4.0\n".into(),
+            bins: vec![("demo".into(), "demo-pkg".into())],
+            target_dir: PathBuf::from("proj/target"),
+            repo: Some("owner/repo".into()),
+        }
+    }
+
+    #[test]
+    fn build_steps_order_and_modes() {
+        let lines: Vec<String> = build_steps(plan(Mode::Upload)).iter().map(Step::describe).collect();
+        let joined = lines.join("\n");
+        // Сборка и упаковка — до коммита и тега.
+        assert!(joined.find("cargo build").unwrap() < joined.find("git commit").unwrap(), "{joined}");
+        assert!(joined.contains("cargo update --workspace --offline"), "{joined}");
+        assert!(joined.contains("publish owner/repo v0.4.0"), "{joined}");
+        // CI: без локальной сборки и упаковки, тег ставит Anvil.
+        let ci = build_steps(plan(Mode::Ci));
+        assert!(!ci.iter().any(|s| matches!(s, Step::Package { .. } | Step::Publish { .. })));
+        assert!(
+            ci.iter().any(|s| matches!(s, Step::Run { args, .. } if args.first().map(String::as_str) == Some("push")))
+        );
+        // Локальный без upstream — без push, с upstream — с push.
+        let mut local = plan(Mode::Local);
+        local.upstream = false;
+        assert!(!build_steps(local).iter().any(|s| s.describe().contains("push")));
+    }
+
+    #[test]
+    fn run_steps_on_substitute_stops_at_failure() {
+        let steps = build_steps(plan(Mode::Local));
+        let mut calls = 0;
+        let outcome = run_steps(&steps, |step| {
+            calls += 1;
+            if step.describe().contains("cargo build") { Err("broken".into()) } else { Ok("ok".into()) }
+        });
+        assert!(!outcome.done());
+        assert!(outcome.failed.unwrap().contains("cargo build"));
+        // Шаги после упавшей сборки не исполнялись.
+        assert_eq!(calls, 3);
+        let outcome = run_steps(&steps, |_| Ok("ok".into()));
+        assert!(outcome.done() && outcome.log.len() == steps.len());
+    }
+
+    #[test]
+    fn repos_and_git_state() {
+        assert_eq!(github_repo("https://github.com/owner/repo.git").as_deref(), Some("owner/repo"));
+        assert_eq!(github_repo("git@github.com:owner/repo").as_deref(), Some("owner/repo"));
+        assert_eq!(github_repo("https://example.com/owner/repo"), None);
+        assert_eq!(mode_of(true, true), Mode::Ci);
+        assert_eq!(mode_of(true, false), Mode::Upload);
+        assert_eq!(mode_of(false, true), Mode::Local);
+        let dir = std::env::temp_dir().join(format!("anvil-release-nogit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(git_state(&dir), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
