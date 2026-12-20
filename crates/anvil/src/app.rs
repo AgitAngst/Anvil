@@ -883,7 +883,7 @@ impl App {
     fn poll_servers(&mut self) {
         let applying = self.servers.poll(&mut self.config.servers);
         for (text, tone) in applying.toasts {
-            self.toasts.push(text, tone);
+            self.toasts.push(text, crate::servers::ui_tone(tone));
         }
         if applying.save {
             self.save();
