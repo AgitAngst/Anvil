@@ -29,17 +29,7 @@ impl Lang {
 }
 
 /// Язык интерфейса системы: русский, если система по-русски, иначе английский.
+/// ОС спрашивает `anvil-platform`; здесь остаётся только выбор между своими языками.
 pub fn system_language() -> Lang {
-    #[cfg(windows)]
-    {
-        // Младшие 10 бит LANGID — основной язык; 0x19 — русский.
-        let id = unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() };
-        if id & 0x3FF == 0x19 { Lang::Ru } else { Lang::En }
-    }
-    #[cfg(not(windows))]
-    {
-        let vars = ["LC_ALL", "LC_MESSAGES", "LANG"];
-        let russian = vars.iter().filter_map(|v| std::env::var(v).ok()).find(|v| !v.is_empty());
-        if russian.is_some_and(|v| v.starts_with("ru")) { Lang::Ru } else { Lang::En }
-    }
+    if anvil_platform::system_is_russian() { Lang::Ru } else { Lang::En }
 }

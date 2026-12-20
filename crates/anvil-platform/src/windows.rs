@@ -100,6 +100,38 @@ fn with_key(name: &str, f: impl FnOnce(windows_sys::Win32::System::Registry::HKE
     if status == 0 { Ok(()) } else { Err(format!("registry: {status}")) }
 }
 
+pub(super) fn system_is_russian() -> bool {
+    // SAFETY: только возвращает LANGID, указателей нет.
+    let id = unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() };
+    super::primary_language_is_russian(id)
+}
+
+pub(super) fn local_components(timestamp: i64) -> super::LocalComponents {
+    use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
+    use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
+    let ticks = ((timestamp.max(0) as u64) + 11_644_473_600) * 10_000_000;
+    let ft = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
+    // SAFETY: обе функции пишут только в переданные структуры; часовой пояс — текущий (null).
+    unsafe {
+        let mut utc: SYSTEMTIME = std::mem::zeroed();
+        let mut here: SYSTEMTIME = std::mem::zeroed();
+        if FileTimeToSystemTime(&ft, &mut utc) == 0
+            || SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut here) == 0
+        {
+            return super::LocalComponents { day: 0, month: 0, hour: 0, minute: 0 };
+        }
+        super::LocalComponents { day: here.wDay, month: here.wMonth, hour: here.wHour, minute: here.wMinute }
+    }
+}
+
+pub(super) fn apply_child_options(cmd: &mut std::process::Command, opts: super::ChildOptions) {
+    use std::os::windows::process::CommandExt;
+    let flags = super::child_creation_flags(opts);
+    if flags != 0 {
+        cmd.creation_flags(flags);
+    }
+}
+
 pub(super) fn in_foreground() -> Option<bool> {
     use windows_sys::Win32::System::Console::GetConsoleWindow;
     use windows_sys::Win32::UI::WindowsAndMessaging::{

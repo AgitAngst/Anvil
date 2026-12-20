@@ -7,13 +7,9 @@ license = "MIT"
 publish = false
 
 [dependencies]
+# Системные язык, местное время и настройка дочерних процессов — только через платформу,
+# без прямых обращений ядра к ОС Windows (задача 2.6 migrate-anvil-desktop).
+anvil-platform = { path = "../anvil-platform" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.9.5"
-
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = [
-    "Win32_Foundation",
-    "Win32_Globalization",
-    "Win32_System_Time",
-] }

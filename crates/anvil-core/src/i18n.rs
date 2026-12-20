@@ -85,41 +85,10 @@ pub fn ago(timestamp: i64) -> String {
 }
 
 /// Местное время момента `timestamp` (секунды Unix): день, месяц, часы, минуты.
-#[cfg(windows)]
+/// ОС и запасной путь по UTC держит `anvil-platform`.
 fn local(timestamp: i64) -> (u16, u16, u16, u16) {
-    use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
-    use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
-    let ticks = ((timestamp.max(0) as u64) + 11_644_473_600) * 10_000_000;
-    let ft = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
-    // SAFETY: обе функции пишут только в переданные структуры; часовой пояс — текущий (null).
-    unsafe {
-        let mut utc: SYSTEMTIME = std::mem::zeroed();
-        let mut here: SYSTEMTIME = std::mem::zeroed();
-        if FileTimeToSystemTime(&ft, &mut utc) == 0
-            || SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut here) == 0
-        {
-            return (0, 0, 0, 0);
-        }
-        (here.wDay, here.wMonth, here.wHour, here.wMinute)
-    }
-}
-
-/// Вне Windows — по UTC: Anvil там только собирается в CI.
-#[cfg(not(windows))]
-fn local(timestamp: i64) -> (u16, u16, u16, u16) {
-    let secs = timestamp.max(0);
-    let days = secs / 86_400;
-    let (h, m) = ((secs % 86_400) / 3600, (secs % 3600) / 60);
-    // Гражданская дата из числа дней (алгоритм Говарда Хиннанта).
-    let z = days + 719_468;
-    let era = z / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    (d as u16, month as u16, h as u16, m as u16)
+    let c = anvil_platform::local_components(timestamp);
+    (c.day, c.month, c.hour, c.minute)
 }
 
 /// «00:28» — местное время, 24 часа.
