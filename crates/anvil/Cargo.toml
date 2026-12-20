@@ -8,6 +8,12 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# Значок в трее: `tray-icon` подключается только через фичу платформы,
+# в ядро и общий UI не тянется.
+tray = ["anvil-platform/tray"]
+default = ["tray"]
+
 [dependencies]
 anvil-ui = { path = "../anvil-ui", features = ["serde", "demo"] }
 anvil-update = { path = "../anvil-update" }
@@ -33,8 +39,6 @@ zip = { version = "8.6.0", default-features = false, features = ["deflate"] }
 # Свой токен GitHub — в хранилище учётных данных Windows. На Linux keyring тянет zbus, чьи
 # возможности расходятся с тем zbus, что уже подключает eframe; там токен берётся только у git.
 keyring = "4.2.0"
-# Значок в трее и его меню (как у программ на наборе): крестик прячет Anvil, быстрый запуск по щелчку.
-tray-icon = "0.25.1"
 # Уведомления о конце долгих задач (тосты WinRT); тот же windows, что уже тянут rfd и keyring.
 windows = { version = "0.62.2", features = ["Data_Xml_Dom", "UI_Notifications"] }
 windows-sys = { version = "0.61.2", features = [
