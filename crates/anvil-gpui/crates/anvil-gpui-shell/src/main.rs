@@ -20,9 +20,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use anvil_core::config::{Config, DeckSettings, Preset, ProjectSettings};
-use anvil_core::deck::{
-    BinInput, Group, Item, Kind, ProjectInput, chosen, items_from_inputs, key, ordered_items, profiles,
-};
+use anvil_core::deck::{BinInput, Item, Kind, ProjectInput, chosen, items_from_inputs, key, ordered_items, profiles};
 use anvil_core::deck_state as ds;
 use anvil_gpui::a11y::{FocusNext, FocusPrev, KitFocus, tab_stop_handle};
 use anvil_gpui::choice::{Segmented, SegmentedOption};
@@ -31,7 +29,7 @@ use anvil_gpui::motion::{self, Motion, apply_system_motion};
 use anvil_gpui::palette::{Accent, Palette};
 use anvil_gpui::rows::ListRow;
 use anvil_gpui::{
-    About, AppInfo, Badge, Brand, Button, Dialog, DialogState, Dot, IconButton, Menu, MenuAlign, MenuEntry, MenuItem,
+    About, AppInfo, Brand, Button, Dialog, DialogState, Dot, IconButton, Menu, MenuAlign, MenuEntry, MenuItem,
     MenuScrim, MenuState, Mono, NavItem, Note, RunningChip, SectionLabel, SidePanel, StatusBar, TextInput, Title,
     Toasts, Tone, TopBar, focus_edge_item_scrolled, install_key_guard, menu_width, running_chip_name, sizes, tr,
 };
@@ -47,6 +45,9 @@ use gpui_platform::application;
 mod settings;
 // Меню строки Пульта — отдельной реализацией `ShellView` (задача 6.2).
 mod actions;
+
+// Строки Пульта, его поиск и виртуализация — отдельной реализацией `ShellView` (задачи 6.2/6.4).
+mod rows;
 
 fn col(color: gpui::Rgba) -> gpui::Hsla {
     color.into()
@@ -777,6 +778,15 @@ struct ShellView {
     /// Выбранная строка палитры: позиция в видимом списке.
     palette_sel: usize,
     palette_scroll: gpui::ScrollHandle,
+    // Пульт (`rows.rs`, задачи 6.2/6.4): поле поиска списка, общий текст запроса,
+    // запрос, виденный в последнем рендере Пульта, скролл `uniform_list` и
+    // ручки фокуса поиска и контейнера списка (строки — `focus_programs`).
+    deck_search_field: Entity<TextInput>,
+    deck_search_text: SharedText,
+    deck_query_seen: String,
+    deck_scroll: gpui::UniformListScrollHandle,
+    focus_deck_search: FocusHandle,
+    focus_deck_list: FocusHandle,
     focus_palette_close: FocusHandle,
     focus_palette_input: FocusHandle,
     focus_palette_rows: Vec<FocusHandle>,
@@ -875,6 +885,28 @@ impl ShellView {
                     })
             })
         };
+        // Поле поиска Пульта (`rows.rs`) — та же схема холдера текста и слабого
+        // слота, что у палитры: запрос читает экран Пульта при рендере.
+        let deck_search_text: SharedText = Rc::new(RefCell::new(String::new()));
+        let focus_deck_search = tab_stop_handle(cx);
+        let deck_search_field = {
+            let shared = Rc::clone(&deck_search_text);
+            let slot = Rc::clone(&weak_slot);
+            cx.new(|_cx| {
+                TextInput::search(
+                    palette0,
+                    anvil_core::i18n::t("Поиск программ"),
+                    anvil_core::i18n::t("Поиск программ"),
+                    anvil_core::i18n::t("Очистить поиск"),
+                    focus_deck_search.clone(),
+                )
+                .element_id(ElementId::from("shell-deck-search"))
+                .on_change(move |value, _window, cx| {
+                    *shared.borrow_mut() = value.to_owned();
+                    notify_parent(&slot, cx);
+                })
+            })
+        };
         // Поле токена GitHub экрана настроек — настоящая сущность ввода, но
         // отключённая всегда: хранилище ключей оболочка GPUI пока не подключает
         // (секция «Кузница» в `settings.rs` это поясняет, а не имитирует ввод).
@@ -946,6 +978,12 @@ impl ShellView {
             palette_query: String::new(),
             palette_sel: 0,
             palette_scroll: gpui::ScrollHandle::new(),
+            deck_search_field,
+            deck_search_text,
+            deck_query_seen: String::new(),
+            deck_scroll: gpui::UniformListScrollHandle::new(),
+            focus_deck_search,
+            focus_deck_list: cx.focus_handle(),
             focus_palette_close: tab_stop_handle(cx),
             focus_palette_input,
             focus_palette_rows: PALETTE_COMMANDS.iter().map(|_| tab_stop_handle(cx)).collect(),
@@ -1023,6 +1061,7 @@ impl ShellView {
         // Поле палитры — сущность со своей палитрой: тот же цвет, что у окна.
         let palette = self.palette(window);
         self.palette_field.update(cx, |field, cx| field.set_palette(palette, cx));
+        self.deck_search_field.update(cx, |field, cx| field.set_palette(palette, cx));
         // Поля экрана настроек — те же сущности ввода: та же палитра окна.
         self.settings_token_field.update(cx, |field, cx| field.set_palette(palette, cx));
         for field in self.settings_alias_fields.values() {
@@ -1047,6 +1086,8 @@ impl ShellView {
         window.set_window_title(anvil_core::i18n::t("Anvil — оболочка GPUI"));
         let hint = anvil_core::i18n::t("Найти или запустить…");
         self.palette_field.update(cx, |field, cx| field.set_localization(hint, hint, cx));
+        let deck_hint = anvil_core::i18n::t("Поиск программ");
+        self.deck_search_field.update(cx, |field, cx| field.set_localization(deck_hint, deck_hint, cx));
         // Поля экрана настроек: имя и подсказка на новом языке.
         let token_name = anvil_core::i18n::t("Токен GitHub");
         let token_hint = anvil_core::i18n::t("Токен: github_pat_…");
@@ -1490,176 +1531,6 @@ impl ShellView {
             .bg(col(palette.bg))
     }
 
-    /// Экран Пульта (маршрут `Deck`): состав как раньше — ошибка загрузки,
-    /// счётчики, строки по группам, выбранный предмет, «Недавно».
-    fn deck_content(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
-        let mut page = Self::page_base(palette);
-        page = page.child(Title::decorative(palette, anvil_core::i18n::t("Пульт")));
-        if let Some(error) = &self.load_error {
-            let first_line = error.lines().next().unwrap_or(error.as_str());
-            page = page.child(Badge::decorative(
-                palette,
-                Tone::Danger,
-                format!("{}: {first_line}", anvil_core::i18n::t("Не удалось прочитать настройки")),
-            ));
-        }
-        if self.items.is_empty() {
-            page.child(Note::decorative(
-                palette,
-                format!(
-                    "{} · {}",
-                    anvil_core::i18n::t("Пульт пуст"),
-                    anvil_core::i18n::count(0, ["в списке", "в списке", "в списке"], ["item", "items"])
-                ),
-            ))
-            .child(Note::decorative(
-                palette,
-                anvil_core::i18n::t(
-                    "Добавьте папку с проектами: Anvil найдёт программы, службы и проекты Godot и Unity",
-                ),
-            ))
-        } else {
-            // Шапка-счётчики — из ядра только при живом снимке: без него
-            // «0 работает» было бы выдумкой, остаётся только размер списка.
-            let subtitle = if self.live {
-                ds::header_line(&self.looks, self.items.len())
-            } else {
-                anvil_core::i18n::count(self.items.len(), ["в списке", "в списке", "в списке"], ["item", "items"])
-            };
-            let mut list = div().flex().flex_col().gap(px(sizes::GAP_Y));
-            for group in Group::ALL {
-                let rows: Vec<usize> = (0..self.items.len()).filter(|&i| self.items[i].group == group).collect();
-                if rows.is_empty() {
-                    continue;
-                }
-                list = list.child(SectionLabel::at(
-                    palette,
-                    ElementId::named_usize("shell-group", group as usize),
-                    format!("{} · {}", anvil_core::deck::group_label(group), rows.len()),
-                ));
-                for index in rows {
-                    let item = &self.items[index];
-                    let look = &self.looks[index];
-                    let mut secondary = self.secondary(item);
-                    if !look.state.is_empty() {
-                        secondary.push_str(&format!(" · {}", look.state));
-                    }
-                    if let Some(badge) = &look.badge {
-                        secondary.push_str(&format!(" · {badge}"));
-                    }
-                    // Имя для диктора включает чип (B4): иначе источник виден только цветом.
-                    let chip_text = match &look.chip.1 {
-                        Some(mono) if !look.chip.0.is_empty() => format!("{} {mono}", look.chip.0),
-                        _ => look.chip.0.clone(),
-                    };
-                    let spoken = if chip_text.is_empty() {
-                        format!("{}, {}", item.name, secondary)
-                    } else {
-                        format!("{}, {}, {}", item.name, chip_text, secondary)
-                    };
-                    list = list.child(
-                        ListRow::at(palette, ElementId::named_usize("shell-program", index), spoken)
-                            .label(item.name.clone())
-                            .secondary(secondary)
-                            .selected(self.selected_program == Some(index))
-                            .focus(self.focus_programs[index].clone())
-                            .on_click(cx, move |this, _window, cx| {
-                                this.selected_program = Some(index);
-                                cx.notify();
-                            }),
-                    );
-                }
-            }
-            page = page.child(Note::decorative(palette, subtitle)).child(list);
-            if let Some(item) = self.selected_item() {
-                let look = self.selected_program.and_then(|i| self.looks.get(i));
-                let chip = look.map_or_else(String::new, |l| match &l.chip.1 {
-                    Some(mono) if !l.chip.0.is_empty() => format!("{} {mono}", l.chip.0),
-                    _ => l.chip.0.clone(),
-                });
-                let detail = format!(
-                    "{} · {} · {} · {}",
-                    anvil_core::deck::group_label(item.group),
-                    item.bin.as_deref().unwrap_or(item.kind.label()),
-                    self.chosen_profile_label(item),
-                    chip
-                );
-                page = page
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(sizes::GAP_X))
-                            .child(Title::at(palette, ElementId::from("shell-selected-title"), item.name.clone()))
-                            .child(Badge::at(
-                                palette,
-                                ElementId::from("shell-selected-detail"),
-                                detail.clone(),
-                                Tone::Neutral,
-                            ))
-                            .child(Mono::decorative(palette, self.secondary(item))),
-                    )
-                    .child(Note::at(
-                        palette,
-                        ElementId::from("shell-selected-note"),
-                        format!(
-                            "{}: {}. {} {}",
-                            anvil_core::i18n::t("Профиль"),
-                            self.chosen_profile_label(item),
-                            look.map_or_else(String::new, |l| format!("{}: {}.", l.state, l.hint)),
-                            if self.can_edit() {
-                                anvil_core::i18n::t("Запуск программ пока недоступен.")
-                            } else {
-                                anvil_core::i18n::t("данные только для чтения: запуск и сохранение отключены")
-                            }
-                        ),
-                    ));
-            }
-            if !self.recent.is_empty() {
-                let mut card = div().flex().flex_col().gap(px(sizes::GAP_Y)).child(SectionLabel::new(
-                    palette,
-                    "shell-recent-title",
-                    anvil_core::i18n::t("Недавно"),
-                ));
-                for (n, row) in self.recent.iter().enumerate() {
-                    // Строка — ListRow: GPUI AccessKit экспонирует интерактивные строки,
-                    // а статичные Label-узлы (Note) в UIA-дерево не попадают (живой дамп).
-                    // Полный текст (когда · кто — что) — имя для диктора (B4).
-                    let spoken = format!("{} · {} — {}", row.when, row.who, row.what);
-                    let mark_color = match row.mark.accent {
-                        Some(accent) => accent_gpui(accent).swatch(palette.dark).text,
-                        None => palette.weak,
-                    };
-                    let tone_word = match row.tone {
-                        Some(ds::RecentTone::Success) => anvil_core::i18n::t("запущено").to_owned(),
-                        Some(ds::RecentTone::Danger) => anvil_core::i18n::crashed(""),
-                        None => String::new(),
-                    };
-                    let spoken = if tone_word.is_empty() { spoken } else { format!("{spoken} · {tone_word}") };
-                    let line = div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(sizes::GAP_X))
-                        .child(Mono::decorative(palette, row.when.clone()))
-                        .child(icon_gpui(row.mark.icon).element(px(16.0), col(mark_color)))
-                        .child(
-                            div().flex_1().min_w(px(0.0)).child(
-                                ListRow::at(palette, ElementId::named_usize("shell-recent", n), spoken)
-                                    .label(format!("{} — {}", row.who, row.what))
-                                    .selected(false)
-                                    .focus(self.focus_recent[n].clone()),
-                            ),
-                        );
-                    card = card.child(line);
-                }
-                page = page.child(card);
-            }
-            page
-        }
-    }
-
     /// Экран-заглушка Кузницы: заголовок маршрута, настоящие данные каркаса
     /// сверху (папка выбранного проекта, сколько всего проектов), ниже —
     /// тот же текст заглушки. Сами экраны — задачи 7.x.
@@ -1686,7 +1557,7 @@ impl ShellView {
             self.program_key = None;
         }
         match self.route {
-            Route::Deck => self.deck_content(palette, cx),
+            Route::Deck => self.deck_content(palette, window, cx),
             Route::ForgeProject => {
                 let extra = self.selected_item().map(|item| item.project.display().to_string());
                 self.forge_content(palette, Route::ForgeProject.name().to_owned(), extra)

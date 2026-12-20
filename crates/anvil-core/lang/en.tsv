@@ -999,3 +999,6 @@ Anvil — оболочка GPUI	Anvil — GPUI shell
 Токен хранится в хранилище ключей Windows. Оболочка GPUI его пока не подключает: ввести и сохранить токен можно в egui-версии (Настройки → Кузница).	The token is stored in the Windows credential store. The GPUI shell does not wire it up yet: enter and save the token in the egui version (Settings → Forge).
 Папка модулей, её открытие и перезагрузка появятся с экраном «Серверы» (задача 8.x).	The modules folder, opening it and reloading appear with the Servers screen (task 8.x).
 Повторить запуск	Retry launch
+Поиск программ	Search programs
+Очистить поиск	Clear search
+Enter — главное действие · Shift+Enter — Кузница · Ctrl+Enter — из кода · клик — страница предмета.	Enter — main action · Shift+Enter — Forge · Ctrl+Enter — from code · click — item page.
