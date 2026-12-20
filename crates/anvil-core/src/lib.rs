@@ -15,6 +15,7 @@ pub mod marks;
 pub mod meta;
 pub mod navigation;
 pub mod profile;
+pub mod runs;
 pub mod sections;
 pub mod session;
 pub mod source;

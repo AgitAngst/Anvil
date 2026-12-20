@@ -8,19 +8,8 @@ use std::path::{Path, PathBuf};
 
 use crate::procs::{self, Snapshot};
 
-/// Что запустить.
-#[derive(Debug, Clone, Default)]
-pub struct Launch {
-    pub exe: PathBuf,
-    pub args: Vec<String>,
-    /// Рабочая папка — корень проекта.
-    pub dir: PathBuf,
-    /// Переменные окружения сверх унаследованных.
-    pub env: Vec<(String, String)>,
-    /// Чей это запуск (предмет Пульта и профиль): такой запуск попадает в историю, его код выхода
-    /// известен, а вывод службы пишется в файл.
-    pub tag: Option<crate::runs::Tag>,
-}
+/// Что запустить: тип живёт в ядре рядом с историей запусков (`anvil_core::runs::Launch`).
+pub use anvil_core::runs::Launch;
 
 pub const EXE_SUFFIX: &str = std::env::consts::EXE_SUFFIX;
 
