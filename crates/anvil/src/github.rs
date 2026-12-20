@@ -9,20 +9,16 @@
 //! с ним, свежее приходит следом. Токенов там нет — только прогоны и выпуски.
 
 use std::collections::HashMap;
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use anvil_core::github::{ApiRelease, Fetcher, Runs, encode};
 
-use crate::run;
-
-// Типы ядра — одним путём `crate::github::…`, как раньше.
+// Типы и поиск токена — в ядре; здесь только сохранение своего токена (Hub).
 pub use anvil_core::github::{
     AccountRepo, Asset, Auth, CiRun, FailedJob, Release, Remote, Repo, RunState, Target, TokenSource, Usage, Watch,
-    month_start, parse_time, run_state,
+    find_token, month_start, parse_time, run_state,
 };
 
 const KEYRING_SERVICE: &str = "anvil";
@@ -308,48 +304,11 @@ fn save_cache(file: &Path, known: &HashMap<PathBuf, Remote>) {
 }
 
 // ─── Токен ─────────────────────────────────────────────────────────────────
-
-fn own_token() -> Option<String> {
-    anvil_platform::credentials::read(KEYRING_SERVICE, KEYRING_USER)
-        .ok()
-        .flatten()
-        .map(|t| t.trim().to_owned())
-        .filter(|t| !t.is_empty())
-}
-
-pub fn find_token() -> (Option<String>, TokenSource) {
-    if let Some(token) = own_token() {
-        return (Some(token), TokenSource::Keyring);
-    }
-    if let Some(token) = git_credential() {
-        return (Some(token), TokenSource::Git);
-    }
-    (None, TokenSource::None)
-}
+// Поиск (`find_token`) — в ядре, общий с GPUI; здесь только запись своего токена
+// из настроек egui. Значение токена в ошибки не попадает: платформа отдаёт лишь текст отказа.
 
 fn store_token(token: Option<&str>) -> Result<(), String> {
     anvil_platform::credentials::write(KEYRING_SERVICE, KEYRING_USER, token.map(str::trim).filter(|t| !t.is_empty()))
-}
-
-fn git_credential() -> Option<String> {
-    let mut child = run::command("git", Path::new("."))
-        .args(["credential", "fill"])
-        .env("GCM_INTERACTIVE", "never")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    child.stdin.take()?.write_all(b"protocol=https\nhost=github.com\n\n").ok()?;
-    let out = child.wait_with_output().ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .find_map(|l| l.strip_prefix("password="))
-        .map(str::to_owned)
-        .filter(|t| !t.is_empty())
 }
 
 /// Цели для GitHub из проектов: у кого origin на GitHub.
