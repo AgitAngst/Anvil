@@ -7,6 +7,7 @@ publish.workspace = true
 description = "Минимальная оболочка командного центра Anvil на GPUI: каркас окна и Пульт на демо-данных ядра (только чтение), экраны разделов — заглушки"
 
 [dependencies]
+gpui-kit-gallery = { path = "../gpui-kit-gallery" }
 anvil-core = { path = "../../../anvil-core" }
 anvil-gpui.workspace = true
 gpui.workspace = true
