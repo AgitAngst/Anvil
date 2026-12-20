@@ -962,3 +962,16 @@ Anvil не подключился	Anvil did not connect
 Загружено модулей:	Modules loaded:
 Не приняты — причина указана справа:	Rejected, the reason is on the right:
 неизвестно	unknown
+Anvil — оболочка GPUI	Anvil — GPUI shell
+Не удалось прочитать настройки	Could not read settings
+данные только для чтения: запуск и сохранение отключены	read-only data: launching and saving are off
+запущено	running
+Экран Кузницы пока заглушка: проекты, сборка и выпуски появятся на следующих этапах переезда.	The Forge screen is a stub for now: projects, builds and releases arrive in later migration steps.
+Настройки пока заглушка. Тема и язык уже работают: переключатели справа в шапке окна.	Settings are a stub for now. Theme and language already work: the switches at the right of the header.
+Шапка окна	Window header
+Разделы Anvil	Anvil sections
+Разделы	Sections
+Оболочка GPUI: каркас и Пульт на данных ядра — только чтение, экраны разделов — заглушки.	GPUI shell: the frame and the Deck on core data — read-only, section screens are stubs.
+заглушка	stub
+Строка состояния	Status bar
+только чтение · без сохранения	read-only · no saving

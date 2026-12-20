@@ -342,8 +342,9 @@ pub(crate) mod tests {
     fn dictionary_matches_sources() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let mut used = std::collections::BTreeSet::new();
-        // Словарь общий у ядра и egui-приложения: строки ищутся в обоих крейтах.
-        let mut stack = vec![root.join("src"), root.join("../anvil/src")];
+        // Словарь общий у ядра, egui-приложения и GPUI-оболочки: строки ищутся везде.
+        let mut stack =
+            vec![root.join("src"), root.join("../anvil/src"), root.join("../anvil-gpui/crates/anvil-gpui-shell/src")];
         while let Some(dir) = stack.pop() {
             for entry in std::fs::read_dir(dir).unwrap().flatten() {
                 let path = entry.path();
