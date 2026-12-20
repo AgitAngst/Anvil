@@ -1,5 +1,8 @@
 # Документация Anvil
 
+Windows с 2.0.0: `anvil.exe` — GPUI, `anvil-egui.exe` — резерв.
+[Сборка, установка и возврат](RELEASES.md#anvil-для-windows).
+
 | Файл | Что это |
 |---|---|
 | [PLATFORM.md](PLATFORM.md) | Границы ядра, экранов, виджетов и системных интеграций; поддержка ОС |

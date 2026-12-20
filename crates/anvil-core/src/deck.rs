@@ -261,26 +261,33 @@ pub fn items_from_inputs<'a>(projects: impl IntoIterator<Item = &'a ProjectInput
                     kept.iter().filter(|(_, r)| *r == Role::Program).map(|(b, _)| b.name.as_str()).collect();
                 let main = main_program(&project.path, &programs);
                 for (bin, role) in kept {
+                    // Корневой workspace видит только резервный клиент. На Пульте
+                    // сохраняем прежнюю карточку самого Anvil и ключ её истории.
+                    let id = if bin.name == "anvil-egui" && !bins.iter().any(|b| b.name == "anvil") {
+                        "anvil"
+                    } else {
+                        bin.name.as_str()
+                    };
                     let name = match (&bin.name_hint, role) {
                         (Some(name), _) => name.clone(),
                         (None, Role::Program) if main.as_deref() == Some(bin.name.as_str()) => {
                             project_display_name(&project.path)
                         }
-                        (None, Role::Program) => bin_display_name(&bin.name),
+                        (None, Role::Program) => bin_display_name(id),
                         (None, _) => bin.name.clone(),
                     };
-                    let mark = family::mark_of(&bin.name).unwrap_or(family::neutral(match role {
+                    let mark = family::mark_of(id).unwrap_or(family::neutral(match role {
                         Role::Service => Icon::Broadcast,
                         _ => Icon::Window,
                     }));
                     out.push(Item {
-                        key: key(&project.path, &bin.name),
+                        key: key(&project.path, id),
                         project: project.path.clone(),
                         kind: Kind::Rust,
-                        bin: Some(bin.name.clone()),
+                        bin: Some(id.to_owned()),
                         group: if role == Role::Service { Group::Services } else { Group::Programs },
                         name,
-                        caption: if role == Role::Service { String::new() } else { bin.name.clone() },
+                        caption: if role == Role::Service { String::new() } else { id.to_owned() },
                         mark,
                         no_git: project.no_git,
                     });
@@ -433,7 +440,7 @@ mod tests {
 
     #[test]
     fn ordered_items_respect_settings() {
-        let anvil = rust("/dev/Anvil", vec![bin("anvil", true)]);
+        let anvil = rust("/dev/Anvil", vec![bin("anvil-egui", true)]);
         let tools = rust("/dev/Tools", vec![bin("alpha", true), bin("beta", true), bin("gamma", true)]);
         let items = items_from_inputs([&anvil, &tools]);
         let mut deck = DeckSettings::default();

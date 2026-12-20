@@ -1,5 +1,26 @@
 # Changelog
 
+## Anvil 2.0.0 — Unreleased
+
+- Made the GPUI client the default Windows `anvil.exe`. Starting without
+  arguments now opens the existing portable or roaming profile. `--tray`
+  works with the default profile and keeps the window visible if tray setup
+  fails. Explicit `--working`, read-only `--config` and both demo modes remain.
+- Kept `anvil-egui.exe` in the same Windows x64 archive for manual rollback.
+  Both clients share the profile lock, settings format and application icon.
+  Exit the current client before switching to the other one.
+- Enabled Windows sign-in startup controls for writable standard profiles.
+  The startup command uses `--tray` and does not include a custom profile.
+- Restored in-app installation of the standard Anvil update archive using
+  SHA256SUMS. Confirm the version before downloading, follow progress, then
+  restart explicitly. A failed restart leaves the existing window open.
+- Added a local packaging script and a Cargo alias for the GPUI client.
+  The release workflow builds both workspaces before signing and packaging.
+  The fallback Cargo package is now named `anvil-egui`.
+- Preserved Anvil's existing launcher key and history when scanning the root
+  workspace. The project reports the application version even though the
+  GPUI package lives in a separate workspace.
+
 ## Anvil 1.9.2 — Unreleased
 
 - Restored commit history, working tree changes, CI, releases, installation,

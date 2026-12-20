@@ -155,7 +155,11 @@ fn summarize(dir: &Path, metadata: Metadata) -> Meta {
     let root = packages
         .iter()
         .find(|p| p.manifest_path.parent().is_some_and(|d| same_dir(d, dir)))
-        .or_else(|| packages.iter().find(|p| p.name.to_lowercase() == folder));
+        .or_else(|| packages.iter().find(|p| p.name.to_lowercase() == folder))
+        // Основной клиент в отдельном workspace; версия резервного совпадает с ним.
+        .or_else(|| {
+            packages.iter().find(|p| p.name == "anvil-egui" && p.manifest_path.ends_with("crates/anvil/Cargo.toml"))
+        });
     let pick = |f: fn(&Package) -> Option<&String>| {
         root.and_then(f).or_else(|| packages.iter().find_map(f)).map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
     };
@@ -281,6 +285,15 @@ jobs:
         let meta =
             summarize(Path::new("/x/Anvil"), Metadata { packages: vec![kit, app], target_directory: PathBuf::new() });
         assert_eq!(meta.description.as_deref(), Some("Командный центр"));
+    }
+
+    #[test]
+    fn desktop_workspace_reports_app_version() {
+        let app = package("anvil-egui", "/x/Anvil/crates/anvil", "2.0.0", &[("anvil-egui", "bin")]);
+        let kit = package("anvil-ui", "/x/Anvil/crates/anvil-ui", "3.0.0", &[]);
+        let meta =
+            summarize(Path::new("/x/Anvil"), Metadata { packages: vec![kit, app], target_directory: PathBuf::new() });
+        assert_eq!(meta.version.as_deref(), Some("2.0.0"));
     }
 
     #[test]

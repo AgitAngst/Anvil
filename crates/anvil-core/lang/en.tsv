@@ -354,7 +354,6 @@ Amber не стоит	Amber not installed
 Проверить обновления Anvil	Check for Anvil updates
 Проверяю выпуски Anvil…	Checking Anvil releases…
 Новых выпусков Anvil нет.	No newer Anvil releases.
-Установка штатной версии поверх GPUI отключена.	Installing the standard build over GPUI is disabled.
 Нужен Ctrl или Alt и ещё один модификатор; с одним — только Пробел и F1…F24.	Use Ctrl or Alt plus another modifier. With one modifier, use Space or F1–F24.
 Глобальное сочетание поддерживается только в Windows	Global shortcuts are available on Windows only
 Трей поддерживается только в Windows	The tray is available on Windows only
@@ -1009,6 +1008,7 @@ Anvil не подключился	Anvil did not connect
 выбран	selected
 У предметов только обычный профиль.	Items only have the default profile.
 Настройки сейчас нельзя менять: оболочка работает без сохранения (демо или файл настроек недоступен для записи).	Settings cannot be changed right now: the shell runs without saving (demo mode, or the settings file is not writable).
+Об автозапуске Anvil	About Anvil startup
 Автозапуск не изменён	Autostart was not changed
 Автозапуск поддерживается только в Windows	Autostart is only supported on Windows
 Автозапуск включается только в стандартном профиле настроек (не с --working).	Autostart can only be turned on with the standard settings profile (not --working).

@@ -1,5 +1,5 @@
 //! Штатное обновление Anvil после одобрения GPUI: GPUI собирается штатным `anvil.exe`
-//! (резервный egui — `anvil-egui.exe` рядом, его обновление не трогает), поэтому ищется
+//! (резервный `anvil-egui.exe` обновляется из того же пакета), поэтому ищется
 //! архив `anvil-<версия>-windows-x64.zip`, а установка — штатная реализация `anvil-update`.
 //! Скачивание и установка не начинаются сами: сначала кнопка в панели, затем отдельное
 //! подтверждение; установленные файлы запускаются только явным перезапуском.
@@ -140,23 +140,12 @@ impl ShellView {
                 if has_files(&update.asset, &update.sums) {
                     format!("Anvil {} · {}", update.version, t("Доступна новая версия Anvil."))
                 } else {
-                    format!(
-                        "Anvil {} · {}",
-                        update.version,
-                        t("В выпуске нет архива для этой системы или SHA256SUMS.")
-                    )
+                    format!("Anvil {} · {}", update.version, t("В выпуске нет архива для этой системы или SHA256SUMS."))
                 }
             }
             Phase::Downloading { update, done, total } => {
                 progress = fraction(*done, *total);
-                format!(
-                    "{} Anvil {} · {:.1} / {:.1} {}",
-                    t("Скачиваю"),
-                    update.version,
-                    mb(*done),
-                    mb(*total),
-                    t("МБ")
-                )
+                format!("{} Anvil {} · {:.1} / {:.1} {}", t("Скачиваю"), update.version, mb(*done), mb(*total), t("МБ"))
             }
             Phase::Ready { update, .. } => {
                 format!(
@@ -179,11 +168,9 @@ impl ShellView {
         };
         let target = target_version(&phase);
         let installable = match &phase {
-            Phase::Available(update)
-            | Phase::Failed {
-                update: Some(update),
-                ..
-            } => has_files(&update.asset, &update.sums),
+            Phase::Available(update) | Phase::Failed { update: Some(update), .. } => {
+                has_files(&update.asset, &update.sums)
+            }
             _ => false,
         };
         let armed = match (&self.desktop_update.confirm_for, &target) {
@@ -191,11 +178,7 @@ impl ShellView {
             _ => false,
         };
         let page = match &phase {
-            Phase::Available(update)
-            | Phase::Failed {
-                update: Some(update),
-                ..
-            } => Some(update.page.clone()),
+            Phase::Available(update) | Phase::Failed { update: Some(update), .. } => Some(update.page.clone()),
             _ => None,
         };
 
@@ -223,10 +206,7 @@ impl ShellView {
             }
             Phase::Available(_) | Phase::Failed { update: Some(_), .. } if installable => {
                 if armed {
-                    panel = panel.child(Note::decorative(
-                        p,
-                        t("Скачать и установить новую версию поверх текущей?"),
-                    ));
+                    panel = panel.child(Note::decorative(p, t("Скачать и установить новую версию поверх текущей?")));
                     let row = div()
                         .flex()
                         .flex_row()
@@ -256,10 +236,7 @@ impl ShellView {
                         .child(
                             Button::ghost(p, "shell-update-install-cancel", t("Отмена"))
                                 .focus(
-                                    self.desktop_update
-                                        .focus_cancel
-                                        .get_or_insert_with(|| tab_stop_handle(cx))
-                                        .clone(),
+                                    self.desktop_update.focus_cancel.get_or_insert_with(|| tab_stop_handle(cx)).clone(),
                                 )
                                 .on_click(cx, |this, _, cx| {
                                     cancel_install(&mut this.desktop_update);
@@ -271,12 +248,7 @@ impl ShellView {
                     panel = panel.child(
                         Button::primary(p, "shell-update-install", t("Скачать и установить"))
                             .disabled(!editable)
-                            .focus(
-                                self.desktop_update
-                                    .focus_install
-                                    .get_or_insert_with(|| tab_stop_handle(cx))
-                                    .clone(),
-                            )
+                            .focus(self.desktop_update.focus_install.get_or_insert_with(|| tab_stop_handle(cx)).clone())
                             .on_click(cx, |this, _, cx| {
                                 if !this.can_edit() {
                                     return;
@@ -291,12 +263,7 @@ impl ShellView {
                     panel = panel.child(
                         Button::secondary(p, "shell-update-retry", t("Повторить"))
                             .disabled(!editable)
-                            .focus(
-                                self.desktop_update
-                                    .focus_retry
-                                    .get_or_insert_with(|| tab_stop_handle(cx))
-                                    .clone(),
-                            )
+                            .focus(self.desktop_update.focus_retry.get_or_insert_with(|| tab_stop_handle(cx)).clone())
                             .on_click(cx, |this, _, cx| {
                                 if !this.can_edit() {
                                     return;
@@ -315,19 +282,18 @@ impl ShellView {
                     Button::ghost(p, "shell-update-page", t("Страница на GitHub"))
                         .disabled(!editable)
                         .focus(self.desktop_update.focus_page.get_or_insert_with(|| tab_stop_handle(cx)).clone())
-                        .on_click(cx, move |_this, _window, cx| cx.open_url(&page)),
+                        .on_click(cx, move |this, _window, cx| {
+                            if this.can_edit() && page.starts_with("https://github.com/AgitAngst/Anvil/releases/") {
+                                cx.open_url(&page);
+                            }
+                        }),
                 );
             }
             Phase::Ready { .. } => {
                 panel = panel.child(
                     Button::primary(p, "shell-update-restart", t("Перезапустить"))
                         .disabled(!editable)
-                        .focus(
-                            self.desktop_update
-                                .focus_restart
-                                .get_or_insert_with(|| tab_stop_handle(cx))
-                                .clone(),
-                        )
+                        .focus(self.desktop_update.focus_restart.get_or_insert_with(|| tab_stop_handle(cx)).clone())
                         .on_click(cx, |this, window, cx| {
                             if !this.can_edit() {
                                 return;
@@ -366,11 +332,10 @@ mod tests {
 
     /// Крошечный HTTP-сервер на один запрос: заголовки читает до пустой строки,
     /// отвечает тем, что соберёт `response` по адресу сервера.
-    fn serve_once(
-        response: impl FnOnce(&str) -> String + Send + 'static,
-    ) -> (String, std::thread::JoinHandle<()>) {
+    fn serve_once(response: impl FnOnce(&str) -> String + Send + 'static) -> (String, std::thread::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
+        let address = base.clone();
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
@@ -379,7 +344,7 @@ mod tests {
                     break;
                 }
             }
-            let body = response(&base);
+            let body = response(&address);
             write!(stream, "{body}").unwrap();
         });
         (base, server)
@@ -389,10 +354,7 @@ mod tests {
         let body = format!(
             r#"[{{"tag_name":"v9.9.9","html_url":"{base}/releases/tag/v9.9.9","draft":false,"prerelease":false,"assets":[{{"name":"anvil-egui-9.9.9-windows-x64.zip","size":1,"browser_download_url":"{base}/files/anvil-egui-9.9.9-windows-x64.zip"}},{{"name":"anvil-gpui-shell-9.9.9-windows-x64.zip","size":1,"browser_download_url":"{base}/files/anvil-gpui-shell-9.9.9-windows-x64.zip"}},{{"name":"anvil-9.9.9-windows-x64.zip","size":123,"browser_download_url":"{base}/files/anvil-9.9.9-windows-x64.zip"}},{{"name":"SHA256SUMS","size":10,"browser_download_url":"{base}/files/SHA256SUMS"}}]}}]"#
         );
-        format!(
-            "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
-            body.len()
-        )
+        format!("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len())
     }
 
     fn updater_at(base: &str) -> (Updater, std::sync::mpsc::Receiver<()>) {
@@ -400,9 +362,12 @@ mod tests {
         cfg.api = base.to_owned();
         cfg.web = base.to_owned();
         let (tx, rx) = std::sync::mpsc::channel();
-        (Updater::with_repaint(cfg, move || {
-            let _ = tx.send(());
-        }), rx)
+        (
+            Updater::with_repaint(cfg, move || {
+                let _ = tx.send(());
+            }),
+            rx,
+        )
     }
 
     fn wait_checked(updater: &Updater, rx: &std::sync::mpsc::Receiver<()>) {
@@ -442,9 +407,13 @@ mod tests {
         let Phase::Available(update) = updater.state() else {
             panic!("unexpected update state: {:?}", updater.state())
         };
-        let asset = update.asset.expect("штатный архив выпуска найден");
-        assert_eq!(asset.name, "anvil-9.9.9-windows-x64.zip");
-        assert_eq!(asset.url, format!("{base}/files/anvil-9.9.9-windows-x64.zip"));
+        if anvil_update::platform() == "windows-x64" {
+            let asset = update.asset.expect("штатный архив выпуска найден");
+            assert_eq!(asset.name, "anvil-9.9.9-windows-x64.zip");
+            assert_eq!(asset.url, format!("{base}/files/anvil-9.9.9-windows-x64.zip"));
+        } else {
+            assert!(update.asset.is_none());
+        }
         assert_eq!(update.sums.expect("SHA256SUMS найден").name, "SHA256SUMS");
         server.join().unwrap();
     }

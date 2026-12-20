@@ -59,9 +59,7 @@ impl Mode {
             }
             i += 1;
         }
-        Ok(mode.unwrap_or_else(|| {
-            if cfg!(windows) { Mode::Working(anvil_core::config::path()) } else { Mode::Demo }
-        }))
+        Ok(mode.unwrap_or_else(|| if cfg!(windows) { Mode::Working(anvil_core::config::path()) } else { Mode::Demo }))
     }
 }
 
@@ -95,7 +93,7 @@ impl Profile {
     pub(super) fn load(path: PathBuf) -> Self {
         let (mut loaded, source) = load_snapshot(&path);
         // Явный пробный профиль не наследует каталоги по расположению exe.
-        if source.is_none() {
+        if source.is_none() && path != anvil_core::config::path() {
             loaded.config.roots.clear();
         }
         Self { path, loaded, source }

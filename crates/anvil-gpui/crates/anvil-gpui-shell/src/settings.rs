@@ -126,11 +126,8 @@ fn autostart_profile_key(path: &Path) -> String {
         text
     };
     let absolute = PathBuf::from(&text);
-    let absolute = if absolute.is_absolute() {
-        absolute
-    } else {
-        std::env::current_dir().unwrap_or_default().join(absolute)
-    };
+    let absolute =
+        if absolute.is_absolute() { absolute } else { std::env::current_dir().unwrap_or_default().join(absolute) };
     let mut normalized = PathBuf::new();
     for component in absolute.components() {
         match component {
@@ -858,10 +855,12 @@ impl ShellView {
         // раз, не каждый кадр); переключатель работает только на Windows,
         // при `can_edit()` и стандартном профиле: запись всегда
         // «текущий exe --tray», пользовательский `--working` в неё не попадает.
-        let standard_profile =
-            autostart_standard_profile(self.working_path().as_deref(), &anvil_core::config::path());
-        let autostart_on = autostart_cached_state(&mut self.settings_autostart, &SystemAutostart);
-        body = body.child(self.settings_switch(
+        let standard_profile = autostart_standard_profile(self.working_path().as_deref(), &anvil_core::config::path());
+        let autostart_on = editable
+            && standard_profile
+            && cfg!(windows)
+            && autostart_cached_state(&mut self.settings_autostart, &SystemAutostart);
+        let autostart = self.settings_switch(
             palette,
             "shell-settings-autostart",
             "Запускать Anvil при входе в Windows, сразу в трей",
@@ -870,7 +869,16 @@ impl ShellView {
             !editable || !standard_profile || !cfg!(windows),
             cx,
             |this, on, cx| this.settings_set_autostart(on, cx),
-        ));
+        );
+        let help = t("Об автозапуске Anvil");
+        let info = IconButton::new(palette, "shell-settings-autostart-help", Icon::Info, help)
+            .tooltip(help)
+            .focus(self.settings_focus(cx, "autostart:help"))
+            .on_click(cx, |this, _, cx| {
+                this.settings_autostart_help = !this.settings_autostart_help;
+                cx.notify();
+            });
+        body = body.child(div().flex().items_center().gap(px(sizes::GAP_X)).child(autostart).child(info));
         if !cfg!(windows) {
             body = body.child(Note::decorative(palette, t("Автозапуск поддерживается только в Windows")));
         } else if self.working.is_some() && !standard_profile {
@@ -878,7 +886,8 @@ impl ShellView {
                 palette,
                 t("Автозапуск включается только в стандартном профиле настроек (не с --working)."),
             ));
-        } else if editable && standard_profile {
+        }
+        if self.settings_autostart_help {
             body = body.child(Note::decorative(
                 palette,
                 t("Запись Anvil в «Автозагрузке» Windows (реестр, раздел Run) с этим exe."),

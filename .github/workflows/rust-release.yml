@@ -5,6 +5,11 @@ name: Rust release (reusable)
 on:
   workflow_call:
     inputs:
+      anvil_desktop:
+        description: Собрать обе оболочки самого Anvil из разных рабочих пространств
+        required: false
+        type: boolean
+        default: false
       app:
         description: Начало имени архива — <app>-X.Y.Z-windows-x64.zip; пусто — по архиву на каждый бинарник
         required: false
@@ -44,6 +49,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        if: ${{ !inputs.anvil_desktop }}
+      - uses: dtolnay/rust-toolchain@master
+        if: inputs.anvil_desktop
+        with:
+          toolchain: "1.100.1"
       - uses: Swatinem/rust-cache@v2
 
       - name: Версия из тега
@@ -57,6 +67,7 @@ jobs:
           "prerelease=$(if ($Matches[2]) { 'true' } else { 'false' })" >> $env:GITHUB_OUTPUT
 
       - name: Сборка
+        if: ${{ !inputs.anvil_desktop }}
         shell: pwsh
         run: |
           $cargo = @('build', '--release', '--locked')
@@ -64,6 +75,11 @@ jobs:
           foreach ($bin in '${{ inputs.bins }}'.Split(' ', [StringSplitOptions]::RemoveEmptyEntries)) { $cargo += @('--bin', $bin) }
           cargo @cargo
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - name: Сборка Anvil и резервного клиента
+        if: inputs.anvil_desktop
+        shell: pwsh
+        run: ./tools/package-anvil.ps1 -BuildOnly -Output "$PWD/target/release" -ExpectedVersion '${{ steps.version.outputs.version }}'
 
       # Сертификат виден только шагу подписи — не сборке: иначе его прочёл бы любой
       # build-скрипт зависимости. Секреты в `if` напрямую не видны, поэтому сначала

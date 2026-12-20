@@ -13,5 +13,5 @@ jobs:
     uses: ./.github/workflows/rust-release.yml
     with:
       app: anvil
-      bins: anvil
-      package: anvil
+      bins: anvil anvil-egui
+      anvil_desktop: true
