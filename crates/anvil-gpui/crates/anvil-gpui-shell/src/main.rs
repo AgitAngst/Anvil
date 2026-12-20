@@ -5,6 +5,16 @@
 //! сессию; запуск программ Пульта — `runtime.rs`.
 
 mod activity;
+mod forge_fleet;
+mod forge_jobs;
+mod forge_overview;
+mod forge_project;
+mod forge_release;
+mod forge_resources;
+mod forge_sources;
+mod forge_special;
+mod forge_store;
+mod forge_work;
 mod live;
 mod profile;
 mod working;
@@ -103,13 +113,12 @@ enum ShellMode {
     Forge,
 }
 
-/// Маршрут основной области. Экраны Кузницы — пока заглушки (задачи 7.x), сам
-/// переход между маршрутами и выбор проекта — настоящие, как в egui (`app.rs`:
-/// `Mode`, `View`, `toggle_view`, `set_mode`).
+/// Маршрут основной области. Выбор проекта не зависит от видимости на Пульте.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Route {
     Deck,
     ForgeProject,
+    ForgeSources,
     ForgeOverview,
     ForgeWork,
     ForgeResources,
@@ -140,6 +149,7 @@ impl Route {
         match self {
             Route::Deck => anvil_core::i18n::t("Пульт"),
             Route::ForgeProject => anvil_core::i18n::t("Кузница"),
+            Route::ForgeSources => anvil_core::i18n::t("Добавить проект"),
             Route::ForgeOverview => anvil_core::i18n::t("Обзор проектов"),
             Route::ForgeWork => anvil_core::i18n::t("Ход работы"),
             Route::ForgeResources => anvil_core::i18n::t("Ресурсы и бюджет"),
@@ -178,13 +188,15 @@ fn toggle_overview(current: Route) -> Route {
         | Route::ForgeResources
         | Route::ForgeFleet
         | Route::ForgeServers
+        | Route::ForgeSources
         | Route::ForgeStore => Route::ForgeProject,
         Route::Settings => Route::Settings,
     }
 }
 
 /// Виды Кузницы из меню «Другие виды» боковой панели egui — строками каркаса.
-const FORGE_VIEWS: [(Route, &str); 6] = [
+const FORGE_VIEWS: [(Route, &str); 7] = [
+    (Route::ForgeSources, "Добавить проект…"),
     (Route::ForgeOverview, "Обзор проектов"),
     (Route::ForgeWork, "Ход работы"),
     (Route::ForgeResources, "Ресурсы и бюджет"),
@@ -193,16 +205,10 @@ const FORGE_VIEWS: [(Route, &str); 6] = [
     (Route::ForgeStore, "Магазин программ"),
 ];
 
-/// Разные проекты предметов Пульта в порядке первого появления — строки
-/// боковой панели Кузницы (в egui это `visible()`-проекты сайдбара).
-fn distinct_projects(items: &[Item]) -> Vec<PathBuf> {
-    let mut out: Vec<PathBuf> = Vec::new();
-    for item in items {
-        if !out.contains(&item.project) {
-            out.push(item.project.clone());
-        }
-    }
-    out
+/// Здесь видны и библиотеки, инструменты, репозитории без бинарников.
+fn forge_paths(inputs: &[ProjectInput], config: &Config) -> Vec<PathBuf> {
+    inputs.iter().filter(|p| !config.hidden.iter().any(|h| same_path(h, &p.path)))
+        .map(|p| p.path.clone()).collect()
 }
 
 /// Подпись папки проекта: имя каталога, без имени — путь целиком.
@@ -237,6 +243,7 @@ struct PaletteCommand {
 const PALETTE_COMMANDS: &[PaletteCommand] = &[
     PaletteCommand { action: PaletteAction::Route(Route::Deck), key: "Пульт" },
     PaletteCommand { action: PaletteAction::Route(Route::ForgeProject), key: "Кузница" },
+    PaletteCommand { action: PaletteAction::Route(Route::ForgeSources), key: "Добавить проект…" },
     PaletteCommand { action: PaletteAction::Route(Route::ForgeOverview), key: "Обзор проектов" },
     PaletteCommand { action: PaletteAction::Route(Route::ForgeWork), key: "Ход работы" },
     PaletteCommand { action: PaletteAction::Route(Route::ForgeResources), key: "Ресурсы и бюджет" },
@@ -745,6 +752,17 @@ struct ShellView {
     route: Route,
     mode: ShellMode,
     selected_program: Option<usize>,
+    forge_selection: Option<PathBuf>,
+    forge_overview: forge_overview::State,
+    forge_resources: forge_resources::State,
+    forge_work: forge_work::State,
+    forge_sources: forge_sources::State,
+    forge_project: forge_project::State,
+    forge_jobs: forge_jobs::State,
+    forge_release: forge_release::State,
+    forge_store: forge_store::State,
+    forge_fleet: forge_fleet::State,
+    forge_special: forge_special::State,
     log_open: bool,
     toasts: Toasts,
     /// Единственная ручка таймера тостов: замена отменяет предыдущий.
@@ -887,7 +905,7 @@ impl ShellView {
         let focus_row_actions = items.iter().map(|_| tab_stop_handle(cx)).collect();
         let focus_chips = items.iter().map(|_| tab_stop_handle(cx)).collect();
         let focus_recent = recent.iter().map(|_| tab_stop_handle(cx)).collect();
-        let sidebar_project_count = distinct_projects(&items).len();
+        let sidebar_project_count = forge_paths(&inputs, &config).len();
         // Поле палитры — настоящая сущность ввода набора, создаётся один раз:
         // текст уходит в общий холдер, вид будит `on_change` через слабый слот.
         // `on_submit` полю не вешают: Enter ведёт палитра (корень вида).
@@ -976,6 +994,17 @@ impl ShellView {
             route: Route::Deck,
             mode: ShellMode::Deck,
             selected_program,
+            forge_selection: None,
+            forge_overview: Default::default(),
+            forge_resources: Default::default(),
+            forge_work: Default::default(),
+            forge_sources: Default::default(),
+            forge_project: Default::default(),
+            forge_jobs: Default::default(),
+            forge_release: Default::default(),
+            forge_store: Default::default(),
+            forge_fleet: Default::default(),
+            forge_special: Default::default(),
             log_open: false,
             toasts: Toasts::new(),
             toast_task: None,
@@ -1241,7 +1270,11 @@ impl ShellView {
         self.focus_programs.resize_with(self.items.len(), || tab_stop_handle(cx));
         self.focus_row_actions.resize_with(self.items.len(), || tab_stop_handle(cx));
         self.focus_chips.resize_with(self.items.len(), || tab_stop_handle(cx));
-        self.focus_sidebar_projects.resize_with(distinct_projects(&self.items).len(), || tab_stop_handle(cx));
+        let paths = forge_paths(&self.inputs, &self.config);
+        if self.forge_selection.as_ref().is_some_and(|path| !paths.contains(path)) {
+            self.forge_selection = None;
+        }
+        self.focus_sidebar_projects.resize_with(paths.len(), || tab_stop_handle(cx));
         self.looks = deck_looks(&self.config, &self.items, &self.snapshot, now);
         self.recent =
             if self.items.is_empty() { Vec::new() } else { ds::recent(&self.snapshot.recent_runs, &self.items) };
@@ -1562,24 +1595,21 @@ impl ShellView {
             .bg(col(palette.bg))
     }
 
-    /// Экран-заглушка Кузницы: заголовок маршрута, настоящие данные каркаса
-    /// сверху (папка выбранного проекта, сколько всего проектов), ниже —
-    /// тот же текст заглушки. Сами экраны — задачи 7.x.
-    fn forge_content(&self, palette: Palette, title: String, extra: Option<String>) -> Div {
-        let mut page = Self::page_base(palette).child(Title::decorative(palette, title));
-        if let Some(extra) = extra {
-            page = page.child(Mono::decorative(palette, extra));
-        }
-        page.child(Note::decorative(
-            palette,
-            anvil_core::i18n::t(
-                "Экран Кузницы пока заглушка: проекты, сборка и выпуски появятся на следующих этапах переезда.",
-            ),
-        ))
+    fn forge_project_path(&self) -> Option<PathBuf> {
+        self.forge_selection.clone().or_else(|| self.selected_item().map(|i| i.project.clone()))
+            .or_else(|| forge_paths(&self.inputs, &self.config).into_iter().next())
     }
 
-    /// Основная область по маршруту: Пульт и «Настройки» — настоящие экраны,
-    /// Кузница целиком — заглушки каркаса (их наполнение — задача 7.x).
+    fn demo_mode(&self) -> bool {
+        self.working.is_none() && self.config_path.is_none()
+    }
+
+    fn open_forge_project(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if !forge_paths(&self.inputs, &self.config).contains(&path) { return; }
+        self.forge_selection = Some(path);
+        self.goto(Route::ForgeProject, cx);
+    }
+
     fn content(&mut self, palette: Palette, window: &mut Window, cx: &mut Context<Self>) -> Div {
         if self.route == Route::Deck
             && let Some(key) = &self.program_key
@@ -1591,17 +1621,16 @@ impl ShellView {
         }
         match self.route {
             Route::Deck => self.deck_content(palette, window, cx),
-            Route::ForgeProject => {
-                let extra = self.selected_item().map(|item| item.project.display().to_string());
-                self.forge_content(palette, Route::ForgeProject.name().to_owned(), extra)
-            }
-            Route::ForgeOverview => {
-                let extra = format!("{}: {}", anvil_core::i18n::t("Проекты"), distinct_projects(&self.items).len());
-                self.forge_content(palette, Route::ForgeOverview.name().to_owned(), Some(extra))
-            }
-            Route::ForgeWork | Route::ForgeResources | Route::ForgeFleet | Route::ForgeServers | Route::ForgeStore => {
-                self.forge_content(palette, self.route.name().to_owned(), None)
-            }
+            Route::ForgeProject => self.forge_project(palette, window, cx),
+            Route::ForgeSources => self.forge_sources(palette, window, cx),
+            Route::ForgeOverview => self.forge_overview(palette, window, cx),
+            Route::ForgeWork => self.forge_work(palette, window, cx),
+            Route::ForgeResources => self.forge_resources(palette, window, cx),
+            Route::ForgeFleet => self.forge_fleet(palette, window, cx),
+            Route::ForgeStore => self.forge_store(palette, window, cx),
+            Route::ForgeServers => Self::page_base(palette)
+                .child(Title::decorative(palette, self.route.name()))
+                .child(Note::decorative(palette, anvil_core::i18n::t("Управление серверами пока доступно в основной версии Anvil."))),
             Route::Settings => self.settings_content(palette, window, cx),
         }
     }
@@ -1727,18 +1756,16 @@ impl Render for ShellView {
         // Пульте, виды — из «Другие виды» egui-сайдбара.
         let mut body_row = div().flex().flex_row().flex_1().min_h(px(0.0)).w_full();
         if self.mode == ShellMode::Forge {
-            let projects = distinct_projects(&self.items);
-            let current_project = self.selected_item().map(|item| item.project.clone());
+            let projects = forge_paths(&self.inputs, &self.config);
+            let current_project = self.forge_project_path();
             let mut side_content = div().flex().flex_col().gap(px(sizes::GAP_Y)).child(SectionLabel::new(
                 palette,
                 "shell-projects-label",
                 anvil_core::i18n::t("Проекты"),
             ));
-            // Тон точки нейтральный: git/CI/зависимости оболочка не читает —
-            // состояние проектов придёт с задачами 7.x, выдумывать его нельзя.
             for (n, path) in projects.iter().enumerate() {
                 let label = project_label(path);
-                let selected = current_project.as_ref() == Some(path);
+                let selected = self.route == Route::ForgeProject && current_project.as_ref() == Some(path);
                 let path = path.clone();
                 side_content = side_content.child(
                     NavItem::at(
@@ -1751,10 +1778,7 @@ impl Render for ShellView {
                     .selected(selected)
                     .focus(self.focus_sidebar_projects[n].clone())
                     .on_click(cx, move |this, _w, cx| {
-                        if let Some(index) = this.items.iter().position(|item| item.project == path) {
-                            this.selected_program = Some(index);
-                        }
-                        this.goto(Route::ForgeProject, cx);
+                        this.open_forge_project(path.clone(), cx);
                     }),
                 );
             }
@@ -1770,10 +1794,6 @@ impl Render for ShellView {
                         .on_click(cx, move |this, _w, cx| this.goto(route, cx)),
                 );
             }
-            side_content = side_content.child(Note::decorative(
-                palette,
-                anvil_core::i18n::t("Разделы Кузницы пока доступны только в основной версии Anvil."),
-            ));
             let side = SidePanel::new(palette, "shell-side-panel", anvil_core::i18n::t("Разделы Anvil"))
                 .available_width(viewport_w)
                 .content(side_content);
@@ -2322,11 +2342,10 @@ mod tests {
             "Не удалось прочитать настройки",
             "данные только для чтения: запуск и сохранение отключены",
             "запущено",
-            "Экран Кузницы пока заглушка: проекты, сборка и выпуски появятся на следующих этапах переезда.",
+            "Управление серверами пока доступно в основной версии Anvil.",
             "Шапка окна",
             "Разделы Anvil",
             "Пульт / Кузница",
-            "Разделы Кузницы пока доступны только в основной версии Anvil.",
             "Строка состояния",
             "только чтение · без сохранения",
             "Пульт",
@@ -2461,12 +2480,12 @@ mod tests {
     }
 
     #[test]
-    fn distinct_projects_keep_first_appearance_order() {
-        let (config, inputs) = demo_populated();
-        let items = deck_items(&config, &inputs);
-        let projects = distinct_projects(&items);
-        let names: Vec<String> = projects.iter().map(|p| project_label(p)).collect();
-        assert_eq!(names, ["mirage", "lantern", "iqube", "sandbox"], "снято с порядка Пульта: пин, launched, движки");
+    fn forge_keeps_libraries_and_respects_hidden_projects() {
+        let mut config = Config::default();
+        let inputs = [rust_input("E:/demo/library", vec![]),rust_input("E:/demo/hidden",vec![])];
+        config.hidden.push("e:/DEMO/hidden".into());
+        assert!(deck_items(&config, &inputs).is_empty());
+        assert_eq!(forge_paths(&inputs, &config), [inputs[0].path.clone()]);
         assert_eq!(project_label(Path::new("E:\\")), "E:\\", "без имени каталога — путь целиком");
     }
 }

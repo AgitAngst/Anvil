@@ -126,7 +126,7 @@ pub struct RepoInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::github::Asset;
+    use anvil_core::github::Asset;
 
     fn asset(name: String) -> Asset {
         Asset { name, size: 1000, downloads: 0, url: "u".into(), api_url: "a".into() }

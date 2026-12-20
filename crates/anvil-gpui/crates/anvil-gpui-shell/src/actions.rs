@@ -475,7 +475,7 @@ impl ShellView {
             RowMenuAction::Page => self.open_program(index, cx),
             RowMenuAction::Forge => {
                 self.selected_program = Some(index);
-                self.goto(Route::ForgeProject, cx);
+                self.open_forge_project(self.items[index].project.clone(), cx);
             }
             RowMenuAction::Up(neighbor) => {
                 if let Some(neighbor) = neighbor {

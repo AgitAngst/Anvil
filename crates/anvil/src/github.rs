@@ -17,8 +17,8 @@ use anvil_core::github::{ApiRelease, Fetcher, Runs, encode};
 
 // Типы и поиск токена — в ядре; здесь только сохранение своего токена (Hub).
 pub use anvil_core::github::{
-    AccountRepo, Asset, Auth, CiRun, FailedJob, Release, Remote, Repo, RunState, Target, TokenSource, Usage, Watch,
-    find_token, month_start, parse_time, run_state,
+    AccountRepo, Auth, CiRun, Release, Remote, Repo, RunState, Target, TokenSource, Usage, Watch,
+    find_token, month_start,
 };
 
 const KEYRING_SERVICE: &str = "anvil";
@@ -173,7 +173,7 @@ impl Hub {
                     continue;
                 }
                 Ok(Cmd::ListRepos) => {
-                    let repos = anvil_core::github::list_repos(self, self.token.is_some());
+                    let repos = anvil_core::github::list_repos(&self, self.token.is_some());
                     self.send(Event::Repos(repos));
                     continue;
                 }

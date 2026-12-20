@@ -41,8 +41,8 @@ enum Source {
     Unavailable,
 }
 
-fn source_for(live: bool, empty: bool, can_edit: bool) -> Source {
-    if live {
+fn source_for(demo: bool, empty: bool, can_edit: bool) -> Source {
+    if demo {
         if empty { Source::DemoEmpty } else { Source::Demo }
     } else if can_edit {
         Source::Real
@@ -176,7 +176,7 @@ impl ShellView {
     /// Источник экрана по факту запуска: демо живёт в памяти, настоящее
     /// чтение — только рабочий профиль; чтение явного конфига не трогаем.
     fn forge_work_source(&self) -> Source {
-        source_for(self.live, self.items.is_empty(), self.can_edit())
+        source_for(self.demo_mode(), self.inputs.is_empty(), self.can_edit())
     }
 
     /// Перечитать `~/.claude` в фоне (рабочая операция — только `can_edit()`):
@@ -198,6 +198,18 @@ impl ShellView {
             let _ = this.update(cx, |this, cx| {
                 if this.forge_work.apply_ok(generation, snapshot) {
                     this.forge_work.task = None;
+                    if this.route == super::Route::ForgeWork && this.can_edit() {
+                        this.forge_work.task = Some(cx.spawn(async move |view, cx| {
+                            cx.background_executor().timer(std::time::Duration::from_secs(5)).await;
+                            let _ = view.update(cx, |view,cx| {
+                                if view.route == super::Route::ForgeWork {
+                                    view.forge_work_refresh(cx);
+                                } else {
+                                    view.forge_work.started = false;
+                                }
+                            });
+                        }));
+                    }
                     cx.notify();
                 }
             });

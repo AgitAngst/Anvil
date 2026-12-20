@@ -238,7 +238,7 @@ dependencies = [
 
 [[package]]
 name = "anvil"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "anvil-core",
  "anvil-platform",
@@ -265,9 +265,13 @@ name = "anvil-core"
 version = "0.1.0"
 dependencies = [
  "anvil-platform",
+ "anvil-update",
+ "reqwest",
  "serde",
  "serde_json",
  "toml 0.9.12+spec-1.1.0",
+ "toml_edit 0.25.15+spec-1.1.0",
+ "zip",
 ]
 
 [[package]]

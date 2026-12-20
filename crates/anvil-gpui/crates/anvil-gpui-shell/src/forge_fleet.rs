@@ -138,7 +138,7 @@ impl ShellView {
     fn fleet_entries(&self) -> Vec<Entry> {
         if !self.config.fleet.is_empty() {
             self.config.fleet.clone()
-        } else if !self.can_edit() {
+        } else if self.demo_mode() && !self.inputs.is_empty() {
             demo_entries()
         } else {
             Vec::new()
@@ -147,7 +147,7 @@ impl ShellView {
 
     /// Проверить все записи в фоне (`fleet::check` в общем ядре).
     fn fleet_refresh(&mut self, cx: &mut Context<Self>) {
-        if self.forge_fleet.busy {
+        if !self.can_edit() || self.forge_fleet.busy {
             return;
         }
         let entries = self.fleet_entries();
@@ -155,6 +155,7 @@ impl ShellView {
             return;
         }
         self.forge_fleet.busy = true;
+        let requested = entries.clone();
         let bg = cx.background_executor().spawn(async move {
             entries.iter().map(|e| (e.name.clone(), anvil_core::fleet::check(e))).collect::<Vec<_>>()
         });
@@ -163,7 +164,9 @@ impl ShellView {
             let _ = this.update(cx, |this, cx| {
                 this.forge_fleet.busy = false;
                 this.forge_fleet.check_task = None;
-                this.forge_fleet.statuses.extend(list);
+                if this.can_edit() && requested == this.config.fleet {
+                    this.forge_fleet.statuses = list.into_iter().collect();
+                }
                 cx.notify();
             });
         }));
@@ -173,7 +176,8 @@ impl ShellView {
     /// Запустить подтверждённую команду в фоне; итог — строкой под шапкой.
     fn fleet_run_confirmed(&mut self, cx: &mut Context<Self>) {
         let Some(ask) = self.forge_fleet.ask.take() else { return };
-        if !self.can_edit() {
+        if !self.can_edit() || self.forge_fleet.cmd_task.is_some() ||
+            !self.config.fleet.iter().any(|e| Ask::for_entry(e, ask.what).as_ref() == Some(&ask)) {
             return;
         }
         let name = ask.name.clone();
@@ -320,7 +324,7 @@ impl ShellView {
         let refresh_focus = self.forge_fleet.focus(cx, "refresh");
         header = header.child(
             Button::secondary(palette, "shell-fleet-refresh", t("Проверить сейчас"))
-                .disabled(self.forge_fleet.busy)
+                .disabled(!editable || self.forge_fleet.busy)
                 .focus(refresh_focus)
                 .on_click(cx, |this, _window, cx| {
                     if !this.forge_fleet.busy {
@@ -399,7 +403,7 @@ impl ShellView {
                         What::Update => Button::secondary_at(palette, ElementId::named_usize(kind_at, index), label),
                         What::Rollback => Button::ghost_at(palette, ElementId::named_usize(kind_at, index), label),
                     };
-                    row = row.child(button.disabled(!editable).focus(focus).on_click(cx, move |this, window, cx| {
+                    row = row.child(button.disabled(!editable || self.forge_fleet.cmd_task.is_some()).focus(focus).on_click(cx, move |this, window, cx| {
                         if this.can_edit() && this.forge_fleet.ask_for(&entry_for_ask, what) {
                             this.forge_fleet.ask_state.open(window, cx);
                             cx.notify();

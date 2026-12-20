@@ -132,7 +132,7 @@ pub struct Snapshot {
 pub const FINISHED_FOR_SECS: f64 = 24.0 * 3600.0;
 
 /// Планы к показу на момент `now`: идущие — всегда, законченные — ещё сутки.
-pub fn visible_plans<'a>(snapshot: &'a Snapshot, now: f64) -> Vec<&'a Plan> {
+pub fn visible_plans(snapshot: &Snapshot, now: f64) -> Vec<&Plan> {
     snapshot.plans.iter().filter(|plan| !plan.finished || now - plan.updated <= FINISHED_FOR_SECS).collect()
 }
 

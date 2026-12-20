@@ -46,6 +46,10 @@ impl Working {
 }
 
 impl ShellView {
+    pub(super) fn working_path(&self) -> Option<PathBuf> {
+        self.working.as_ref().map(|work| work.path.clone())
+    }
+
     pub(super) fn attach_working(
         &mut self,
         profile: Profile,

@@ -966,11 +966,10 @@ Anvil — оболочка GPUI	Anvil — GPUI shell
 Не удалось прочитать настройки	Could not read settings
 данные только для чтения: запуск и сохранение отключены	read-only data: launching and saving are off
 запущено	running
-Экран Кузницы пока заглушка: проекты, сборка и выпуски появятся на следующих этапах переезда.	The Forge screen is a stub for now: projects, builds and releases arrive in later migration steps.
+Управление серверами пока доступно в основной версии Anvil.	Server management is currently available in the main version of Anvil.
 Шапка окна	Window header
 Разделы Anvil	Anvil sections
 Пульт / Кузница	Deck / Forge
-Разделы Кузницы пока доступны только в основной версии Anvil.	Forge sections are currently available only in the main version of Anvil.
 Рабочий профиль	Working profile
 Запись заблокирована · F5	Saving blocked · F5
 Строка состояния	Status bar

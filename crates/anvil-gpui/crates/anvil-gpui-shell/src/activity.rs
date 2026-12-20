@@ -160,7 +160,7 @@ impl ShellView {
         let Some(look) = self.looks.get(index) else { return };
         self.selected_program = Some(index);
         if shift {
-            self.goto(Route::ForgeProject, cx);
+            self.open_forge_project(self.items[index].project.clone(), cx);
         } else if !self.can_edit() || !self.live || look.this {
             self.open_program(index, cx);
         } else if ctrl {

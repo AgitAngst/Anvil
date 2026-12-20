@@ -12,7 +12,7 @@ use crate::github::{AccountRepo, Repo};
 use crate::worker::Project;
 
 // Общая логика ядра — одним путём `crate::sources::…`, как раньше.
-pub use anvil_core::sources::{clone_blocking, clone_root, clone_url, explain_key, is_private, parse_address, safe_name, slugs};
+pub use anvil_core::sources::{clone_blocking, clone_root, is_private, parse_address, safe_name, slugs};
 
 /// Локальные репозитории из проектов потока: origin читает worker, не эта оболочка.
 fn locals(projects: &[Project]) -> Vec<LocalRepo> {
