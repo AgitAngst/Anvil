@@ -390,7 +390,11 @@ impl App {
         let history = anvil_core::launch::History::from_records(runs.iter().map(record_of).collect());
         let builds_path = cache.join("builds.json");
         let (stop_tx, stop_rx) = std::sync::mpsc::channel();
-        let notifier = Arc::new(crate::notify::Notifier::new(config.notify, config_path.with_file_name("cache")));
+        let notifier = Arc::new(crate::notify::Notifier::new(
+            config.notify,
+            config_path.with_file_name("cache"),
+            include_bytes!(concat!(env!("OUT_DIR"), "/anvil.png")),
+        ));
         notifier.set_crash(config.notify_crash);
         crate::runs::set_force_after(config.runs.force_after);
         let (job_commands, job_events, _) = jobs::spawn(session.clone(), notifier.clone());

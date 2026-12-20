@@ -132,7 +132,9 @@ impl ShellView {
         // Запуски предмета, свежие первыми, как история на egui-странице.
         let runs: Vec<Run> = self.runs.iter().rev().filter(|r| r.key == item.key).cloned().collect();
         let running: Vec<Run> = runs.iter().filter(|r| r.running()).cloned().collect();
-        let last_run = runs.first().cloned();
+        // Журнал — запуска, выбранного уведомлением о падении, если переход пришёл оттуда;
+        // иначе последний запуск предмета, как раньше.
+        let last_run = super::desktop_notify::pick_run(&runs, self.desktop_notify_log_run()).cloned();
 
         let mut page = Self::page_base(palette).text_color(col(palette.text));
         // Назад на Пульт: выход со страницы — `program_key = None`.
@@ -626,8 +628,8 @@ impl ShellView {
             prof_body,
         ));
 
-        // Журнал последнего запуска — хвост его файла вывода (`runs::tail`):
-        // строки по уровню, фильтр «только ошибки и предупреждения» рядом.
+        // Журнал выбранного запуска (последнего или из уведомления) — хвост его файла вывода
+        // (`runs::tail`): строки по уровню, фильтр «только ошибки и предупреждения» рядом.
         // Вывод не писался — прежний чужой журнал не показываем.
         let mut log_body = div().flex().flex_col().gap(px(sizes::GAP_Y));
         let last_log = last_run.as_ref().and_then(|r| r.log.clone());

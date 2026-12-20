@@ -778,7 +778,11 @@ mod tests {
             session: Session::new(wake),
             events: tx,
             queue: VecDeque::new(),
-            notifier: Arc::new(crate::notify::Notifier::new(false, PathBuf::new())),
+            notifier: Arc::new(crate::notify::Notifier::new(
+                false,
+                PathBuf::new(),
+                include_bytes!(concat!(env!("OUT_DIR"), "/anvil.png")),
+            )),
         };
         runner.send(Event::Started(7));
         runner.send(Event::Finished(7, Outcome::default()));
