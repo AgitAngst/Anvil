@@ -9,12 +9,8 @@ use crate::app::App;
 use crate::fleet::{Entry, Group, State};
 use crate::i18n::{self, t};
 
-/// Что запустить после подтверждения.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum What {
-    Update,
-    Rollback,
-}
+/// Что запустить после подтверждения (общее ядро: `anvil_core::fleet::What`).
+pub use crate::fleet::What;
 
 #[derive(Default)]
 pub struct Form {
