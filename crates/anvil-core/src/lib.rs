@@ -12,6 +12,7 @@ pub mod lang;
 pub mod machine;
 pub mod marks;
 pub mod meta;
+pub mod navigation;
 pub mod sections;
 pub mod source;
 pub mod theme;

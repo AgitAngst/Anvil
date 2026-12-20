@@ -32,41 +32,11 @@ pub enum FleetEvent {
     Done(String, crate::ui::fleet::What, i32, String),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Tab {
-    Commits,
-    Changes,
-    Ci,
-    Releases,
-    Install,
-    Deps,
-    Rules,
-    Notes,
-}
+// Навигация и выбор — модель ядра (`anvil-core::navigation`); здесь только
+// реэкспорт типов, поля `App` ниже — её проекция для экранов.
+pub use anvil_core::navigation::{ForgeView as View, Mode, ProjectTab as Tab};
 
-/// Что в середине окна Кузницы: карточка выбранного проекта или обзор всех.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum View {
-    Project,
-    Overview,
-    /// Ход работы: планы долгих задач и сессии Claude.
-    Work,
-    /// Ресурсы и бюджет: диски, сборки, минуты Actions.
-    Resources,
-    /// Парк серверов и ботов.
-    Fleet,
-    /// Серверы на Linux-машинах: установка и управление по SSH.
-    Servers,
-    /// Магазин программ: программы из выпусков репозиториев.
-    Store,
-}
-
-/// Режим окна: Пульт — запускать, Кузница — собирать и выпускать.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Mode {
-    Deck,
-    Forge,
-}
+use anvil_core::navigation::Navigation;
 
 /// Что Пульт помнит, пока окно открыто. На диск не пишется: ходить стрелками — не повод трогать
 /// `anvil.toml`.
@@ -382,12 +352,7 @@ impl App {
             cc.egui_ctx.clone(),
         );
         // На чём открываться — настройка «Запуск»: Пульт, Кузница или где был.
-        let mode = match (config.window.open_on, config.window.last) {
-            (crate::config::OpenOn::Forge, _) | (crate::config::OpenOn::Last, crate::config::OpenOn::Forge) => {
-                Mode::Forge
-            }
-            _ => Mode::Deck,
-        };
+        let mode = Mode::initial(config.window.open_on, config.window.last);
         let mut app = Self {
             selected: config.selected.clone(),
             config,
@@ -662,7 +627,7 @@ impl App {
     /// Открыть «Магазин программ» в Кузнице.
     pub fn open_store(&mut self) {
         self.set_mode(Mode::Forge);
-        self.view = View::Store;
+        self.show_forge_view(View::Store);
         let signed_in = self.gh_auth.as_ref().is_some_and(|a| a.login.is_some());
         if signed_in && self.sources.account.is_none() && !self.sources.loading {
             self.list_account();
@@ -745,7 +710,7 @@ impl App {
     /// Открыть «Парк серверов» в Кузнице.
     pub fn open_fleet(&mut self) {
         self.set_mode(Mode::Forge);
-        self.view = View::Fleet;
+        self.show_forge_view(View::Fleet);
         self.refresh_fleet();
     }
 
@@ -839,7 +804,7 @@ impl App {
     /// Открыть «Серверы» в Кузнице: манифесты перечитываются, выбрана первая машина, если ничего не выбрано.
     pub fn open_servers(&mut self) {
         self.set_mode(Mode::Forge);
-        self.view = View::Servers;
+        self.show_forge_view(View::Servers);
         self.servers.reload(&self.config_path);
         self.servers_view.select_first(&self.config.servers);
     }
@@ -858,7 +823,7 @@ impl App {
     /// Открыть «Ресурсы и бюджет» в Кузнице.
     pub fn open_resources(&mut self) {
         self.set_mode(Mode::Forge);
-        self.view = View::Resources;
+        self.show_forge_view(View::Resources);
         self.refresh_resources();
     }
 
@@ -905,7 +870,7 @@ impl App {
     /// Открыть «Ход работы» в Кузнице.
     pub fn open_work(&mut self) {
         self.set_mode(Mode::Forge);
-        self.view = View::Work;
+        self.show_forge_view(View::Work);
         self.refresh_work();
     }
 
@@ -1246,12 +1211,48 @@ impl App {
         wanted.and_then(|s| visible.iter().copied().find(|p| &p.path == s)).or_else(|| visible.first().copied())
     }
 
+    /// Снимок навигации в модель ядра: поля `App` — её проекция, прямые записи
+    /// экранов следующий переход подхватит отсюда.
+    fn nav_snapshot(&self) -> Navigation {
+        Navigation {
+            mode: self.mode,
+            forge_view: self.view,
+            project_tab: self.tab,
+            selected_project: self.selected.clone(),
+            deck_selected: self.deck_view.selected.clone(),
+            deck_page: self.deck_view.page.clone(),
+            deck_page_tab: self.deck_view.page_tab,
+            settings_open: self.settings_open,
+            settings_tab: self.settings_tab,
+        }
+    }
+
+    fn apply_nav(&mut self, nav: &Navigation) {
+        self.mode = nav.mode;
+        self.view = nav.forge_view;
+        self.tab = nav.project_tab;
+        self.selected = nav.selected_project.clone();
+        self.deck_view.selected = nav.deck_selected.clone();
+        self.deck_view.page = nav.deck_page.clone();
+        self.deck_view.page_tab = nav.deck_page_tab;
+        self.settings_open = nav.settings_open;
+        self.settings_tab = nav.settings_tab;
+    }
+
+    /// Показать экран Кузницы (`open_store` и подобные).
+    fn show_forge_view(&mut self, view: View) {
+        let mut nav = self.nav_snapshot();
+        nav.show_forge(view);
+        self.apply_nav(&nav);
+    }
+
     pub fn select(&mut self, path: PathBuf) {
-        if self.selected.as_ref() != Some(&path) {
-            self.selected = Some(path.clone());
+        let mut nav = self.nav_snapshot();
+        if nav.select_project(path.clone()) {
             self.config.selected = Some(path);
             self.save();
         }
+        self.apply_nav(&nav);
     }
 
     /// Обзор ↔ карточка проекта (`Ctrl+0`). Обзор живёт в Кузнице.
@@ -1259,53 +1260,40 @@ impl App {
         if self.mode == Mode::Deck {
             // Через `set_mode`: общий выбор и «Где был». Он может открыть карточку — обзор после.
             self.set_mode(Mode::Forge);
-            self.view = View::Overview;
+            self.show_forge_view(View::Overview);
             return;
         }
-        self.view = match self.view {
-            View::Project => View::Overview,
-            View::Overview | View::Work | View::Resources | View::Fleet | View::Servers | View::Store => View::Project,
-        };
+        let mut nav = self.nav_snapshot();
+        nav.toggle_forge_view();
+        self.apply_nav(&nav);
     }
 
     /// Сменить режим. Выбор общий: в Кузнице открывается проект выбранной строки Пульта, на Пульте
     /// выбирается строка проекта, открытого в Кузнице. На Пульт — с пересобранным порядком строк:
-    /// пока нас не было, запускали.
+    /// пока нас не было, запускали. Правила перехода — `Navigation::switch_mode` в ядре;
+    /// здесь только сохранение выбора и «где был», как раньше.
     pub fn set_mode(&mut self, mode: Mode) {
         if mode == self.mode {
             return;
         }
         let items = self.deck_items();
-        match mode {
-            Mode::Forge => {
-                let key = self.deck_view.selected.clone();
-                let item = key.and_then(|k| items.iter().find(|i| i.key == k)).or_else(|| items.first());
-                if let Some(project) = item.map(|i| i.project.clone()) {
-                    if self.selected.as_ref() != Some(&project) {
-                        self.view = View::Project;
-                    }
-                    self.select(project);
-                }
-            }
-            Mode::Deck => {
-                self.deck_view.order.clear();
-                if let Some(project) = self.current().map(|p| p.path.clone()) {
-                    let ours = |k: &String| items.iter().any(|i| &i.key == k && i.project == project);
-                    // В Кузнице выбрали другой проект — страница прежнего предмета закрывается.
-                    if self.deck_view.page.as_ref().is_some_and(|k| !ours(k)) {
-                        self.deck_view.page = None;
-                    }
-                    if !self.deck_view.selected.as_ref().is_some_and(ours) {
-                        self.deck_view.selected = items.iter().find(|i| i.project == project).map(|i| i.key.clone());
-                    }
-                    self.deck_view.scroll = true;
-                }
-            }
+        let current = self.current().map(|p| p.path.clone());
+        let mut nav = self.nav_snapshot();
+        let out = nav.switch_mode(mode, &items, current.as_deref());
+        if out.clear_deck_order {
+            self.deck_view.order.clear();
         }
-        self.mode = mode;
+        if out.scroll_deck {
+            self.deck_view.scroll = true;
+        }
+        self.apply_nav(&nav);
+        if let Some(project) = out.select_project {
+            self.config.selected = Some(project);
+            self.save();
+        }
         // «Где был» — запомнить, где (пишется, только если изменилось).
         if self.config.window.open_on == crate::config::OpenOn::Last {
-            let last = if mode == Mode::Forge { crate::config::OpenOn::Forge } else { crate::config::OpenOn::Deck };
+            let last = mode.open_on();
             if self.config.window.last != last {
                 self.config.window.last = last;
                 self.save();
@@ -1779,12 +1767,11 @@ impl App {
         self.seen(&key);
         // Страница открывается сверху, а не на прокрутке Пульта.
         self.deck_view.scroll = true;
-        self.deck_view.selected = Some(key.clone());
-        if self.deck_view.page.as_ref() != Some(&key) {
-            self.deck_view.page_tab = 0;
+        let mut nav = self.nav_snapshot();
+        if nav.open_deck_page(key) {
             self.deck_view.log_find.clear();
         }
-        self.deck_view.page = Some(key);
+        self.apply_nav(&nav);
     }
 
     /// Хвост файла вывода: перечитывается не чаще раза в секунду и только если файл изменился.
