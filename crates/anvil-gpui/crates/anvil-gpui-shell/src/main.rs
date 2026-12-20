@@ -45,15 +45,18 @@ use anvil_core::deck_state as ds;
 use anvil_gpui::a11y::{FocusNext, FocusPrev, KitFocus, tab_stop_handle};
 use anvil_gpui::choice::{Segmented, SegmentedOption};
 use anvil_gpui::icons::Icon;
-use anvil_gpui::motion::{self, Motion, apply_system_motion};
-use anvil_gpui::palette::{Accent, Palette};
+use anvil_gpui::motion::{self, Motion, apply_system_motion, apply_system_motion_now};
+use anvil_gpui::palette::{Accent, Palette, system_high_contrast, system_high_contrast_now};
 use anvil_gpui::rows::ListRow;
 use anvil_gpui::{
     About, AppInfo, Brand, Button, Dialog, DialogState, Dot, IconButton, Menu, MenuAlign, MenuEntry, MenuItem,
     MenuScrim, MenuState, Mono, NavItem, Note, RunningChip, SectionLabel, SidePanel, StatusBar, TextInput, Title,
     Toasts, Tone, TopBar, focus_edge_item_scrolled, install_key_guard, menu_width, running_chip_name, sizes, tr,
 };
-use anvil_gpui::{Lang as GpuiLang, ThemeChoice as GpuiTheme};
+use anvil_gpui::{
+    ContrastChoice as GpuiContrast, Lang as GpuiLang, ThemeChoice as GpuiTheme, ThemeKind as GpuiThemeKind,
+    appearance_is_dark,
+};
 use gpui::prelude::*;
 use gpui::{
     App, Context, Div, ElementId, Entity, FocusHandle, KeyBinding, KeyDownEvent, Task, WeakEntity, Window,
@@ -108,6 +111,39 @@ fn theme_core(theme: GpuiTheme) -> anvil_core::ThemeChoice {
         GpuiTheme::Light => anvil_core::ThemeChoice::Light,
         GpuiTheme::Dark => anvil_core::ThemeChoice::Dark,
     }
+}
+
+/// Итоговая тема оболочки (задача 10.2): выбор темы ядра решает светлоте
+/// (ручной выбор старше системной), системный флаг высокого контраста ОС —
+/// контрастность; отдельного выбора контраста у оболочки нет, поэтому он
+/// всегда системный ([`GpuiContrast::System`]) — как `KitSettings` по
+/// умолчанию в `bootstrap.rs` набора.
+fn shell_theme_kind(theme: anvil_core::ThemeChoice, window_dark: bool, system_high_contrast: bool) -> GpuiThemeKind {
+    GpuiContrast::System.resolve(theme_gpui(theme).is_dark(window_dark), system_high_contrast)
+}
+
+/// Палитра итоговой темы: обычная — фиолетовый акцент Anvil, контрастная —
+/// системные цвета ОС ([`Palette::high_contrast`], акцент в ней не участвует).
+fn shell_palette_for_kind(kind: GpuiThemeKind) -> Palette {
+    match kind {
+        GpuiThemeKind::Light => Palette::new(false, Accent::VIOLET),
+        GpuiThemeKind::Dark => Palette::new(true, Accent::VIOLET),
+        GpuiThemeKind::HighContrastLight => Palette::high_contrast(false),
+        GpuiThemeKind::HighContrastDark => Palette::high_contrast(true),
+    }
+}
+
+/// Тема после возврата окну фокуса: перечитанный флаг контраста ОС (и текущий
+/// внешний вид окна) против уже применённой — `Some`, только если итог
+/// сменился (перерисовка и синхронизация полей нужны лишь тогда).
+fn refreshed_kind(
+    current: GpuiThemeKind,
+    theme: anvil_core::ThemeChoice,
+    window_dark: bool,
+    system_high_contrast: bool,
+) -> Option<GpuiThemeKind> {
+    let next = shell_theme_kind(theme, window_dark, system_high_contrast);
+    (next != current).then_some(next)
 }
 
 // Действия сочетаний каркаса (привязки ставит `main`, обработчики — корень вида):
@@ -818,6 +854,11 @@ struct ShellView {
     /// Когда «Состояние прочитано»: старт и каждое перечитывание (`F5`/кнопка).
     refreshed_at: i64,
     appearance: Option<gpui::Subscription>,
+    activation: Option<gpui::Subscription>,
+    /// Итоговая тема (выбор темы × системный контраст), уже применённая к
+    /// полям ввода: возврат фокуса перечитывает контраст ОС и сравнивает
+    /// с ней ([`refreshed_kind`]), рендер — при смене системной темы.
+    applied_kind: GpuiThemeKind,
     route: Route,
     mode: ShellMode,
     selected_program: Option<usize>,
@@ -1052,6 +1093,11 @@ impl ShellView {
             let first_line = error.lines().next().unwrap_or(error.as_str());
             format!("{}: {first_line}", anvil_core::i18n::t("Настройки не прочитаны"))
         });
+        let applied_kind = shell_theme_kind(
+            config.common.theme,
+            theme_gpui(config.common.theme).is_dark_in(cx),
+            system_high_contrast(),
+        );
         let mut view = ShellView {
             config,
             inputs,
@@ -1069,6 +1115,8 @@ impl ShellView {
             load_error,
             refreshed_at: anvil_core::i18n::now(),
             appearance: None,
+            activation: None,
+            applied_kind,
             route: Route::Deck,
             mode: ShellMode::Deck,
             selected_program,
@@ -1198,22 +1246,24 @@ impl ShellView {
     }
 
     fn palette(&self, window: &gpui::Window) -> Palette {
-        // Акцент Anvil — фиолетовый, как в egui-версии (`app::ACCENT`).
-        // Тема ядра: System следует теме окна, явный выбор всегда старше системного.
-        Palette::new(theme_gpui(self.config.common.theme).is_dark_in_window(window), Accent::VIOLET)
+        // Акцент Anvil — фиолетовый, как в egui-версии (`app::ACCENT`), в обычной теме.
+        // Тема ядра решает светлоте (System следует теме окна, явный выбор всегда
+        // старше системного), системный высокий контраст ОС — контрастность
+        // (своей настройки контраста у оболочки нет: выбор всегда системный).
+        shell_palette_for_kind(shell_theme_kind(
+            self.config.common.theme,
+            appearance_is_dark(window.appearance()),
+            system_high_contrast(),
+        ))
     }
 
-    fn set_theme(&mut self, theme: anvil_core::ThemeChoice, window: &mut Window, cx: &mut Context<Self>) {
-        self.config.common.theme = theme;
-        if self.can_edit() {
-            self.working.as_mut().unwrap().theme_override = None;
-            self.save_settings(cx);
-        }
-        // Поле палитры — сущность со своей палитрой: тот же цвет, что у окна.
+    /// Текущую палитру окна — всем сущностям ввода, которые держат свою копию
+    /// (поля палитры, поиска Пульта и экрана настроек, поля списков): смена
+    /// темы, системного контраста или внешнего вида иначе до них не доходит.
+    fn push_palette(&self, window: &Window, cx: &mut Context<Self>) {
         let palette = self.palette(window);
         self.palette_field.update(cx, |field, cx| field.set_palette(palette, cx));
         self.deck_search_field.update(cx, |field, cx| field.set_palette(palette, cx));
-        // Поля экрана настроек — те же сущности ввода: та же палитра окна.
         self.settings_token_field.update(cx, |field, cx| field.set_palette(palette, cx));
         for field in self
             .settings_alias_fields
@@ -1226,6 +1276,42 @@ impl ShellView {
         {
             field.update(cx, |field, cx| field.set_palette(palette, cx));
         }
+    }
+
+    /// Окно получило фокус (как `KitRoot` в `bootstrap.rs` набора): системное
+    /// «меньше движения» перечитать сейчас — ручное переопределение набора
+    /// старше системного флага и действует внутри; флаг контраста ОС тоже
+    /// перечитать без троттлинга и, если итоговая тема сменилась, применить
+    /// палитру к полям и перерисоваться. Ручная тема при этом не затирается:
+    /// светлоте в контрастной теме — по ней ([`shell_theme_kind`]).
+    fn refresh_on_activation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !window.is_window_active() {
+            return;
+        }
+        apply_system_motion_now(cx);
+        let kind = refreshed_kind(
+            self.applied_kind,
+            self.config.common.theme,
+            appearance_is_dark(window.appearance()),
+            system_high_contrast_now(),
+        );
+        if let Some(kind) = kind {
+            self.applied_kind = kind;
+            self.push_palette(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn set_theme(&mut self, theme: anvil_core::ThemeChoice, window: &mut Window, cx: &mut Context<Self>) {
+        self.config.common.theme = theme;
+        if self.can_edit() {
+            self.working.as_mut().unwrap().theme_override = None;
+            self.save_settings(cx);
+        }
+        // Поля ввода — сущности со своей палитрой: тот же цвет, что у окна.
+        self.applied_kind =
+            shell_theme_kind(self.config.common.theme, appearance_is_dark(window.appearance()), system_high_contrast());
+        self.push_palette(window, cx);
         cx.notify();
     }
 
@@ -1828,12 +1914,30 @@ impl Render for ShellView {
         }
         if std::mem::take(&mut self.sync_appearance) {
             self.apply_language(window, cx);
-            let palette = self.palette(window);
-            self.palette_field.update(cx, |field, cx| field.set_palette(palette, cx));
+            self.applied_kind = shell_theme_kind(
+                self.config.common.theme,
+                appearance_is_dark(window.appearance()),
+                system_high_contrast(),
+            );
+            self.push_palette(window, cx);
         }
         if self.appearance.is_none() {
             self.appearance =
                 Some(anvil_gpui::observe_system_theme(cx, window, |view| theme_gpui(view.config.common.theme)));
+        }
+        if self.activation.is_none() {
+            self.activation = Some(cx.observe_window_activation(window, |this, window, cx| {
+                this.refresh_on_activation(window, cx);
+            }));
+        }
+        // Системная тема/контраст могли смениться без фокуса (тема — при
+        // выбранной System, контраст — перечитывается с троттлингом набора):
+        // поля ввода держат свою палитру, синхронизировать при смене итога.
+        let kind_now =
+            shell_theme_kind(self.config.common.theme, appearance_is_dark(window.appearance()), system_high_contrast());
+        if kind_now != self.applied_kind {
+            self.applied_kind = kind_now;
+            self.push_palette(window, cx);
         }
         let palette = self.palette(window);
         let lang = self.lang();
@@ -2633,6 +2737,69 @@ mod tests {
         // Самоназвания в выборе языка — на своём языке (гайдлайн интерфейса §8).
         assert_eq!(GpuiLang::Ru.native_name(), "Русский");
         assert_eq!(GpuiLang::En.native_name(), "English");
+    }
+
+    #[test]
+    fn system_contrast_follows_system_flag_with_manual_theme_lightness() {
+        use GpuiThemeKind as Kind;
+        use anvil_core::ThemeChoice as CoreTheme;
+        // Системная тема: светлоте — окна, контраст — флага ОС, все четыре итога.
+        assert_eq!(shell_theme_kind(CoreTheme::System, false, false), Kind::Light);
+        assert_eq!(shell_theme_kind(CoreTheme::System, true, false), Kind::Dark);
+        assert_eq!(shell_theme_kind(CoreTheme::System, false, true), Kind::HighContrastLight);
+        assert_eq!(shell_theme_kind(CoreTheme::System, true, true), Kind::HighContrastDark);
+        // Ручная тема старше системной светлоте в обычной и контрастной теме:
+        // смена темы ОС итог не двигает, флаг контраста ОС — двигает (светлота ручная).
+        for window_dark in [false, true] {
+            assert_eq!(shell_theme_kind(CoreTheme::Light, window_dark, false), Kind::Light);
+            assert_eq!(shell_theme_kind(CoreTheme::Light, window_dark, true), Kind::HighContrastLight);
+            assert_eq!(shell_theme_kind(CoreTheme::Dark, window_dark, false), Kind::Dark);
+            assert_eq!(shell_theme_kind(CoreTheme::Dark, window_dark, true), Kind::HighContrastDark);
+        }
+    }
+
+    #[test]
+    fn palette_for_kind_is_violet_normal_or_system_contrast() {
+        use GpuiThemeKind as Kind;
+        for (kind, dark) in [(Kind::Light, false), (Kind::Dark, true)] {
+            let palette = shell_palette_for_kind(kind);
+            let normal = Palette::new(dark, Accent::VIOLET);
+            assert_eq!(palette.dark, dark, "{kind:?}");
+            assert_eq!(palette.bg, normal.bg, "обычная тема — палитра набора: {kind:?}");
+            assert_eq!(palette.accent, normal.accent, "акцент Anvil в обычной теме: {kind:?}");
+        }
+        for (kind, dark) in [(Kind::HighContrastLight, false), (Kind::HighContrastDark, true)] {
+            let palette = shell_palette_for_kind(kind);
+            assert_eq!(palette.dark, dark, "{kind:?}");
+            assert_eq!(palette.bg, Palette::high_contrast(dark).bg, "контраст — системные цвета: {kind:?}");
+            assert_eq!(palette.accent, Palette::high_contrast(dark).accent, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn activation_refreshes_only_when_resolved_kind_changes() {
+        use GpuiThemeKind as Kind;
+        use anvil_core::ThemeChoice as CoreTheme;
+        // Контраст ОС включили, пока окно было без фокуса: возврат фокуса
+        // приносит контрастный итог с той же (в т.ч. ручной) светлостью.
+        assert_eq!(
+            refreshed_kind(Kind::Light, CoreTheme::Light, true, true),
+            Some(Kind::HighContrastLight),
+            "ручная светлая + системный контраст"
+        );
+        assert_eq!(refreshed_kind(Kind::Dark, CoreTheme::Dark, false, true), Some(Kind::HighContrastDark));
+        assert_eq!(refreshed_kind(Kind::Dark, CoreTheme::System, true, true), Some(Kind::HighContrastDark));
+        // Контраст ОС выключили обратно.
+        assert_eq!(refreshed_kind(Kind::HighContrastDark, CoreTheme::Dark, true, false), Some(Kind::Dark));
+        assert_eq!(refreshed_kind(Kind::HighContrastLight, CoreTheme::System, false, false), Some(Kind::Light));
+        // Ничего не сменилось — лишней перерисовки нет.
+        assert_eq!(refreshed_kind(Kind::Dark, CoreTheme::Dark, false, false), None);
+        assert_eq!(refreshed_kind(Kind::HighContrastLight, CoreTheme::Light, false, true), None);
+        // Ручная тема: смена системной светлоте без фокуса итог не двигает.
+        assert_eq!(refreshed_kind(Kind::Light, CoreTheme::Light, true, false), None);
+        assert_eq!(refreshed_kind(Kind::HighContrastDark, CoreTheme::Dark, false, true), None);
+        // Системная тема: смена светлоте ОС итог двигает и без смены контраста.
+        assert_eq!(refreshed_kind(Kind::Light, CoreTheme::System, true, false), Some(Kind::Dark));
     }
 
     #[test]
