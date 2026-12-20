@@ -6,7 +6,6 @@
 
 mod activity;
 mod live;
-mod program;
 mod profile;
 mod working;
 use profile::{Mode, Profile};
@@ -50,6 +49,8 @@ mod rows;
 
 // Запуск, переключение, остановка и повтор предмета Пульта — там же (задача 6.3).
 mod runtime;
+// Страница программы — отдельной реализацией `ShellView` (задача 6.3).
+mod program;
 
 fn col(color: gpui::Rgba) -> gpui::Hsla {
     color.into()
@@ -671,8 +672,8 @@ fn deck_looks(config: &Config, items: &[Item], snapshot: &DeckSnapshot, now: i64
                 godot_found: snapshot.godot_found,
                 engine: snapshot.engines.get(&item.project).cloned().unwrap_or_default(),
                 godot_copies: &godot_copies,
-                crash_profile: snapshot.crash_profiles.get(&item.key).map(String::as_str),
-                self_exe: snapshot.self_exe.as_deref(),
+                crash_profile: snapshot.crash_profiles.get(&item.key).cloned(),
+                self_exe: snapshot.self_exe.clone(),
                 self_pid: snapshot.self_pid,
                 self_version: env!("CARGO_PKG_VERSION").to_owned(),
                 now,
@@ -854,6 +855,16 @@ struct ShellView {
     /// Ждёт второй фазы остановки (принудительной): PID и время запуска из
     /// истории — для проверки `force_allowed` перед `force_stop`.
     runtime_force: Option<(u32, Option<i64>)>,
+    // Страница программы (`program.rs`, задача 6.3): подтверждение остановки
+    // (имя, PID, служба — для текста диалога; сам остановку делает оболочка
+    // по индексу предмета), фильтр журнала «только ошибки» и снимок установки
+    // одного предмета (`anvil_core::installs::scan`, ключ — ключ предмета):
+    // скан диска на каждый кадр не зовётся, пересчитывается при смене предмета.
+    program_stop: Option<(String, u32, bool)>,
+    program_stop_state: DialogState,
+    _guard_program_stop: gpui::Subscription,
+    program_log_errors: bool,
+    program_dyn_focus: HashMap<String, FocusHandle>,
 }
 
 impl ShellView {
@@ -934,6 +945,8 @@ impl ShellView {
         let guard_about = install_key_guard(about_state.clone(), cx);
         let palette_state = DialogState::new();
         let guard_palette = install_key_guard(palette_state.clone(), cx);
+        let program_stop_state = DialogState::new();
+        let guard_program_stop = install_key_guard(program_stop_state.clone(), cx);
         let focus_gear = tab_stop_handle(cx);
         let mut gear_menu = MenuState::new();
         gear_menu.bind_trigger_focus(focus_gear.clone());
@@ -1046,6 +1059,11 @@ impl ShellView {
             launch_guard: anvil_core::launch::LaunchGuard::new(),
             runtime_tasks: HashMap::new(),
             runtime_force: None,
+            program_stop: None,
+            program_stop_state,
+            _guard_program_stop: guard_program_stop,
+            program_log_errors: false,
+            program_dyn_focus: HashMap::new(),
         };
         if let Some(text) = startup_error {
             view.toasts.push(text, Tone::Warning);
@@ -1124,7 +1142,7 @@ impl ShellView {
     /// (перехватчик клавиш диалога фону и так не даёт хода — проверка в
     /// обработчиках второй рубеж, как в примере диалогов набора).
     fn any_dialog_open(&self) -> bool {
-        self.about_state.is_open() || self.palette_state.is_open()
+        self.about_state.is_open() || self.palette_state.is_open() || self.program_stop_state.is_open()
     }
 
     /// Перейти на маршрут: режим сегментов шапки следует маршруту, кроме
@@ -1563,7 +1581,9 @@ impl ShellView {
     /// Основная область по маршруту: Пульт и «Настройки» — настоящие экраны,
     /// Кузница целиком — заглушки каркаса (их наполнение — задача 7.x).
     fn content(&mut self, palette: Palette, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        if self.route == Route::Deck && let Some(key) = &self.program_key {
+        if self.route == Route::Deck
+            && let Some(key) = &self.program_key
+        {
             if let Some(index) = self.items.iter().position(|item| &item.key == key) {
                 return self.program_content(index, palette, cx);
             }
@@ -1893,6 +1913,7 @@ impl Render for ShellView {
             .child(status);
 
         // Тосты — слоем до диалогов: стопка не перекрывает модальные окна.
+        root = self.stop_overlay(root, palette, cx);
         root = root.child(self.toasts.layer(palette, lang));
 
         // Меню ⚙: подложка только пока меню открыто (иначе перехватывала бы
@@ -2005,8 +2026,11 @@ impl Render for ShellView {
 fn main() {
     #[cfg(windows)]
     if std::env::args().nth(1).as_deref() == Some("--ctrl-break") {
-        let ok = std::env::args().nth(2).and_then(|arg| arg.parse::<u32>().ok())
-            .filter(|pid| *pid > 0).is_some_and(anvil_platform::process::ctrl_break);
+        let ok = std::env::args()
+            .nth(2)
+            .and_then(|arg| arg.parse::<u32>().ok())
+            .filter(|pid| *pid > 0)
+            .is_some_and(anvil_platform::process::ctrl_break);
         std::process::exit(i32::from(!ok));
     }
     let cli = parse_cli(&std::env::args().skip(1).collect::<Vec<_>>()).unwrap_or_else(|err| {

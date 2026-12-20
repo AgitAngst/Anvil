@@ -973,7 +973,6 @@ Anvil — оболочка GPUI	Anvil — GPUI shell
 Разделы Кузницы пока доступны только в основной версии Anvil.	Forge sections are currently available only in the main version of Anvil.
 Рабочий профиль	Working profile
 Запись заблокирована · F5	Saving blocked · F5
-Запуск программ пока недоступен.	Launching programs is not available yet.
 Строка состояния	Status bar
 только чтение · без сохранения	read-only · no saving
 Оформление	Appearance
@@ -1007,3 +1006,6 @@ Exe сейчас запущен: закройте программу или со
 Сборка не удалась	Build failed
 Экспорт из кода пока недоступен в этой оболочке	Exporting from source is not available in this shell yet
 Нажмите «Остановить» ещё раз, чтобы остановить принудительно	Press “Stop” again to force stop
+Экземпляры	Instances
+Все версии	All versions
+Недоступно	Unavailable

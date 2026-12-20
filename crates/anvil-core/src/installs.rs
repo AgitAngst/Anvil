@@ -26,16 +26,24 @@ pub fn root(bin: &str) -> PathBuf {
 
 /// Что установлено для бинарника; `None` — не установлен.
 pub fn scan(bin: &str) -> Option<Installed> {
+    let programs = programs_dir();
+    sweep_removed(&programs);
+    if programs.join(bin).join("versions").is_dir() {
+        sweep_leftovers(&programs.join(bin));
+    }
+    scan_at(&programs, bin)
+}
+
+/// Фоновый опрос Пульта не должен убирать файлы работающего установщика.
+pub fn inspect(bin: &str) -> Option<Installed> {
     scan_at(&programs_dir(), bin)
 }
 
 fn scan_at(programs: &Path, bin: &str) -> Option<Installed> {
-    sweep_removed(programs);
     let root = programs.join(bin);
     if !root.join("versions").is_dir() {
         return None;
     }
-    sweep_leftovers(&root);
     Some(Installed { current: current_version(&root), versions: versions(&root), root })
 }
 

@@ -233,7 +233,7 @@ impl ShellView {
         let main = look.map_or(ds::MainAction::Nothing, |look| look.main.clone());
         let crashed = look.is_some_and(|look| look.badge.is_some());
 
-        let mut separator = |specs: &mut Vec<RowMenuSpec>| {
+        let separator = |specs: &mut Vec<RowMenuSpec>| {
             if specs.last().is_some_and(|last| last.action != RowMenuAction::Separator) {
                 specs.push(spec("separator", RowMenuAction::Separator, MenuEntry::separator()));
             }
@@ -447,17 +447,23 @@ impl ShellView {
         match action {
             RowMenuAction::Separator => {}
             RowMenuAction::Profile { name, from_code } => {
-                let old = self.config.deck.profile.get(&key).cloned();
+                if !self.can_edit() {
+                    return;
+                }
                 let changed = anvil_core::navigation::choose_profile(&mut self.config.deck.profile, &key, &name);
-                if changed && self.can_edit() && !self.save_settings(cx) {
-                    match old {
-                        Some(old) => {
-                            self.config.deck.profile.insert(key.clone(), old);
-                        }
-                        None => {
-                            self.config.deck.profile.remove(&key);
-                        }
+                if changed {
+                    if !self.save_settings(cx) {
+                        return;
                     }
+                    self.refresh_deck(cx);
+                }
+                if let Some(run) = self.runs.iter().rev().find(|r| r.key == key && r.running() && r.profile == name) {
+                    if run.service {
+                        self.open_program(index, cx);
+                    } else {
+                        self.switch_instance(index, run.pid, cx);
+                    }
+                    return;
                 }
                 self.run_item(index, from_code, false, cx);
             }
@@ -498,8 +504,6 @@ impl ShellView {
         if self.row_menu_save(cx) {
             self.refresh_deck(cx);
             self.focus_row_trigger_for_key(key, window, cx);
-        } else {
-            self.config.deck.pinned.swap(a, b);
         }
     }
 

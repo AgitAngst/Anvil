@@ -80,6 +80,12 @@ fn engine_version(dir: &Path, kind: Kind) -> Option<String> {
 /// Rust без успешной `cargo metadata` даёт `bins = None` (предметов не будет),
 /// Godot/Unity всегда «прочитаны» (version может быть `None`).
 pub fn project_inputs(config: &Config) -> Vec<ProjectInput> {
+    inputs_with_targets(config).0
+}
+
+/// Сохранить пути сборки из того же обхода, без повторных вызовов cargo при обновлении процессов.
+pub fn inputs_with_targets(config: &Config) -> (Vec<ProjectInput>, std::collections::HashMap<PathBuf, PathBuf>) {
+    let mut targets = std::collections::HashMap::new();
     let mut out = Vec::new();
     for (path, kind) in scan(&config.roots, &config.kinds) {
         if config.hidden.iter().any(|h| same_dir(h, &path)) {
@@ -92,6 +98,7 @@ pub fn project_inputs(config: &Config) -> Vec<ProjectInput> {
                 path: path.clone(),
                 kind,
                 bins: meta::meta_locked(&path).ok().map(|m| {
+                    targets.insert(path.clone(), m.target_dir);
                     m.bins
                         .into_iter()
                         .map(|b| BinInput {
@@ -119,7 +126,7 @@ pub fn project_inputs(config: &Config) -> Vec<ProjectInput> {
         };
         out.push(input);
     }
-    out
+    (out, targets)
 }
 
 #[cfg(test)]

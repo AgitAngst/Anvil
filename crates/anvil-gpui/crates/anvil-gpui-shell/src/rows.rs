@@ -232,17 +232,13 @@ impl ShellView {
     /// или строка предмета с меню действий рядом.
     fn deck_entry(&self, palette: Palette, entry: DeckEntry, cx: &mut Context<Self>) -> Div {
         match entry {
-            DeckEntry::Header { group, count } => div()
-                .id(ElementId::named_usize("shell-deck-group", group as usize))
-                .h(px(DECK_ROW_H))
-                .w_full()
-                .flex()
-                .items_center()
-                .child(SectionLabel::at(
+            DeckEntry::Header { group, count } => {
+                div().h(px(DECK_ROW_H)).w_full().flex().items_center().child(SectionLabel::at(
                     palette,
                     ElementId::named_usize("shell-group", group as usize),
                     format!("{} · {}", anvil_core::deck::group_label(group), count),
-                )),
+                ))
+            }
             DeckEntry::Item(index) => {
                 let item = &self.items[index];
                 let look = &self.looks[index];
@@ -356,7 +352,7 @@ impl ShellView {
                 let list = uniform_list(
                     "shell-deck-list",
                     entries.len(),
-                    cx.processor(move |this, range, _window, cx| {
+                    cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
                         range
                             .map(|i| match entries.get(i) {
                                 Some(entry) => this.deck_entry(palette, *entry, cx),
@@ -368,13 +364,7 @@ impl ShellView {
                 .track_scroll(&self.deck_scroll)
                 .w_full()
                 .h(px(list_h));
-                page = page.child(
-                    div()
-                        .w_full()
-                        .track_focus(&self.focus_deck_list)
-                        .aria_label(anvil_core::i18n::t("Пульт").to_owned())
-                        .child(list),
-                );
+                page = page.child(div().w_full().track_focus(&self.focus_deck_list).child(list));
             }
 
             if let Some(item) = self.selected_item() {
@@ -548,7 +538,6 @@ mod tests {
     #[test]
     fn filtered_entries_keep_group_order_and_counts() {
         let items = fake_items(1000);
-        let looks = quiet_looks(1000);
         // Только службы (каждый второй по циклу групп) — заголовок один, первый.
         let visible: Vec<usize> = (0..1000).filter(|i| items[*i].group == Group::Services).collect();
         let entries = deck_entries(&items, &visible);

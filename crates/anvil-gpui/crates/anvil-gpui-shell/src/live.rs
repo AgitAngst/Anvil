@@ -18,7 +18,12 @@ use anvil_core::deck_state as ds;
 use super::DeckSnapshot;
 
 /// Снять живой снимок по предметам Пульта и истории запусков.
-pub(super) fn snapshot(config: &Config, items: &[Item], runs: &[anvil_core::runs::Run]) -> DeckSnapshot {
+pub(super) fn snapshot(
+    config: &Config,
+    items: &[Item],
+    runs: &[anvil_core::runs::Run],
+    targets: HashMap<PathBuf, PathBuf>,
+) -> DeckSnapshot {
     // Процессы: снимок платформы, ключ — имя exe в нижнем регистре без `.exe`.
     let procs = anvil_platform::process::snapshot();
     let mut copies: HashMap<String, Vec<ds::Copy>> = HashMap::new();
@@ -27,19 +32,17 @@ pub(super) fn snapshot(config: &Config, items: &[Item], runs: &[anvil_core::runs
         if copies.contains_key(bin) {
             continue;
         }
-        let list: Vec<ds::Copy> = procs
-            .get(&anvil_platform::process::key(bin))
-            .map_or_else(Vec::new, |list| {
-                list.iter().map(|r| ds::Copy { pid: r.pid, path: r.path.clone(), started: r.started }).collect()
-            });
+        let list: Vec<ds::Copy> = procs.get(&anvil_platform::process::key(bin)).map_or_else(Vec::new, |list| {
+            list.iter().map(|r| ds::Copy { pid: r.pid, path: r.path.clone(), started: r.started }).collect()
+        });
         copies.insert(bin.to_owned(), list);
     }
 
     // Установки и их версии: скан ядра по каждому различному бинарнику предметов.
     let mut installed: HashMap<String, ds::InstalledState> = HashMap::new();
     let mut versions: HashMap<String, Vec<(String, i64)>> = HashMap::new();
-    for &bin in items.iter().filter_map(|i| i.bin.as_deref()).filter(|b| !b.is_empty()).collect::<BTreeSet<_>>() {
-        if let Some(found) = anvil_core::installs::scan(bin) {
+    for bin in items.iter().filter_map(|i| i.bin.as_deref()).filter(|b| !b.is_empty()).collect::<BTreeSet<_>>() {
+        if let Some(found) = anvil_core::installs::inspect(bin) {
             versions.insert(bin.to_owned(), found.versions);
             installed.insert(bin.to_owned(), ds::InstalledState { current: found.current, root: found.root });
         }
@@ -66,12 +69,16 @@ pub(super) fn snapshot(config: &Config, items: &[Item], runs: &[anvil_core::runs
             .collect();
         if !stems.is_empty() {
             for list in procs.values() {
-                godot_copies.extend(list.iter().filter(|r| {
-                    r.path
-                        .as_deref()
-                        .and_then(|p| p.file_stem())
-                        .is_some_and(|s| stems.contains(&s.to_string_lossy().to_lowercase()))
-                }).map(|r| ds::Copy { pid: r.pid, path: r.path.clone(), started: r.started }));
+                godot_copies.extend(
+                    list.iter()
+                        .filter(|r| {
+                            r.path
+                                .as_deref()
+                                .and_then(|p| p.file_stem())
+                                .is_some_and(|s| stems.contains(&s.to_string_lossy().to_lowercase()))
+                        })
+                        .map(|r| ds::Copy { pid: r.pid, path: r.path.clone(), started: r.started }),
+                );
             }
         }
     }
@@ -81,24 +88,11 @@ pub(super) fn snapshot(config: &Config, items: &[Item], runs: &[anvil_core::runs
     // Сборки из кода: `target` из cargo-метаданных проекта и время release-exe.
     // Хеш из `builds.json` сюда не завезён (пути конфига у снимка нет) — метка честно
     // остаётся датой файла, как запасная ветка egui без хеша.
-    let mut targets: HashMap<PathBuf, PathBuf> = HashMap::new();
     let mut built: HashMap<String, String> = HashMap::new();
     {
-        let mut metas: HashMap<PathBuf, Option<PathBuf>> = HashMap::new();
-        for item in items.iter().filter(|i| i.kind == Kind::Rust) {
-            if !metas.contains_key(&item.project) {
-                let target = anvil_core::meta::meta_locked(&item.project).ok().map(|m| m.target_dir);
-                metas.insert(item.project.clone(), target);
-            }
-        }
-        for (project, target) in &metas {
-            if let Some(target) = target {
-                targets.insert(project.clone(), target.clone());
-            }
-        }
         for item in items {
             let Some(bin) = item.bin.as_deref().filter(|b| !b.is_empty()) else { continue };
-            let Some(Some(target)) = metas.get(&item.project) else { continue };
+            let Some(target) = targets.get(&item.project) else { continue };
             let exe = target.join("release").join(format!("{bin}{}", std::env::consts::EXE_SUFFIX));
             if let Some(at) = modified(&exe) {
                 built.insert(bin.to_owned(), anvil_core::i18n::date(at));
@@ -150,7 +144,7 @@ pub(super) fn snapshot(config: &Config, items: &[Item], runs: &[anvil_core::runs
     let crash_profiles: HashMap<String, String> = crash_best.into_iter().map(|(k, (_, p))| (k, p)).collect();
 
     DeckSnapshot {
-        live: true,
+        live: !procs.is_empty(),
         installed,
         versions,
         copies,
@@ -289,8 +283,7 @@ mod tests {
             run(2, "gone|old", 200, Some(300), Some(0), End::Closed, true),
             run(3, "gone|new", 400, None, None, End::Running, true),
         ];
-        let snap = snapshot(&Config::default(), &[], &runs);
-        assert!(snap.live);
+        let snap = snapshot(&Config::default(), &[], &runs, HashMap::new());
         assert_eq!(snap.tracked.len(), 3);
         assert!(snap.tracked[2].running && !snap.tracked[1].running);
         assert_eq!(snap.recent_runs.len(), 3);
@@ -322,11 +315,8 @@ mod tests {
         assert!(godot.present);
         assert_eq!(godot.version, "4.7");
         assert!(godot.exported_at.is_some());
-        let exported_name = godot
-            .export
-            .as_deref()
-            .and_then(|p| p.file_name())
-            .map(|n| n.to_string_lossy().into_owned());
+        let exported_name =
+            godot.export.as_deref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
         assert_eq!(exported_name.as_deref(), Some("Demo.exe"));
 
         std::fs::create_dir_all(dir.join("ProjectSettings")).unwrap();

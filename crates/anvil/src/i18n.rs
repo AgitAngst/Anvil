@@ -13,11 +13,3 @@ pub fn set(ctx: &eframe::egui::Context, lang: anvil_ui::Lang) {
     anvil_core::i18n::set(crate::adapter::lang_core(lang));
     anvil_ui::lang::set_language(ctx, lang);
 }
-
-#[cfg(test)]
-pub(crate) mod tests {
-    /// Для тестов: говорить по-русски.
-    pub fn russian() {
-        anvil_core::i18n::set_english(false);
-    }
-}

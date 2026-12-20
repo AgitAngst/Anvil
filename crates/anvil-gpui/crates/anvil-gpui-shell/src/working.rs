@@ -133,12 +133,13 @@ impl ShellView {
         let config = self.config.clone();
         // Замена задачи отменяет доставку устаревшего снимка. Изменения
         // настроек во время обхода не затираются результатом сканирования.
-        let scan = cx.background_executor().spawn(async move { anvil_core::source::project_inputs(&config) });
+        let scan = cx.background_executor().spawn(async move { anvil_core::source::inputs_with_targets(&config) });
         self.refresh_task = Some(cx.spawn(async move |this, cx| {
-            let inputs = scan.await;
+            let (inputs, targets) = scan.await;
             let _ = this.update(cx, |this, cx| {
                 this.refresh_task = None;
                 this.inputs = inputs;
+                this.snapshot.targets = targets;
                 this.refresh_deck(cx);
             });
         }));

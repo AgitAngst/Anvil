@@ -11,7 +11,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use anvil_core::config::{Output, Source};
-use anvil_core::deck::{Group, Kind, Profile as DeckProfile};
+use anvil_core::deck::{Group, Item, Kind, Profile as DeckProfile};
 use anvil_core::deck_state as ds;
 use anvil_core::installs;
 use anvil_core::launch;
@@ -65,10 +65,20 @@ impl ShellView {
         self.runtime_launch(index, None, from_code, separate, cx);
     }
 
+    pub(super) fn cancel_force(&mut self, pid: u32) {
+        if self.runtime_force.is_some_and(|(target, _)| target == pid) {
+            self.runtime_force = None;
+            self.history.cancel_stopping(pid);
+            for run in self.runs.iter_mut().filter(|r| r.pid == pid && r.running()) {
+                run.stopping = false;
+            }
+        }
+    }
+
     /// Остановить работающий экземпляр предмета. Первый вызов — мягко и только
     /// проверенный PID; не закрылся за `runs.force_after` — второй вызов тем же
     /// «Остановить» останавливает принудительно (после повторной проверки).
-    pub(super) fn stop_item(&mut self, index: usize, cx: &mut Context<Self>) {
+    pub(super) fn stop_instance(&mut self, index: usize, pid: u32, cx: &mut Context<Self>) {
         if !self.can_edit() {
             return;
         }
@@ -76,7 +86,7 @@ impl ShellView {
         if item.is_self() {
             return;
         }
-        let Some(instance) = self.runtime_instance(index, &item) else { return };
+        let Some(instance) = self.instance_by_pid(&item, pid) else { return };
 
         // Вторая фаза: мягкая остановка не дождалась — спрашивали принудительную.
         if let Some((pid, run_started)) = self.runtime_force
@@ -84,10 +94,18 @@ impl ShellView {
         {
             self.runtime_force = None;
             let now_started = instance.in_snapshot.then_some(instance.snapshot_started);
-            if launch::force_allowed(now_started, run_started) && Self::runtime_verified(&instance) {
+            if launch::force_allowed(now_started, run_started)
+                && run_started == instance.run_started
+                && Self::runtime_verified(&instance)
+            {
                 let name = item.name.clone();
                 let task_key = format!("stop:{}", instance.pid);
-                let bg = cx.background_executor().spawn(async move { runs::force_stop(pid) });
+                let bg = cx.background_executor().spawn(async move {
+                    if !Self::runtime_verified(&instance) {
+                        return Ok(());
+                    }
+                    runs::force_stop(pid)
+                });
                 let done_key = task_key.clone();
                 self.runtime_tasks.insert(
                     task_key,
@@ -136,6 +154,9 @@ impl ShellView {
         let service = instance.service;
         let run_started = instance.run_started;
         let bg = cx.background_executor().spawn(async move {
+            if !Self::runtime_verified(&instance) {
+                return (pid, true);
+            }
             runs::soft_stop(pid, service);
             (pid, anvil_platform::process::wait_exit(pid, wait))
         });
@@ -202,8 +223,7 @@ impl ShellView {
             .cloned();
         if let Some(run) = same {
             if run.service {
-                self.selected_program = Some(index);
-                cx.notify();
+                self.open_program(index, cx);
             } else if runs::same_process(run.pid, run.started) && anvil_platform::activate_window(run.pid) {
                 // Окно уже впереди.
             } else if runs::same_process(run.pid, run.started) {
@@ -237,6 +257,12 @@ impl ShellView {
             return;
         }
         let Some(instance) = self.runtime_instance(index, &item) else { return };
+        self.switch_instance(index, instance.pid, cx);
+    }
+
+    pub(super) fn switch_instance(&mut self, index: usize, pid: u32, cx: &mut Context<Self>) {
+        let Some(item) = self.items.get(index).filter(|item| self.can_edit() && !item.is_self()) else { return };
+        let Some(instance) = self.instance_by_pid(item, pid) else { return };
         if !Self::runtime_verified(&instance) {
             self.refresh_live(cx);
             return;
@@ -267,14 +293,17 @@ impl ShellView {
         let started = match item.kind {
             Kind::Rust => {
                 let Some(bin) = item.bin.clone() else { return };
-                let installed = installs::scan(&bin);
+                let installed = installs::inspect(&bin);
                 let presets = self.config.project(&item.project).presets;
                 let all = anvil_core::deck::profiles(&item, &presets, installed.is_some());
                 let chosen_name =
                     profile_name.map(str::to_owned).or_else(|| self.config.deck.profile.get(&item.key).cloned());
                 let profile = anvil_core::deck::chosen(&all, chosen_name.as_deref()).clone();
-                if installed.is_some() && !from_code && profile.source == Source::Installed {
-                    self.runtime_launch_installed(&item, &profile, installed.as_ref().unwrap(), cx)
+                if let Some(installation) = installed.as_ref()
+                    && !from_code
+                    && profile.source == Source::Installed
+                {
+                    self.runtime_launch_installed(&item, &profile, installation, cx)
                 } else {
                     // Занятый exe без отдельной папки сборка честно отклонит в фоне.
                     self.runtime_run_from_code(&item, &profile, separate, cx)
@@ -494,25 +523,32 @@ impl ShellView {
         let picked = launch::pick_instance(&copies, &tracked).map(|copy| (copy.pid, copy.started));
         let from_look = self.looks.get(index).and_then(|look| look.running);
         let from_tracked = tracked.iter().rev().find(|run| run.running).map(|run| (run.pid, None));
-        let (pid, started) = picked.or(from_look).or(from_tracked)?;
-        let run = self.runs.iter().rev().find(|run| run.pid == pid && run.running()).cloned();
+        let (pid, _) = picked.or(from_look).or(from_tracked)?;
+        self.instance_by_pid(item, pid)
+    }
+
+    fn instance_by_pid(&self, item: &Item, pid: u32) -> Option<RuntimeInstance> {
+        if pid == 0 || pid == std::process::id() {
+            return None;
+        }
+        let copies = self.runtime_copies(item);
+        let run = self.runs.iter().rev().find(|run| run.key == item.key && run.pid == pid && run.running());
         let service = run.as_ref().map_or_else(|| self.history.service_of(pid), |run| run.service);
         let snapshot_started = copies.iter().find(|copy| copy.pid == pid).and_then(|copy| copy.started);
         Some(RuntimeInstance {
             pid,
-            run_started: run.map(|run| run.started).or(started),
+            run_started: run.map(|run| run.started).or(snapshot_started),
             service,
             in_snapshot: copies.iter().any(|copy| copy.pid == pid),
             snapshot_started,
         })
     }
 
-    /// Тот ли это процесс: время запуска совпало с историей; без времени —
-    /// хотя бы живой PID в свежем снимке. Не тот — останавливать и «показывать» нельзя.
+    /// Без времени запуска нельзя отличить процесс от нового с тем же PID.
     fn runtime_verified(instance: &RuntimeInstance) -> bool {
         match instance.run_started {
             Some(started) => runs::same_process(instance.pid, started),
-            None => instance.in_snapshot,
+            None => false,
         }
     }
 }
