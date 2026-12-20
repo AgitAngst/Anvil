@@ -2,12 +2,11 @@
 //! `--working PATH` для работы с отдельным файлом настроек.
 //! Только рабочая сессия занимает профиль и принимает повторную активацию.
 //! Экран «Настройки» (`settings.rs`, задача 5.4) сохраняет через рабочую
-//! сессию; только она подключает журнал и управление процессами.
+//! сессию; запуск программ Пульта — `runtime.rs`.
 
 mod activity;
 mod live;
 mod program;
-mod runtime;
 mod profile;
 mod working;
 use profile::{Mode, Profile};
@@ -48,6 +47,9 @@ mod actions;
 
 // Строки Пульта, его поиск и виртуализация — отдельной реализацией `ShellView` (задачи 6.2/6.4).
 mod rows;
+
+// Запуск, переключение, остановка и повтор предмета Пульта — там же (задача 6.3).
+mod runtime;
 
 fn col(color: gpui::Rgba) -> gpui::Hsla {
     color.into()
@@ -726,9 +728,6 @@ struct ShellView {
     config_path: Option<PathBuf>,
     working: Option<Working>,
     activity: Option<activity::Activity>,
-    runs: Vec<anvil_core::runs::Run>,
-    history: anvil_core::launch::History,
-    launch_guard: anvil_core::launch::LaunchGuard,
     program_key: Option<String>,
     sync_appearance: bool,
     refresh_task: Option<Task<()>>,
@@ -843,6 +842,18 @@ struct ShellView {
     /// пишет сюда (приём поля палитры), экран применяет в конфиг при уходе
     /// с вкладки/экрана, а не на каждую букву (как `flush` в egui).
     settings_alias_texts: Rc<RefCell<HashMap<String, String>>>,
+    // Запуск предметов (`runtime.rs`, задача 6.3): список и историю запусков
+    // наполняет приём событий `runs`, здесь они только читаются и помечаются
+    // (`stopping`/`seen`); гард T15 держит окно между запуском и снимком.
+    runs: Vec<anvil_core::runs::Run>,
+    history: anvil_core::launch::History,
+    launch_guard: anvil_core::launch::LaunchGuard,
+    /// Фоновые задачи запуска/остановки по ключу (`build:<ключ>`, `stop:<pid>`):
+    /// ручка в карте держит задачу живой до завершения.
+    runtime_tasks: HashMap<String, Task<()>>,
+    /// Ждёт второй фазы остановки (принудительной): PID и время запуска из
+    /// истории — для проверки `force_allowed` перед `force_stop`.
+    runtime_force: Option<(u32, Option<i64>)>,
 }
 
 impl ShellView {
@@ -938,9 +949,6 @@ impl ShellView {
             config_path: None,
             working: None,
             activity: None,
-            runs: Vec::new(),
-            history: Default::default(),
-            launch_guard: anvil_core::launch::LaunchGuard::new(),
             program_key: None,
             sync_appearance: false,
             refresh_task: None,
@@ -1033,6 +1041,11 @@ impl ShellView {
             settings_dyn_focus: HashMap::new(),
             settings_alias_fields: HashMap::new(),
             settings_alias_texts: Rc::new(RefCell::new(HashMap::new())),
+            runs: Vec::new(),
+            history: anvil_core::launch::History::new(),
+            launch_guard: anvil_core::launch::LaunchGuard::new(),
+            runtime_tasks: HashMap::new(),
+            runtime_force: None,
         };
         if let Some(text) = startup_error {
             view.toasts.push(text, Tone::Warning);

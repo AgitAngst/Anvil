@@ -1002,3 +1002,8 @@ Anvil — оболочка GPUI	Anvil — GPUI shell
 Поиск программ	Search programs
 Очистить поиск	Clear search
 Enter — главное действие · Shift+Enter — Кузница · Ctrl+Enter — из кода · клик — страница предмета.	Enter — main action · Shift+Enter — Forge · Ctrl+Enter — from code · click — item page.
+Сборка этого предмета уже идёт	A build for this item is already running
+Exe сейчас запущен: закройте программу или соберите в отдельную папку	The exe is running now: close the program or build into a separate folder
+Сборка не удалась	Build failed
+Экспорт из кода пока недоступен в этой оболочке	Exporting from source is not available in this shell yet
+Нажмите «Остановить» ещё раз, чтобы остановить принудительно	Press “Stop” again to force stop
