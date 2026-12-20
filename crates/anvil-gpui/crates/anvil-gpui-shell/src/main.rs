@@ -52,14 +52,6 @@ fn col(color: gpui::Rgba) -> gpui::Hsla {
     color.into()
 }
 
-/// Локальная пара RU/EN для строк самой оболочки (не словарь набора).
-fn loc(lang: GpuiLang, ru: &'static str, en: &'static str) -> &'static str {
-    match lang {
-        GpuiLang::Ru => ru,
-        GpuiLang::En => en,
-    }
-}
-
 /// Язык ядра — в язык набора (только граница виджетов).
 fn lang_gpui(lang: anvil_core::Lang) -> GpuiLang {
     match lang {
@@ -596,7 +588,8 @@ impl ShellView {
     fn set_lang(&mut self, lang: anvil_core::Lang, window: &mut Window, cx: &mut Context<Self>) {
         self.config.common.language = lang;
         anvil_core::i18n::set(lang);
-        window.set_window_title(loc(lang_gpui(lang), "Anvil — оболочка GPUI", "Anvil — GPUI shell"));
+        anvil_gpui::set_language(cx, lang_gpui(lang));
+        window.set_window_title(anvil_core::i18n::t("Anvil — оболочка GPUI"));
         cx.notify();
     }
 
@@ -638,7 +631,6 @@ impl ShellView {
     }
 
     fn content(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
-        let lang = self.lang();
         let mut page = div()
             .flex_1()
             .min_w(px(0.0))
@@ -660,7 +652,7 @@ impl ShellView {
                         Tone::Danger,
                         format!(
                             "{}: {first_line}",
-                            loc(lang, "Не удалось прочитать настройки", "Could not read settings")
+                            anvil_core::i18n::t("Не удалось прочитать настройки")
                         ),
                     ));
                 }
@@ -775,14 +767,10 @@ impl ShellView {
                                 ElementId::from("shell-selected-note"),
                                 format!(
                                     "{}: {}. {} {}",
-                                    loc(lang, "Профиль", "Profile"),
+                                    anvil_core::i18n::t("Профиль"),
                                     self.chosen_profile_label(item),
                                     look.map_or_else(String::new, |l| format!("{}: {}.", l.state, l.hint)),
-                                    loc(
-                                        lang,
-                                        "данные только для чтения: запуск и сохранение отключены",
-                                        "read-only data: launching and saving are off"
-                                    )
+                                    anvil_core::i18n::t("данные только для чтения: запуск и сохранение отключены")
                                 ),
                             ));
                     }
@@ -802,9 +790,9 @@ impl ShellView {
                                 None => palette.weak,
                             };
                             let tone_word = match row.tone {
-                                Some(ds::RecentTone::Success) => loc(lang, "запущено", "running"),
-                                Some(ds::RecentTone::Danger) => loc(lang, "упал", "crashed"),
-                                None => "",
+                                Some(ds::RecentTone::Success) => anvil_core::i18n::t("запущено").to_owned(),
+                                Some(ds::RecentTone::Danger) => anvil_core::i18n::crashed(""),
+                                None => String::new(),
                             };
                             let spoken = if tone_word.is_empty() {
                                 spoken
@@ -837,20 +825,16 @@ impl ShellView {
                 .child(Title::decorative(palette, self.section_name()))
                 .child(Note::decorative(
                     palette,
-                    loc(
-                        lang,
+                    anvil_core::i18n::t(
                         "Экран Кузницы пока заглушка: проекты, сборка и выпуски появятся на следующих этапах переезда.",
-                        "The Forge screen is a stub for now: projects, builds and releases arrive in later migration steps.",
                     ),
                 )),
             _ => page
                 .child(Title::decorative(palette, self.section_name()))
                 .child(Note::decorative(
                     palette,
-                    loc(
-                        lang,
+                    anvil_core::i18n::t(
                         "Настройки пока заглушка. Тема и язык уже работают: переключатели справа в шапке окна.",
-                        "Settings are a stub for now. Theme and language already work: the switches at the right of the header.",
                     ),
                 )),
         };
@@ -868,7 +852,7 @@ impl Render for ShellView {
         let lang = self.lang();
         let viewport_w = f32::from(window.viewport_size().width);
 
-        let header = TopBar::new(palette, "shell-top-bar", loc(lang, "Шапка окна", "Window header"))
+        let header = TopBar::new(palette, "shell-top-bar", anvil_core::i18n::t("Шапка окна"))
             .leading(Title::decorative(palette, "Anvil"))
             .center(Note::decorative(palette, self.section_name()))
             .trailing(
@@ -902,7 +886,10 @@ impl Render for ShellView {
                             palette,
                             "shell-lang",
                             tr(lang, "Язык"),
-                            vec![SegmentedOption::new(GpuiLang::Ru, "RU"), SegmentedOption::new(GpuiLang::En, "EN")],
+                            vec![
+                                SegmentedOption::new(GpuiLang::Ru, GpuiLang::Ru.native_name()),
+                                SegmentedOption::new(GpuiLang::En, GpuiLang::En.native_name()),
+                            ],
                             lang,
                         )
                         .focus_handles(vec![self.focus_ru.clone(), self.focus_en.clone()])
@@ -911,14 +898,14 @@ impl Render for ShellView {
             )
             .available_width(viewport_w);
 
-        let side = SidePanel::new(palette, "shell-side-panel", loc(lang, "Разделы Anvil", "Anvil sections"))
+        let side = SidePanel::new(palette, "shell-side-panel", anvil_core::i18n::t("Разделы Anvil"))
             .available_width(viewport_w)
             .content(
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(sizes::GAP_Y))
-                    .child(SectionLabel::new(palette, "shell-sections-label", loc(lang, "Разделы", "Sections")))
+                    .child(SectionLabel::new(palette, "shell-sections-label", anvil_core::i18n::t("Разделы")))
                     .child(
                         NavRows::new(
                             palette,
@@ -937,10 +924,8 @@ impl Render for ShellView {
                     )
                     .child(Note::decorative(
                         palette,
-                        loc(
-                            lang,
+                        anvil_core::i18n::t(
                             "Оболочка GPUI: каркас и Пульт на данных ядра — только чтение, экраны разделов — заглушки.",
-                            "GPUI shell: the frame and the Deck on core data — read-only, section screens are stubs.",
                         ),
                     )),
             );
@@ -956,11 +941,11 @@ impl Render for ShellView {
                 None => format!("{} · {}", self.section_name(), anvil_core::i18n::t("Пульт пуст")),
             }
         } else {
-            format!("{} · {}", self.section_name(), loc(lang, "заглушка", "stub"))
+            format!("{} · {}", self.section_name(), anvil_core::i18n::t("заглушка"))
         };
-        let status = StatusBar::new(palette, "shell-status-bar", loc(lang, "Строка состояния", "Status bar"))
+        let status = StatusBar::new(palette, "shell-status-bar", anvil_core::i18n::t("Строка состояния"))
             .leading(Note::decorative(palette, status_text))
-            .trailing(Mono::decorative(palette, loc(lang, "только чтение · без сохранения", "read-only · no saving")))
+            .trailing(Mono::decorative(palette, anvil_core::i18n::t("только чтение · без сохранения")))
             .available_width(viewport_w);
 
         div()
@@ -1011,13 +996,14 @@ fn main() {
     let lang = config.common.language;
     application().run(move |cx: &mut App| {
         KitFocus::install(cx);
+        anvil_gpui::set_language(cx, lang_gpui(lang));
         apply_system_motion(cx);
         let bounds = gpui::Bounds::centered(None, gpui::size(px(sizes::WINDOW_W), px(sizes::WINDOW_H)), cx);
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(gpui::TitlebarOptions {
-                    title: Some(loc(lang_gpui(lang), "Anvil — оболочка GPUI", "Anvil — GPUI shell").into()),
+                    title: Some(anvil_core::i18n::t("Anvil — оболочка GPUI").into()),
                     appears_transparent: false,
                     traffic_light_position: None,
                 }),
@@ -1206,6 +1192,63 @@ mod tests {
         let bot = recent.iter().find(|r| r.who == "Lantern Bot").expect("сирота в недавних");
         assert_eq!(bot.mark, anvil_core::marks::family::neutral(anvil_core::marks::Icon::Window));
         assert_eq!(bot.tone, None);
+    }
+
+    #[test]
+    fn shell_strings_live_in_core_dictionary() {
+        // Строки оболочки переводятся словарём ядра (en.tsv), локального перевода нет:
+        // каждый русский ключ оболочки обязан иметь английский в ядре. Глобальный язык
+        // ядра здесь не трогаем (тесты идут параллельно) — проверяем сам словарь.
+        let tsv = include_str!("../../../../anvil-core/lang/en.tsv");
+        let english: std::collections::HashSet<&str> = tsv
+            .lines()
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .filter_map(|l| l.split_once('\t'))
+            .map(|(ru, _)| ru)
+            .collect();
+        for key in [
+            "Anvil — оболочка GPUI",
+            "Не удалось прочитать настройки",
+            "данные только для чтения: запуск и сохранение отключены",
+            "запущено",
+            "Экран Кузницы пока заглушка: проекты, сборка и выпуски появятся на следующих этапах переезда.",
+            "Настройки пока заглушка. Тема и язык уже работают: переключатели справа в шапке окна.",
+            "Шапка окна",
+            "Разделы Anvil",
+            "Разделы",
+            "Оболочка GPUI: каркас и Пульт на данных ядра — только чтение, экраны разделов — заглушки.",
+            "заглушка",
+            "Строка состояния",
+            "только чтение · без сохранения",
+            "Пульт",
+            "Пульт пуст",
+            "Недавно",
+            "без git",
+            "Добавьте папку с проектами: Anvil найдёт программы, службы и проекты Godot и Unity",
+        ] {
+            assert!(english.contains(key), "строка оболочки без английского в ядре: {key}");
+        }
+    }
+
+    #[test]
+    fn lang_and_theme_roundtrip_between_core_and_kit() {
+        // Граница ядро ↔ набор обратима: тема System и оба языка не теряются по дороге.
+        for lang in [anvil_core::Lang::Ru, anvil_core::Lang::En] {
+            assert_eq!(lang_core(lang_gpui(lang)), lang);
+        }
+        for lang in [GpuiLang::Ru, GpuiLang::En] {
+            assert_eq!(lang_gpui(lang_core(lang)), lang);
+        }
+        for theme in [
+            anvil_core::ThemeChoice::System,
+            anvil_core::ThemeChoice::Light,
+            anvil_core::ThemeChoice::Dark,
+        ] {
+            assert_eq!(theme_core(theme_gpui(theme)), theme);
+        }
+        // Самоназвания в выборе языка — на своём языке (гайдлайн интерфейса §8).
+        assert_eq!(GpuiLang::Ru.native_name(), "Русский");
+        assert_eq!(GpuiLang::En.native_name(), "English");
     }
 
     #[test]
