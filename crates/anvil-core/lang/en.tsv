@@ -998,3 +998,8 @@ Anvil — оболочка GPUI	Anvil — GPUI shell
 Токен: github_pat_…	Token: github_pat_…
 Токен хранится в хранилище ключей Windows. Оболочка GPUI его пока не подключает: ввести и сохранить токен можно в egui-версии (Настройки → Кузница).	The token is stored in the Windows credential store. The GPUI shell does not wire it up yet: enter and save the token in the egui version (Settings → Forge).
 Папка модулей, её открытие и перезагрузка появятся с экраном «Серверы» (задача 8.x).	The modules folder, opening it and reloading appear with the Servers screen (task 8.x).
+Сборка этого предмета уже идёт	A build for this item is already running
+Exe сейчас запущен: закройте программу или соберите в отдельную папку	The exe is running now: close the program or build into a separate folder
+Сборка не удалась	Build failed
+Экспорт из кода пока недоступен в этой оболочке	Exporting from source is not available in this shell yet
+Нажмите «Остановить» ещё раз, чтобы остановить принудительно	Press “Stop” again to force stop
