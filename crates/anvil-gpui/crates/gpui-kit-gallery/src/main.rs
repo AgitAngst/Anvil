@@ -7,9 +7,12 @@
 //! `motion` вживую и при выключенном движении.
 //!
 //! Только реальные компоненты набора: исходники виджетов здесь не
-//! копируются. Диалогов (`chrome::dialog`, `confirm`, `prompt`) в
-//! опубликованном API ещё нет — они подключатся после публикации, здесь
-//! их сцен нет.
+//! копируются. Сцены (порядок на странице «Компоненты»): палитра, текст,
+//! кнопки, выбор (включая ползунок), навигация, чипы и знаки, ввод
+//! (поля, строки полей, подсказки клавиш, поле сочетания, именованное
+//! поле с ошибкой), диалоги (`Dialog`/`ConfirmDialog`/`PromptDialog`),
+//! меню, раздельная кнопка и `Select`, ход работы, тосты, значки.
+//! Меню у нижнего края открывается вверх (`gallery-long-trigger`).
 //!
 //! Тема и язык переключаются на самой странице; окно 1440×900, минимум
 //! 1040×640. Свои подписи витрины — локальные пары RU/EN (`loc`): ключи
@@ -35,10 +38,12 @@ use anvil_gpui::rows::ListRow;
 use anvil_gpui::select::{Select, SelectOption, focus_open_item};
 use anvil_gpui::split_button::{SplitActivation, SplitButton};
 use anvil_gpui::{
-    Badge, CardTitle, ConfirmDialog, Dialog, DialogState, Dot, Kbd, KbdCombo, Lang, Mono, NavItem, NavRowOption,
-    NavRows, Note, Progress, PromptDialog, SectionLabel, SidePanel, Spinner, StatusBar, Switch, ThemeChoice, Title,
-    ToastId, Toasts, Toggle, Tone, TopBar, install_key_guard, prompt_text_ready, sizes, system_language, tr,
-    typography,
+    Badge, Banner, CardTitle, Chain, ChainNode, ConfirmDialog, Dialog, DialogState, Dot, EmptyState, ErrorLine,
+    FieldRow, HotkeyField, ItemMark, Kbd, KbdCombo, KeyHints, Lang, LiveDot, MarkStack, Mono, NamedTextField, NavItem,
+    NavRowOption, NavRows, Note, Progress, PromptDialog, ResultMark, RunningChip, SectionLabel, SidePanel, Skeleton,
+    Slider, SliderState, SourceChip, Spinner, StatusBar, Switch, ThemeChoice, Title, ToastId, Toasts, Toggle, Tone,
+    TopBar, TypingDots, WarningLine, install_key_guard, key_hints_name, prompt_text_ready, running_chip_name, sizes,
+    system_language, tr, typography,
 };
 use gpui::prelude::*;
 use gpui::{
@@ -174,8 +179,19 @@ struct GalleryView {
     plain: Entity<TextInput>,
     search: Entity<TextInput>,
     disabled_field: Entity<TextInput>,
+    named_field: NamedTextField,
     counters: Counters,
     focus_search: FocusHandle,
+    // Чипы и ползунок
+    focus_running_chip: FocusHandle,
+    focus_running_chip_bare: FocusHandle,
+    running_presses: u32,
+    focus_hotkey_free: FocusHandle,
+    focus_hotkey_busy: FocusHandle,
+    hotkey_presses: u32,
+    slider_value: f32,
+    slider_state: SliderState,
+    focus_slider: FocusHandle,
     // Меню, раздельная кнопка, выбор
     short: MenuState,
     long: MenuState,
@@ -326,6 +342,18 @@ impl GalleryView {
             })
         };
 
+        // Именованное поле настроек: моноширинный путь с рамкой ошибки.
+        let named_field = NamedTextField::new(
+            cx,
+            palette0,
+            ElementId::from("gallery-named-field"),
+            tr(lang, "Путь к сборке"),
+            tab_stop_handle(cx),
+            true,
+            true,
+            tr(lang, "C:\\build\\output"),
+        );
+
         // Поле prompt: настоящая сущность TextInput; текст — в общий холдер,
         // вид будит on_change через слабый слот (подписку поля не вешаем:
         // Enter ведёт диалог один раз).
@@ -424,8 +452,18 @@ impl GalleryView {
             plain,
             search,
             disabled_field,
+            named_field,
             counters,
             focus_search,
+            focus_running_chip: tab_stop_handle(cx),
+            focus_running_chip_bare: tab_stop_handle(cx),
+            running_presses: 0,
+            focus_hotkey_free: tab_stop_handle(cx),
+            focus_hotkey_busy: tab_stop_handle(cx),
+            hotkey_presses: 0,
+            slider_value: 0.45,
+            slider_state: SliderState::new(),
+            focus_slider: tab_stop_handle(cx),
             short,
             long,
             split_menu,
@@ -508,6 +546,7 @@ impl GalleryView {
         for field in [&self.plain, &self.search, &self.disabled_field, &self.prompt_field] {
             field.update(cx, |field, cx| field.set_palette(palette, cx));
         }
+        self.named_field.set_palette(palette, cx);
         cx.notify();
     }
 
@@ -527,6 +566,8 @@ impl GalleryView {
         self.prompt_field.update(cx, |field, cx| {
             field.set_localization(tr(lang, "Название проекта"), tr(lang, "Введите название"), cx);
         });
+        self.named_field
+            .set_localization(tr(lang, "Путь к сборке"), tr(lang, "C:\\build\\output"), cx);
         cx.notify();
     }
 
@@ -1056,6 +1097,37 @@ fn open_settings_name(lang: Lang) -> &'static str {
 /// Кнопка-значок шестерёнки, открывающая короткое меню.
 fn gear_menu_name(lang: Lang) -> &'static str {
     loc(lang, "Настройки — открыть короткое меню", "Settings — open the short menu")
+}
+
+/// Узлы цепочки сцены «Чипы и знаки»: все четыре состояния набора.
+fn chain_nodes() -> [ChainNode; 4] {
+    [ChainNode::Running, ChainNode::Starting, ChainNode::Stopped, ChainNode::Crashed]
+}
+
+/// Имя цепочки для диктора: слова узлов по порядку, смысл не только цветом.
+fn chain_name(lang: Lang) -> String {
+    let words = chain_nodes().iter().map(|node| node.name(lang)).collect::<Vec<_>>().join(", ");
+    format!("{}: {words}", loc(lang, "Цепочка состояний", "State chain"))
+}
+
+/// Имя чипа «Запущено» для диктора: с хвостом времени и без него — разные имена.
+fn running_chip_a11y_name(lang: Lang, with_tail: bool) -> &'static str {
+    match (lang, with_tail) {
+        (Lang::Ru, true) => "Lantern 2:14 — чип запущенного, сцена «Чипы и знаки»",
+        (Lang::Ru, false) => "Lantern — чип запущенного без времени, сцена «Чипы и знаки»",
+        (Lang::En, true) => "Lantern 2:14 — running chip, \"Chips and marks\" scene",
+        (Lang::En, false) => "Lantern — running chip without a tail, \"Chips and marks\" scene",
+    }
+}
+
+/// Имя кнопки поля сочетания: свободно/занято — разные имена, статус рядом текстом.
+fn hotkey_button_name(lang: Lang, free: bool) -> &'static str {
+    match (lang, free) {
+        (Lang::Ru, true) => "Изменить сочетание Control + Alt + T, свободно",
+        (Lang::Ru, false) => "Изменить сочетание Control + K, занято",
+        (Lang::En, true) => "Change the Control + Alt + T shortcut, free",
+        (Lang::En, false) => "Change the Control + K shortcut, busy",
+    }
 }
 
 fn step_what(lang: Lang, step: &Step) -> &'static str {
@@ -1658,7 +1730,29 @@ impl GalleryView {
                     Dot::new(palette, "gallery-dot-running", tr(lang, "Запущено"), Tone::Success).into_any_element(),
                     Dot::decorative(palette, Tone::Warning).into_any_element(),
                     Note::new(palette, "gallery-read-note", tr(lang, "Состояние прочитано")).into_any_element(),
-                ]));
+                ]))
+                .child(
+                    Banner::new(
+                        palette,
+                        "gallery-banner-update",
+                        loc(lang, "Доступно обновление 0.5.0", "Update 0.5.0 available"),
+                        Tone::Accent,
+                        tr(lang, "Доступно обновление"),
+                    )
+                    .text(tr(lang, "Вышла новая версия 0.5.0"))
+                    .into_any_element(),
+                )
+                .child(
+                    EmptyState::new(
+                        palette,
+                        "gallery-empty-projects",
+                        loc(lang, "Проектов пока нет", "No projects yet"),
+                        Icon::File,
+                        tr(lang, "Проектов пока нет"),
+                    )
+                    .text(tr(lang, "Добавьте папку с программой, чтобы она появилась здесь"))
+                    .into_any_element(),
+                );
             sections.push(section(
                 palette,
                 "gallery-text-label",
@@ -1843,11 +1937,30 @@ impl GalleryView {
                 this.full_value = v;
                 cx.notify();
             });
+            let slider = Slider::new(palette, "gallery-slider-volume", tr(lang, "Громкость"), self.slider_value, 0.0..=1.0)
+                .quadratic(true)
+                .level(self.slider_value * 0.8)
+                .text(format!("{:.0}%", self.slider_value * 100.0))
+                .width(320.0)
+                .focus(self.focus_slider.clone())
+                .state(self.slider_state.clone())
+                .on_change(cx, |this, value, _w, cx| {
+                    this.slider_value = value;
+                    cx.notify();
+                });
+            let slider_off =
+                Slider::new(palette, "gallery-slider-off", tr(lang, "Недоступный ползунок"), 0.3, 0.0..=1.0)
+                    .disabled(true)
+                    .text("30%")
+                    .width(320.0);
             sections.push(section(palette, "gallery-choice-label", loc(lang, "Выбор", "Choice"), vec![
                 switch_row.into_any_element(),
                 segmented.into_any_element(),
                 note_text(&palette, loc(lang, "Во всю ширину: на узком окне сегменты встают столбиком. Switch, Toggle с подписью и компактный Toggle без подписи независимы.", "Full width: segments stack on a narrow window. Switch, the labelled Toggle and the compact bare Toggle are independent.")).into_any_element(),
                 full.into_any_element(),
+                note_text(&palette, loc(lang, "Ползунок: квадратичная шкала, уровень сигнала, стрелки/Page/Home/End и колесо в фокусе.", "Slider: quadratic scale, signal level, arrows/Page/Home/End and wheel while focused.")).into_any_element(),
+                slider.into_any_element(),
+                slider_off.into_any_element(),
             ]));
         }
 
@@ -2077,6 +2190,70 @@ impl GalleryView {
             ));
         }
 
+        // ── Чипы и знаки ──
+        {
+            let marks = row(vec![
+                ItemMark::new(palette, "gallery-mark-16", loc(lang, "Проект Альфа — знак 16", "Alpha project — mark 16"), Some(Accent::VIOLET), Icon::Hive, 16.0).into_any_element(),
+                ItemMark::new(palette, "gallery-mark-28", loc(lang, "Проект Бета — знак 28", "Beta project — mark 28"), Some(Accent::BLUE), Icon::Gear, 28.0).into_any_element(),
+                ItemMark::new(palette, "gallery-mark-40", loc(lang, "Проект Гамма — нейтральный знак 40", "Gamma project — neutral mark 40"), None, Icon::File, 40.0).into_any_element(),
+                ItemMark::new(palette, "gallery-mark-56", loc(lang, "Anvil — знак 56", "Anvil — mark 56"), Some(Accent::AMBER), Icon::Hive, 56.0).into_any_element(),
+                ItemMark::decorative(palette, Some(Accent::VIOLET), Icon::Hive, 28.0).into_any_element(),
+                note_text(&palette, loc(lang, "Знаки 16/28/40/56 и декоративный без узла.", "Marks 16/28/40/56 and a decorative one with no node.")).into_any_element(),
+            ]);
+            let stack = MarkStack::new(
+                palette,
+                "gallery-mark-stack",
+                loc(lang, "Стопка знаков: Hive, Gear, Rocket", "Mark stack: Hive, Gear, Rocket"),
+                &[(Some(Accent::VIOLET), Icon::Hive), (None, Icon::Gear), (Some(Accent::AMBER), Icon::Rocket)],
+                palette.card,
+            );
+            let source_chip = SourceChip::new(
+                palette,
+                "gallery-source-chip",
+                loc(lang, "установлена 0.4.0", "installed 0.4.0"),
+                tr(lang, "установлена"),
+            )
+            .mono("0.4.0");
+            let source_bare = SourceChip::new(
+                palette,
+                "gallery-source-chip-bare",
+                loc(lang, "не установлена", "not installed"),
+                tr(lang, "не установлена"),
+            );
+            let running_chip = RunningChip::new(palette, "gallery-running-chip", running_chip_a11y_name(lang, true), Some(Accent::VIOLET), Icon::Hive, "Lantern")
+                .tail("2:14")
+                .focus(self.focus_running_chip.clone())
+                .on_click(cx, |this, _w, cx| {
+                    this.running_presses += 1;
+                    cx.notify();
+                });
+            let running_bare = RunningChip::new(palette, "gallery-running-chip-bare", running_chip_a11y_name(lang, false), Some(Accent::BLUE), Icon::Gear, "Gamma Service")
+                .focus(self.focus_running_chip_bare.clone())
+                .on_click(cx, |this, _w, cx| {
+                    this.running_presses += 1;
+                    cx.notify();
+                });
+            let chain = Chain::at(palette, ElementId::from("gallery-chain"), chain_name(lang), &chain_nodes())
+                .text(tr(lang, "2 из 4 работают"));
+            let chips_result = format!(
+                "{}: {}",
+                loc(lang, "Чипы запущенного нажато", "Running chips pressed"),
+                self.running_presses
+            );
+            sections.push(section(
+                palette,
+                "gallery-chips-label",
+                loc(lang, "Чипы и знаки", "Chips and marks"),
+                vec![
+                    marks.into_any_element(),
+                    row(vec![stack.into_any_element(), source_chip.into_any_element(), source_bare.into_any_element()]).into_any_element(),
+                    row(vec![running_chip.into_any_element(), running_bare.into_any_element()]).into_any_element(),
+                    chain.into_any_element(),
+                    note_text(&palette, chips_result).into_any_element(),
+                ],
+            ));
+        }
+
         // ── Поля ──
         {
             let state = self.counters.borrow();
@@ -2118,6 +2295,16 @@ impl GalleryView {
                 search_submits,
                 plain_submits + search_submits,
             );
+            let hint_groups: &[(&[&str], &str)] = &[
+                (&["Enter"], tr(lang, "запустить")),
+                (&["Ctrl", "Enter"], tr(lang, "из кода")),
+                (&["Ctrl", "K"], tr(lang, "палитра")),
+            ];
+            let hotkey_line = format!(
+                "{}: {}",
+                loc(lang, "Кнопка поля сочетания нажата", "Hotkey-field button pressed"),
+                self.hotkey_presses
+            );
             let fields = div()
                 .flex()
                 .flex_col()
@@ -2142,6 +2329,41 @@ impl GalleryView {
                 )
                 .child(note_text(&palette, tr(lang, "Поле недоступно")))
                 .child(div().w(px(420.0)).child(self.disabled_field.clone()))
+                .child(note_text(&palette, tr(lang, "Путь к сборке")))
+                .child(div().w(px(420.0)).child(self.named_field.clone()))
+                .child(ErrorLine::new(palette, "gallery-field-error", tr(lang, "Папки нет на диске E:")))
+                .child(WarningLine::new(palette, "gallery-field-warning", tr(lang, "Папка будет создана при сборке")))
+                .child(
+                    FieldRow::new(palette, "gallery-field-row-branch", tr(lang, "Ветка"))
+                        .child(Mono::decorative(palette, "main")),
+                )
+                .child(KeyHints::at(
+                    palette,
+                    ElementId::from("gallery-key-hints"),
+                    key_hints_name(lang, hint_groups),
+                    hint_groups,
+                ))
+                .child(
+                    HotkeyField::new(palette, "gallery-hotkey-free", hotkey_button_name(lang, true), &["Ctrl", "Alt", "T"])
+                        .change(tr(lang, "Изменить…"))
+                        .focus(self.focus_hotkey_free.clone())
+                        .on_click(cx, |this, _w, cx| {
+                            this.hotkey_presses += 1;
+                            cx.notify();
+                        })
+                        .status(true, tr(lang, "Свободно")),
+                )
+                .child(
+                    HotkeyField::new(palette, "gallery-hotkey-busy", hotkey_button_name(lang, false), &["Ctrl", "K"])
+                        .change(tr(lang, "Изменить…"))
+                        .focus(self.focus_hotkey_busy.clone())
+                        .on_click(cx, |this, _w, cx| {
+                            this.hotkey_presses += 1;
+                            cx.notify();
+                        })
+                        .status(false, tr(lang, "Занято палитрой")),
+                )
+                .child(note_text(&palette, hotkey_line))
                 .child(note_text(&palette, counters_line))
                 .child(note_text(
                     &palette,
@@ -2609,6 +2831,14 @@ impl GalleryView {
                 Mono::decorative(palette, format!("{:.0}%", cycle_phase * 100.0)).into_any_element(),
             ]))
             .child(row(vec![
+                Skeleton::new(palette, "gallery-skeleton", tr(lang, "Загрузка"), 120.0, 20.0).into_any_element(),
+                LiveDot::new(palette, "gallery-live-dot", tr(lang, "Подключено"), Tone::Success).into_any_element(),
+                TypingDots::new(palette, "gallery-typing-dots", tr(lang, "Печатает")).into_any_element(),
+                ResultMark::new(palette, "gallery-result-ok", tr(lang, "Готово"), true, 20.0).into_any_element(),
+                ResultMark::new(palette, "gallery-result-fail", tr(lang, "Ошибка"), false, 20.0).into_any_element(),
+                note_text(&palette, loc(lang, "Готовые индикаторы движения: скелетон, живая точка, точки печати, знаки результата.", "Ready motion indicators: skeleton, live dot, typing dots, result marks.")).into_any_element(),
+            ]))
+            .child(row(vec![
                 reduced_button.into_any_element(),
                 note_text(&palette, loc(lang, "При выключенном движении анимации сразу дают конечное состояние, циклы стоят, смысл виден цветом, значком и текстом.", "With motion off, animations jump to their end state, cycles stop, and meaning stays visible in colour, icon and text.")).into_any_element(),
             ]));
@@ -2749,6 +2979,30 @@ mod tests {
             for (aria, visible) in &pairs {
                 assert!(!aria.is_empty() && !visible.is_empty(), "{lang:?}: пустое имя или подпись");
                 assert!(aria.starts_with(visible), "{lang:?}: имя {aria:?} не начинается с подписи {visible:?}");
+            }
+        }
+    }
+
+    /// Новые сцены (4.1): имена чипов запущенного и кнопок поля сочетания
+    /// различны в обоих языках, цепочка называет все четыре узла словами,
+    /// а `running_chip_name` не оставляет хвостового пробела без хвоста.
+    #[test]
+    fn chip_and_hotkey_scene_names_are_distinct_and_chain_names_every_node() {
+        assert_eq!(running_chip_name("Lantern", "2:14"), "Lantern 2:14");
+        assert_eq!(running_chip_name("Lantern", ""), "Lantern");
+        for lang in [Lang::Ru, Lang::En] {
+            let names = [
+                running_chip_a11y_name(lang, true),
+                running_chip_a11y_name(lang, false),
+                hotkey_button_name(lang, true),
+                hotkey_button_name(lang, false),
+            ];
+            let unique: HashSet<&str> = names.iter().copied().collect();
+            assert_eq!(unique.len(), names.len(), "дубли имён новых сцен {lang:?}: {names:?}");
+            assert!(names.iter().all(|name| !name.is_empty()), "{lang:?}: пустое имя сцены");
+            let chain = chain_name(lang);
+            for node in chain_nodes() {
+                assert!(chain.contains(node.name(lang)), "{lang:?}: цепочка {chain:?} без узла {node:?}");
             }
         }
     }
