@@ -237,30 +237,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "anvil"
-version = "1.9.2"
-dependencies = [
- "anvil-core",
- "anvil-platform",
- "anvil-servers",
- "anvil-ui",
- "anvil-update",
- "eframe",
- "image",
- "reqwest",
- "rfd",
- "semver",
- "serde",
- "serde_json",
- "tokio",
- "toml 0.9.12+spec-1.1.0",
- "toml_edit 0.25.15+spec-1.1.0",
- "windows-sys 0.61.2",
- "winresource",
- "zip",
-]
-
-[[package]]
 name = "anvil-core"
 version = "0.1.0"
 dependencies = [
@@ -286,6 +262,30 @@ dependencies = [
  "egui-winit",
  "windows",
  "winit",
+]
+
+[[package]]
+name = "anvil-egui"
+version = "2.0.0"
+dependencies = [
+ "anvil-core",
+ "anvil-platform",
+ "anvil-servers",
+ "anvil-ui",
+ "anvil-update",
+ "eframe",
+ "image",
+ "reqwest",
+ "rfd",
+ "semver",
+ "serde",
+ "serde_json",
+ "tokio",
+ "toml 0.9.12+spec-1.1.0",
+ "toml_edit 0.25.15+spec-1.1.0",
+ "windows-sys 0.61.2",
+ "winresource",
+ "zip",
 ]
 
 [[package]]

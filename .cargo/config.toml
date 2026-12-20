@@ -1,0 +1,2 @@
+[alias]
+anvil = "run --manifest-path crates/anvil-gpui/Cargo.toml -p anvil-gpui-shell --bin anvil"

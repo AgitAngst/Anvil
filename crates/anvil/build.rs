@@ -19,9 +19,15 @@ fn rgba(dir: &Path, name: &str, size: u32) -> Vec<u8> {
 }
 
 fn main() {
-    println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-changed=assets/icon");
-    let dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("assets/icon");
+    // Обе оболочки собирают один набор ресурсов из каталога резервного клиента.
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(match env!("CARGO_PKG_NAME") {
+        "anvil-gpui-shell" => "../../../anvil",
+        _ => ".",
+    });
+    let dir = root.join("assets/icon");
+    println!("cargo:rerun-if-changed={}", root.join("build.rs").display());
+    println!("cargo:rerun-if-changed={}", dir.display());
+    println!("cargo:rustc-env=ANVIL_APP_VERSION={}", env!("CARGO_PKG_VERSION"));
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
 
     std::fs::write(out.join("window.rgba"), rgba(&dir, "window-64.png", 64)).expect("write window.rgba");

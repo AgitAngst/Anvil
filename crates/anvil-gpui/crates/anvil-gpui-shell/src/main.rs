@@ -1,8 +1,10 @@
-//! Anvil на GPUI: демо в памяти, `--config PATH` для просмотра,
+//! Anvil на GPUI: на Windows по умолчанию общий профиль, `--demo` в памяти, `--config PATH` для просмотра,
 //! `--working PATH` для работы с отдельным файлом настроек.
 //! Только рабочая сессия занимает профиль и принимает повторную активацию.
 //! Экран «Настройки» (`settings.rs`, задача 5.4) сохраняет через рабочую
 //! сессию; запуск программ Пульта — `runtime.rs`.
+
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod activity;
 mod desktop_notify;
@@ -808,7 +810,7 @@ fn parse_cli(args: &[String]) -> Result<Cli, String> {
             }
             "--demo" | "--demo-empty" => {}
             "--tray" if !cli.tray && matches!(cli.mode, Mode::Working(_)) => cli.tray = true,
-            "--tray" => return Err("--tray requires a single --working profile and cannot be repeated".into()),
+            "--tray" => return Err("--tray requires a working profile and cannot be repeated".into()),
             s if s.starts_with("--config=") || s.starts_with("--working=") => {}
             "--light" => cli.theme = Some(anvil_core::ThemeChoice::Light),
             "--dark" => cli.theme = Some(anvil_core::ThemeChoice::Dark),
@@ -1344,7 +1346,7 @@ impl ShellView {
         let lang = self.config.common.language;
         anvil_core::i18n::set(lang);
         anvil_gpui::set_language(cx, lang_gpui(lang));
-        window.set_window_title(anvil_core::i18n::t("Anvil — оболочка GPUI"));
+        window.set_window_title("Anvil");
         let hint = anvil_core::i18n::t("Найти или запустить…");
         self.palette_field.update(cx, |field, cx| field.set_localization(hint, hint, cx));
         let deck_hint = anvil_core::i18n::t("Поиск программ");
@@ -2405,6 +2407,9 @@ fn main() {
                 }
             };
             let profile = Profile::load(path.clone());
+            if profile.can_edit() {
+                anvil_update::cleanup();
+            }
             let config = profile.config().clone();
             let error = profile.error().map(str::to_owned);
             working = Some((profile, events));
@@ -2457,7 +2462,7 @@ fn main() {
                     focus: !start_hidden,
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     titlebar: Some(gpui::TitlebarOptions {
-                        title: Some(anvil_core::i18n::t("Anvil — оболочка GPUI").into()),
+                        title: Some("Anvil".into()),
                         appears_transparent: false,
                         traffic_light_position: None,
                     }),
@@ -2582,6 +2587,12 @@ mod tests {
         assert_eq!(b.mode, Mode::ReadOnly("b.toml".into()));
         assert!(parse_cli(&["--bogus".into()]).is_err());
         assert!(parse_cli(&["--working=a.toml".into(), "--tray".into()]).unwrap().tray);
+        #[cfg(windows)]
+        {
+            let tray = parse_cli(&["--tray".into()]).unwrap();
+            assert!(tray.tray);
+            assert_eq!(tray.mode, Mode::Working(anvil_core::config::path()));
+        }
         for mode in ["--demo", "--demo-empty", "--config=a.toml", "--tray"] {
             assert!(parse_cli(&[mode.into(), "--tray".into()]).is_err());
         }
@@ -2723,7 +2734,6 @@ mod tests {
             .map(|(ru, _)| ru)
             .collect();
         for key in [
-            "Anvil — оболочка GPUI",
             "Не удалось прочитать настройки",
             "данные только для чтения: запуск и сохранение отключены",
             "запущено",

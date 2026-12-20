@@ -985,7 +985,6 @@ Anvil не подключился	Anvil did not connect
 Загружено модулей:	Modules loaded:
 Не приняты — причина указана справа:	Rejected, the reason is on the right:
 неизвестно	unknown
-Anvil — оболочка GPUI	Anvil — GPUI shell
 Не удалось прочитать настройки	Could not read settings
 данные только для чтения: запуск и сохранение отключены	read-only data: launching and saving are off
 запущено	running

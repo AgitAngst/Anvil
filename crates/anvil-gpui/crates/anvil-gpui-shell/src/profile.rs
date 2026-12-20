@@ -24,7 +24,7 @@ pub(super) enum Mode {
 impl Mode {
     /// Разобрать режим по аргументам: `--demo`, `--demo-empty`, `--config PATH`,
     /// `--working PATH` и формы `--config=PATH`/`--working=PATH` (путь может
-    /// быть относительным). Нет режима — `Demo`.
+    /// быть относительным). На Windows без флагов открываем общий профиль.
     ///
     /// Конфликт двух режимных флагов (включая повтор), отсутствующий или пустой
     /// путь и значение у флагов без значения — ошибка. Остальные аргументы
@@ -59,7 +59,9 @@ impl Mode {
             }
             i += 1;
         }
-        Ok(mode.unwrap_or(Mode::Demo))
+        Ok(mode.unwrap_or_else(|| {
+            if cfg!(windows) { Mode::Working(anvil_core::config::path()) } else { Mode::Demo }
+        }))
     }
 }
 
@@ -153,7 +155,8 @@ mod tests {
     // 5.2: все режимы, обе формы пути, относительный путь как задан.
     #[test]
     fn parse_maps_all_modes() {
-        assert_eq!(Mode::parse(&argv(&[])).unwrap(), Mode::Demo);
+        let default = if cfg!(windows) { Mode::Working(anvil_core::config::path()) } else { Mode::Demo };
+        assert_eq!(Mode::parse(&argv(&[])).unwrap(), default);
         assert_eq!(Mode::parse(&argv(&["--demo"])).unwrap(), Mode::Demo);
         assert_eq!(Mode::parse(&argv(&["--demo-empty"])).unwrap(), Mode::Empty);
         assert_eq!(Mode::parse(&argv(&["--config", "demo.toml"])).unwrap(), Mode::ReadOnly(PathBuf::from("demo.toml")));
