@@ -988,6 +988,10 @@ struct ShellView {
     settings_token_own: Option<bool>,
     settings_token_help: bool,
     settings_godot_help: bool,
+    /// Автозапуск (`settings.rs`, 11.1): кэш состояния из реестра; `None` —
+    /// ещё не читали, читается один раз при первом показе секции «Запуск»,
+    /// а не каждый кадр. Обновляется только после успешной записи.
+    settings_autostart: Option<bool>,
     settings_dyn_focus: HashMap<String, FocusHandle>,
     settings_alias_fields: HashMap<String, Entity<TextInput>>,
     /// Текущий текст полей псевдонимов по ключу предмета: `on_change` полей
@@ -1233,6 +1237,7 @@ impl ShellView {
             settings_token_own: None,
             settings_token_help: false,
             settings_godot_help: false,
+            settings_autostart: None,
             settings_dyn_focus: HashMap::new(),
             settings_alias_fields: HashMap::new(),
             settings_alias_texts: Rc::new(RefCell::new(HashMap::new())),
