@@ -79,50 +79,9 @@ fn unix_from_filetime(ft: windows_sys::Win32::Foundation::FILETIME) -> Option<i6
 
 /// Показать окно процесса поверх остальных: развернуть, если свёрнуто, и дать фокус.
 /// `false` — видимого окна у процесса нет (например, программа спряталась в трей).
-#[cfg(windows)]
+/// Системную часть выполняет `anvil-platform`.
 pub fn focus_window(pid: u32) -> bool {
-    use windows_sys::Win32::Foundation::{HWND, LPARAM};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GW_OWNER, GetWindow, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SW_RESTORE,
-        SetForegroundWindow, ShowWindow,
-    };
-
-    struct Search {
-        pid: u32,
-        found: HWND,
-    }
-    unsafe extern "system" fn visit(hwnd: HWND, data: LPARAM) -> i32 {
-        // SAFETY: `data` — указатель на `Search` из кадра `focus_window`, живой всё время обхода.
-        let search = unsafe { &mut *(data as *mut Search) };
-        let mut owner_pid = 0u32;
-        // SAFETY: обычные запросы к окну, которое нам дал EnumWindows.
-        unsafe {
-            GetWindowThreadProcessId(hwnd, &mut owner_pid);
-            if owner_pid == search.pid && IsWindowVisible(hwnd) != 0 && GetWindow(hwnd, GW_OWNER).is_null() {
-                search.found = hwnd;
-                return 0;
-            }
-        }
-        1
-    }
-
-    let mut search = Search { pid, found: std::ptr::null_mut() };
-    // SAFETY: колбэк получает указатель на `search`, который живёт до конца вызова.
-    unsafe {
-        EnumWindows(Some(visit), &mut search as *mut Search as LPARAM);
-        if search.found.is_null() {
-            return false;
-        }
-        if IsIconic(search.found) != 0 {
-            ShowWindow(search.found, SW_RESTORE);
-        }
-        SetForegroundWindow(search.found) != 0
-    }
-}
-
-#[cfg(not(windows))]
-pub fn focus_window(_pid: u32) -> bool {
-    false
+    anvil_platform::activate_window(pid)
 }
 
 /// Вне Windows Anvil пока не следит за процессами.

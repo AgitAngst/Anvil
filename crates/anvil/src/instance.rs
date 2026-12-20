@@ -3,21 +3,20 @@
 //! выходит. После обновления новая версия ждёт, пока прежняя закроется.
 //!
 //! Имена объектов — по пути к `anvil.toml`: переносной Anvil и установленный друг другу не мешают.
+//! Системную часть (мьютекс и событие «покажись») выполняет `anvil-platform`; здесь — префикс
+//! приложения и мост в канал трея.
 
 use std::path::Path;
 #[cfg(windows)]
 use std::sync::mpsc::Sender;
 
-/// Имя для объектов Windows: одно на файл настроек.
-#[cfg_attr(not(windows), allow(dead_code))]
+const PREFIX: &str = "AgitAngst.Anvil";
+
+/// Имя для объектов Windows: одно на файл настроек. Формат задаёт `anvil-platform` и не меняется.
+/// Живой путь к имени строит платформа; обёртка нужна тесту формата и префикса приложения.
+#[allow(dead_code)]
 fn name(config: &Path, what: &str) -> String {
-    // FNV-1a по пути в нижнем регистре: коротко и одинаково в каждом запуске.
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in config.to_string_lossy().to_lowercase().bytes() {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
-    format!("Local\\AgitAngst.Anvil.{hash:016x}.{what}")
+    anvil_platform::instance_name(PREFIX, config, what)
 }
 
 /// Чем кончилась попытка занять место.
@@ -33,58 +32,30 @@ pub enum Claim {
     Taken,
 }
 
-/// Занять место. Если прежний закрывается (перезапуск после обновления), подождать его до 5 с.
-#[cfg(windows)]
-pub fn claim(config: &Path) -> Claim {
-    use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, WAIT_ABANDONED, WAIT_OBJECT_0};
-    use windows_sys::Win32::System::Threading::{
-        CreateMutexW, EVENT_MODIFY_STATE, OpenEventW, SetEvent, WaitForSingleObject,
-    };
-    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
-    let mutex_name = wide(&name(config, "instance"));
-    // SAFETY: строки оканчиваются нулём; дескриптор мьютекса нарочно живёт до конца процесса —
-    // Windows освободит его при выходе.
-    unsafe {
-        let mutex = CreateMutexW(std::ptr::null(), 1, mutex_name.as_ptr());
-        if mutex.is_null() || GetLastError() != ERROR_ALREADY_EXISTS {
-            return Claim::Fresh;
+impl From<anvil_platform::InstanceClaim> for Claim {
+    fn from(claim: anvil_platform::InstanceClaim) -> Self {
+        match claim {
+            anvil_platform::InstanceClaim::Fresh => Claim::Fresh,
+            anvil_platform::InstanceClaim::Restarted => Claim::Restarted,
+            anvil_platform::InstanceClaim::Taken => Claim::Taken,
         }
-        let event_name = wide(&name(config, "show"));
-        let event = OpenEventW(EVENT_MODIFY_STATE, 0, event_name.as_ptr());
-        if !event.is_null() {
-            SetEvent(event);
-            windows_sys::Win32::Foundation::CloseHandle(event);
-        }
-        let result = WaitForSingleObject(mutex, 5000);
-        if result == WAIT_OBJECT_0 || result == WAIT_ABANDONED { Claim::Restarted } else { Claim::Taken }
     }
 }
 
-#[cfg(not(windows))]
-pub fn claim(_config: &Path) -> Claim {
-    Claim::Fresh
+/// Занять место. Если прежний закрывается (перезапуск после обновления), подождать его до 5 с.
+pub fn claim(config: &Path) -> Claim {
+    anvil_platform::claim_instance(PREFIX, config).into()
 }
 
 /// Ждать, пока второй запуск попросит показаться; тогда — `Show` в канал трея и разбудить окно.
 #[cfg(windows)]
 pub fn listen(config: &Path, tx: Sender<crate::tray::Request>, wake: crate::wake::Wake) {
-    use windows_sys::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObject};
-    let wide: Vec<u16> = name(config, "show").encode_utf16().chain([0]).collect();
-    // SAFETY: событие с автосбросом; дескриптор живёт в потоке до конца процесса.
-    let event = unsafe { CreateEventW(std::ptr::null(), 0, 0, wide.as_ptr()) };
-    if event.is_null() {
-        return;
-    }
-    let event = event as usize;
-    let _ = std::thread::Builder::new().name("anvil-instance".into()).spawn(move || {
-        loop {
-            // SAFETY: дескриптор из CreateEventW выше, не закрывается.
-            let result = unsafe { WaitForSingleObject(event as _, INFINITE) };
-            if result != 0 || tx.send(crate::tray::Request::Show).is_err() {
-                break;
-            }
+    anvil_platform::listen_show(PREFIX, config, move || {
+        let shown = tx.send(crate::tray::Request::Show).is_ok();
+        if shown {
             wake();
         }
+        shown
     });
 }
 

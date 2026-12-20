@@ -1,4 +1,5 @@
-//! Автозапуск текущего пользователя и проверка активного окна.
+//! Автозапуск текущего пользователя, проверка активного окна, единственный экземпляр
+//! на файл настроек, активация окна чужого процесса и открытие папок и файлов.
 
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 /// Где Диспетчер задач и «Параметры» отмечают, что автозапуск выключен.
@@ -100,6 +101,137 @@ fn with_key(name: &str, f: impl FnOnce(windows_sys::Win32::System::Registry::HKE
     if status == 0 { Ok(()) } else { Err(format!("registry: {status}")) }
 }
 
+pub(super) fn claim_instance(prefix: &str, config: &std::path::Path) -> crate::InstanceClaim {
+    use crate::InstanceClaim;
+    use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, WAIT_ABANDONED, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Threading::{
+        CreateMutexW, EVENT_MODIFY_STATE, OpenEventW, SetEvent, WaitForSingleObject,
+    };
+    let mutex_name = wide(&crate::instance_name(prefix, config, "instance"));
+    // SAFETY: строки оканчиваются нулём; дескриптор мьютекса нарочно живёт до конца процесса —
+    // Windows освободит его при выходе.
+    unsafe {
+        let mutex = CreateMutexW(std::ptr::null(), 1, mutex_name.as_ptr());
+        if mutex.is_null() || GetLastError() != ERROR_ALREADY_EXISTS {
+            return InstanceClaim::Fresh;
+        }
+        let event_name = wide(&crate::instance_name(prefix, config, "show"));
+        let event = OpenEventW(EVENT_MODIFY_STATE, 0, event_name.as_ptr());
+        if !event.is_null() {
+            SetEvent(event);
+            windows_sys::Win32::Foundation::CloseHandle(event);
+        }
+        let result = WaitForSingleObject(mutex, 5000);
+        if result == WAIT_OBJECT_0 || result == WAIT_ABANDONED { InstanceClaim::Restarted } else { InstanceClaim::Taken }
+    }
+}
+
+pub(super) fn listen_show(
+    prefix: &str,
+    config: &std::path::Path,
+    mut on_show: impl FnMut() -> bool + Send + 'static,
+) {
+    use windows_sys::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObject};
+    let wide: Vec<u16> = crate::instance_name(prefix, config, "show").encode_utf16().chain([0]).collect();
+    // SAFETY: событие с автосбросом; дескриптор живёт в потоке до конца процесса.
+    let event = unsafe { CreateEventW(std::ptr::null(), 0, 0, wide.as_ptr()) };
+    if event.is_null() {
+        return;
+    }
+    let event = event as usize;
+    let _ = std::thread::Builder::new().name("instance-show".into()).spawn(move || loop {
+        // SAFETY: дескриптор из CreateEventW выше, не закрывается.
+        let result = unsafe { WaitForSingleObject(event as _, INFINITE) };
+        if result != 0 || !on_show() {
+            break;
+        }
+    });
+}
+
+/// Показать окно процесса поверх остальных: развернуть, если свёрнуто, и дать фокус.
+/// `false` — видимого окна у процесса нет (например, программа спряталась в трей).
+pub(super) fn activate_window(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{HWND, LPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GW_OWNER, GetWindow, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SW_RESTORE,
+        SetForegroundWindow, ShowWindow,
+    };
+
+    struct Search {
+        pid: u32,
+        found: HWND,
+    }
+    unsafe extern "system" fn visit(hwnd: HWND, data: LPARAM) -> i32 {
+        // SAFETY: `data` — указатель на `Search` из кадра `activate_window`, живой всё время обхода.
+        let search = unsafe { &mut *(data as *mut Search) };
+        let mut owner_pid = 0u32;
+        // SAFETY: обычные запросы к окну, которое нам дал EnumWindows.
+        unsafe {
+            GetWindowThreadProcessId(hwnd, &mut owner_pid);
+            if owner_pid == search.pid && IsWindowVisible(hwnd) != 0 && GetWindow(hwnd, GW_OWNER).is_null() {
+                search.found = hwnd;
+                return 0;
+            }
+        }
+        1
+    }
+
+    let mut search = Search { pid, found: std::ptr::null_mut() };
+    // SAFETY: колбэк получает указатель на `search`, который живёт до конца вызова.
+    unsafe {
+        EnumWindows(Some(visit), &mut search as *mut Search as LPARAM);
+        if search.found.is_null() {
+            return false;
+        }
+        if IsIconic(search.found) != 0 {
+            ShowWindow(search.found, SW_RESTORE);
+        }
+        SetForegroundWindow(search.found) != 0
+    }
+}
+
+/// Команда без мелькающего окна консоли и ожидания ввода: запускается отдельно и не ждётся.
+fn command(program: &str, dir: &std::path::Path) -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut cmd = std::process::Command::new(program);
+    cmd.current_dir(dir).stdin(std::process::Stdio::null());
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd
+}
+
+fn spawn(mut cmd: std::process::Command) -> Result<(), String> {
+    cmd.spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
+pub(super) fn open_folder(path: &std::path::Path) -> Result<(), String> {
+    spawn(command("explorer.exe", path).arg(path))
+}
+
+pub(super) fn open_file(path: &std::path::Path) -> Result<(), String> {
+    let dir = path.parent().unwrap_or(path);
+    // Проводник открывает файл назначенной программой; через cmd `&` или `%` в пути ломали бы команду.
+    spawn(command("explorer.exe", dir).arg(path))
+}
+
+pub(super) fn open_terminal(path: &std::path::Path) -> Result<(), String> {
+    if command("wt.exe", path).arg("-d").arg(path).spawn().is_ok() {
+        return Ok(());
+    }
+    // `start` открывает консоли собственное окно, а сам cmd окна не показывает.
+    spawn(command("cmd.exe", path).args(["/C", "start", "", "cmd.exe"]))
+}
+
+pub(super) fn open_code(target: &std::path::Path, dir: &std::path::Path) -> Result<(), String> {
+    // На Windows `code` — это code.cmd, поэтому через cmd.
+    spawn(command("cmd.exe", dir).arg("/C").arg("code").arg(target))
+}
+
+pub(super) fn open_code_at(file: &std::path::Path, line: u32, col: u32, dir: &std::path::Path) -> Result<(), String> {
+    let place = format!("{}:{line}:{col}", file.display());
+    spawn(command("cmd.exe", dir).args(["/C", "code", "-g"]).arg(place))
+}
+
 pub(super) fn in_foreground() -> Option<bool> {
     use windows_sys::Win32::System::Console::GetConsoleWindow;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -116,4 +248,90 @@ pub(super) fn in_foreground() -> Option<bool> {
         GetWindowThreadProcessId(window, &mut pid);
     }
     Some(pid == std::process::id())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::InstanceClaim;
+    use std::path::{Path, PathBuf};
+    use std::time::{Duration, Instant};
+
+    const HOLDER_CONFIG: &str = "ANVIL_PLATFORM_TEST_HOLDER_CONFIG";
+    const HOLDER_READY: &str = "ANVIL_PLATFORM_TEST_HOLDER_READY";
+    const HOLDER_RELEASE: &str = "ANVIL_PLATFORM_TEST_HOLDER_RELEASE";
+    const PREFIX: &str = "AnvilPlatformTest";
+
+    fn wait_for_file(path: &Path, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            if path.exists() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        path.exists()
+    }
+
+    fn wait_child(child: &mut std::process::Child, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => return true,
+                Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+                _ => return false,
+            }
+        }
+    }
+
+    /// Два настоящих процесса: второй с тем же путём настроек получает `Taken`,
+    /// с другим путём — `Fresh`. Этот же тест в дочернем процессе (метки в окружении)
+    /// занимает место и ждёт освобождения, поэтому фильтр по имени запускает только его.
+    #[test]
+    fn two_processes_same_and_different_config_paths() {
+        if let Ok(config) = std::env::var(HOLDER_CONFIG) {
+            assert_eq!(claim_instance(PREFIX, Path::new(&config)), InstanceClaim::Fresh);
+            let ready = PathBuf::from(std::env::var(HOLDER_READY).unwrap());
+            std::fs::write(&ready, "").unwrap();
+            let release = PathBuf::from(std::env::var(HOLDER_RELEASE).unwrap());
+            let _ = wait_for_file(&release, Duration::from_secs(120));
+            return;
+        }
+
+        let nanos = std::time::SystemTime::now().elapsed().unwrap_or_default().as_nanos();
+        let unique = format!("anvil-platform-test-{}-{nanos}", std::process::id());
+        let dir = std::env::temp_dir().join(unique);
+        std::fs::create_dir_all(&dir).unwrap();
+        let same = dir.join("anvil.toml");
+        let other = dir.join("other.toml");
+        let ready = dir.join("ready");
+        let release = dir.join("release");
+
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--nocapture", "--test-threads=1", "two_processes"])
+            .env(HOLDER_CONFIG, &same)
+            .env(HOLDER_READY, &ready)
+            .env(HOLDER_RELEASE, &release)
+            .spawn()
+            .unwrap();
+
+        let holder_ready = wait_for_file(&ready, Duration::from_secs(30));
+        let holder_alive = matches!(child.try_wait(), Ok(None));
+        let same_claim = holder_ready.then(|| claim_instance(PREFIX, &same));
+        let other_claim = holder_ready.then(|| claim_instance(PREFIX, &other));
+
+        let _ = std::fs::write(&release, "");
+        let holder_exited = wait_child(&mut child, Duration::from_secs(30));
+        if !holder_exited {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(holder_ready, "holder process did not claim the instance");
+        assert!(holder_alive, "holder process exited before the claims");
+        assert_eq!(same_claim, Some(InstanceClaim::Taken));
+        assert_eq!(other_claim, Some(InstanceClaim::Fresh));
+        assert!(holder_exited, "holder process did not exit on release");
+    }
 }
