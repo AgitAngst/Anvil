@@ -471,12 +471,22 @@ fn demo_populated() -> (Config, Vec<ProjectInput>) {
 struct DeckSnapshot {
     live: bool,
     installed: HashMap<String, ds::InstalledState>,
+    /// Все установленные версии бинарника, свежие первыми (страница предмета, задача 6.3).
+    #[allow(dead_code)]
+    versions: HashMap<String, Vec<(String, i64)>>,
     copies: HashMap<String, Vec<ds::Copy>>,
     tracked: Vec<ds::Tracked>,
     built: HashMap<String, String>,
     targets: HashMap<PathBuf, PathBuf>,
     engines: HashMap<PathBuf, ds::EngineState>,
     godot_copies: Vec<ds::Copy>,
+    /// Редактор Godot найден (путь из настроек или PATH) — предложение «Открыть в Godot».
+    godot_found: bool,
+    /// Профиль невиденного падения по ключу предмета (бейдж «упал»).
+    crash_profiles: HashMap<String, String>,
+    /// Собственный exe и PID оболочки — строка самого Anvil («это окно»).
+    self_exe: Option<PathBuf>,
+    self_pid: u32,
     recent_runs: Vec<ds::RecentRun>,
 }
 
@@ -505,6 +515,10 @@ fn demo_snapshot() -> DeckSnapshot {
                 "mirage".into(),
                 ds::InstalledState { current: Some("1.0.0".into()), root: PathBuf::from(r"E:\Programs\mirage") },
             ),
+        ]),
+        versions: HashMap::from([
+            ("lantern-desktop".into(), vec![("0.2.0".to_owned(), now - 86_400)]),
+            ("mirage".into(), vec![("1.0.0".to_owned(), now - 172_800)]),
         ]),
         copies: HashMap::from([
             (
@@ -555,6 +569,10 @@ fn demo_snapshot() -> DeckSnapshot {
             (sandbox.clone(), ds::EngineState { present: true, version: String::new(), ..ds::EngineState::default() }),
         ]),
         godot_copies: Vec::new(),
+        godot_found: false,
+        crash_profiles: HashMap::new(),
+        self_exe: None,
+        self_pid: 0,
         recent_runs: vec![
             ds::RecentRun {
                 key: key(&lantern, "lantern-desktop"),
@@ -641,12 +659,12 @@ fn deck_looks(config: &Config, items: &[Item], snapshot: &DeckSnapshot, now: i64
                 copies: snapshot.copies.get(bin).map_or(&[], Vec::as_slice),
                 tracked: &snapshot.tracked,
                 release_version: None,
-                godot_found: false,
+                godot_found: snapshot.godot_found,
                 engine: snapshot.engines.get(&item.project).cloned().unwrap_or_default(),
                 godot_copies: &godot_copies,
-                crash_profile: None,
-                self_exe: None,
-                self_pid: 0,
+                crash_profile: snapshot.crash_profiles.get(&item.key).map(String::as_str),
+                self_exe: snapshot.self_exe.as_deref(),
+                self_pid: snapshot.self_pid,
                 self_version: env!("CARGO_PKG_VERSION").to_owned(),
                 now,
                 live: snapshot.live,
