@@ -198,7 +198,8 @@ mod tests {
         std::fs::write(dir.join("a").join("b").join("two.bin"), vec![0u8; 234]).unwrap();
         assert_eq!(dir_size(&dir), 1234);
         assert_eq!(dir_size(&dir.join("missing")), 0);
-        let snapshot = read(&Input { letters: vec![], builds: vec![(PathBuf::from("p"), dir.clone())], skip_smart: true });
+        let snapshot =
+            read(&Input { letters: vec![], builds: vec![(PathBuf::from("p"), dir.clone())], skip_smart: true });
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(snapshot.builds[0].bytes, 1234);
     }

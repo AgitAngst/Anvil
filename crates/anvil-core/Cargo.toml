@@ -9,6 +9,7 @@ publish = false
 [dependencies]
 anvil-update = { path = "../anvil-update", default-features = false }
 toml_edit = "0.25.15"
+semver = "1"
 zip = { version = "8.6.0", default-features = false, features = ["deflate"] }
 # Системные язык, местное время и настройка дочерних процессов — только через платформу,
 # без прямых обращений ядра к ОС Windows (задача 2.6 migrate-anvil-desktop).

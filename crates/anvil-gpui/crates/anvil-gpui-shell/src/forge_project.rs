@@ -48,14 +48,13 @@ pub(super) enum Tab {
 }
 
 impl Tab {
-    /// Ключ словаря заголовка вкладки.
-    fn label_key(self) -> &'static str {
+    fn label(self) -> &'static str {
         match self {
-            Tab::Summary => "Сводка",
-            Tab::Jobs => "Задания",
-            Tab::Release => "Выпуски",
-            Tab::Sources => "Источники",
-            Tab::Deps => "Зависимости",
+            Tab::Summary => t("Сводка"),
+            Tab::Jobs => t("Задания"),
+            Tab::Release => t("Выпуски"),
+            Tab::Sources => t("Источники"),
+            Tab::Deps => t("Зависимости"),
         }
     }
 }
@@ -99,7 +98,7 @@ fn remember_tab(tabs: &mut HashMap<String, Tab>, path: &Path, tab: Tab) {
 /// Подпись вкладки с числом внимания: изменения у источников, дубли версий
 /// у зависимостей — как подписи egui-вкладок `Changes`/`Deps`.
 fn tab_label(tab: Tab, rust: bool, changes: usize, attention: usize) -> String {
-    let base = t(tab.label_key()).to_owned();
+    let base = tab.label().to_owned();
     let count = match tab {
         Tab::Sources if changes > 0 => changes,
         Tab::Deps if rust => attention,
@@ -286,9 +285,9 @@ impl ShellView {
         let Some(cache) = self.working.as_ref().map(|working| working.cache_dir()) else { return };
         self.forge_project.checking = true;
         let wanted = path.clone();
-        let read = cx.background_executor().spawn(async move {
-            anvil_core::deps::check_online(&path, &cache, &anvil_core::deps::HttpChecker::default())
-        });
+        let read = cx
+            .background_executor()
+            .spawn(async move { anvil_core::deps::check_online(&path, &cache, &anvil_core::deps::HttpChecker) });
         self.forge_project.task = Some(cx.spawn(async move |this, cx| {
             let report = read.await;
             let _ = this.update(cx, |this, cx| {
@@ -396,8 +395,8 @@ impl ShellView {
                 .focus_handles(self.forge_project.focus_tabs.clone())
                 .on_select(cx, |this, index, _window, cx| {
                     let path = this.forge_project_path();
-                    let rust = path.is_some_and(|p| {
-                        this.inputs.iter().any(|i| i.kind == Kind::Rust && anvil_core::source::same_dir(&i.path, &p))
+                    let rust = path.as_ref().is_some_and(|p| {
+                        this.inputs.iter().any(|i| i.kind == Kind::Rust && anvil_core::source::same_dir(&i.path, p))
                             || this.forge_project.data.as_ref().is_some_and(|d| d.meta.is_ok())
                     });
                     let tabs = tabs_for(rust);
@@ -505,9 +504,17 @@ impl ShellView {
                         FieldRow::decorative(palette, t("Крейтов")).child(div().child(meta.packages.to_string())),
                     );
                 }
-                if let Some(repo) = &meta.repository {
-                    ver_body = ver_body
-                        .child(FieldRow::decorative(palette, t("Код")).child(Mono::decorative(palette, repo.clone())));
+                if let Some(url) = meta.repository.as_ref().and_then(|s| reqwest::Url::parse(s).ok())
+                    && let Some(host) = url.host_str()
+                {
+                    let label = if host == "github.com" {
+                        url.path().trim_matches('/').to_owned()
+                    } else {
+                        format!("{host}{}", url.path())
+                    };
+                    ver_body = ver_body.child(
+                        FieldRow::decorative(palette, t("Код")).child(div().min_w(px(0.0)).truncate().child(label)),
+                    );
                 }
             }
             _ if kind == Some(Kind::Rust) => {

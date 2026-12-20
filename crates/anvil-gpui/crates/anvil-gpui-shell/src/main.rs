@@ -207,8 +207,7 @@ const FORGE_VIEWS: [(Route, &str); 7] = [
 
 /// Здесь видны и библиотеки, инструменты, репозитории без бинарников.
 fn forge_paths(inputs: &[ProjectInput], config: &Config) -> Vec<PathBuf> {
-    inputs.iter().filter(|p| !config.hidden.iter().any(|h| same_path(h, &p.path)))
-        .map(|p| p.path.clone()).collect()
+    inputs.iter().filter(|p| !config.hidden.iter().any(|h| same_path(h, &p.path))).map(|p| p.path.clone()).collect()
 }
 
 /// Подпись папки проекта: имя каталога, без имени — путь целиком.
@@ -1124,7 +1123,15 @@ impl ShellView {
         self.deck_search_field.update(cx, |field, cx| field.set_palette(palette, cx));
         // Поля экрана настроек — те же сущности ввода: та же палитра окна.
         self.settings_token_field.update(cx, |field, cx| field.set_palette(palette, cx));
-        for field in self.settings_alias_fields.values() {
+        for field in self
+            .settings_alias_fields
+            .values()
+            .chain(self.forge_sources.fields.values())
+            .chain(self.forge_fleet.form_fields.values())
+            .chain(self.forge_store.search_field.iter())
+            .chain(self.forge_release.custom_field.iter())
+            .chain(self.forge_release.notes_fields.iter())
+        {
             field.update(cx, |field, cx| field.set_palette(palette, cx));
         }
         cx.notify();
@@ -1153,6 +1160,27 @@ impl ShellView {
         let token_hint = anvil_core::i18n::t("Токен: github_pat_…");
         self.settings_token_field.update(cx, |field, cx| field.set_localization(token_name, token_hint, cx));
         let alias_hint = anvil_core::i18n::t("псевдоним");
+        use anvil_core::i18n::t;
+        for (field, name, hint) in [
+            (self.forge_store.search_field.as_ref(), t("Найти программу"), t("Найти программу")),
+            (
+                self.forge_sources.fields.get("address"),
+                t("Адрес репозитория"),
+                t("владелец/репозиторий или адрес на GitHub"),
+            ),
+            (self.forge_sources.fields.get("filter"), t("Найти репозиторий"), t("Найти репозиторий")),
+            (self.forge_release.custom_field.as_ref(), t("Своя версия"), "1.2.3"),
+        ] {
+            if let Some(field) = field {
+                field.update(cx, |field, cx| {
+                    field.set_localization(name, hint, cx);
+                    field.set_clear_name(t("Очистить поиск"), cx);
+                });
+            }
+        }
+        for field in &self.forge_release.notes_fields {
+            field.update(cx, |field, cx| field.set_localization(t("Строка заметок"), "", cx));
+        }
         for field in self.settings_alias_fields.values() {
             field.update(cx, |field, cx| field.set_localization(alias_hint, alias_hint, cx));
         }
@@ -1171,7 +1199,12 @@ impl ShellView {
     /// (перехватчик клавиш диалога фону и так не даёт хода — проверка в
     /// обработчиках второй рубеж, как в примере диалогов набора).
     fn any_dialog_open(&self) -> bool {
-        self.about_state.is_open() || self.palette_state.is_open() || self.program_stop_state.is_open()
+        self.about_state.is_open()
+            || self.palette_state.is_open()
+            || self.program_stop_state.is_open()
+            || self.forge_resources.dlg.is_open()
+            || self.forge_fleet.ask_state.is_open()
+            || self.forge_fleet.form_state.is_open()
     }
 
     /// Перейти на маршрут: режим сегментов шапки следует маршруту, кроме
@@ -1596,7 +1629,9 @@ impl ShellView {
     }
 
     fn forge_project_path(&self) -> Option<PathBuf> {
-        self.forge_selection.clone().or_else(|| self.selected_item().map(|i| i.project.clone()))
+        self.forge_selection
+            .clone()
+            .or_else(|| self.selected_item().map(|i| i.project.clone()))
             .or_else(|| forge_paths(&self.inputs, &self.config).into_iter().next())
     }
 
@@ -1605,7 +1640,9 @@ impl ShellView {
     }
 
     fn open_forge_project(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        if !forge_paths(&self.inputs, &self.config).contains(&path) { return; }
+        if !forge_paths(&self.inputs, &self.config).contains(&path) {
+            return;
+        }
         self.forge_selection = Some(path);
         self.goto(Route::ForgeProject, cx);
     }
@@ -1628,9 +1665,12 @@ impl ShellView {
             Route::ForgeResources => self.forge_resources(palette, window, cx),
             Route::ForgeFleet => self.forge_fleet(palette, window, cx),
             Route::ForgeStore => self.forge_store(palette, window, cx),
-            Route::ForgeServers => Self::page_base(palette)
-                .child(Title::decorative(palette, self.route.name()))
-                .child(Note::decorative(palette, anvil_core::i18n::t("Управление серверами пока доступно в основной версии Anvil."))),
+            Route::ForgeServers => {
+                Self::page_base(palette).child(Title::decorative(palette, self.route.name())).child(Note::decorative(
+                    palette,
+                    anvil_core::i18n::t("Управление серверами пока доступно в основной версии Anvil."),
+                ))
+            }
             Route::Settings => self.settings_content(palette, window, cx),
         }
     }
@@ -2482,7 +2522,7 @@ mod tests {
     #[test]
     fn forge_keeps_libraries_and_respects_hidden_projects() {
         let mut config = Config::default();
-        let inputs = [rust_input("E:/demo/library", vec![]),rust_input("E:/demo/hidden",vec![])];
+        let inputs = [rust_input("E:/demo/library", vec![]), rust_input("E:/demo/hidden", vec![])];
         config.hidden.push("e:/DEMO/hidden".into());
         assert!(deck_items(&config, &inputs).is_empty());
         assert_eq!(forge_paths(&inputs, &config), [inputs[0].path.clone()]);

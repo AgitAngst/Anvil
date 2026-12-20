@@ -1,5 +1,16 @@
 # Changelog
 
+## Anvil 1.7.0 — Unreleased
+
+- The experimental GPUI Forge lists visible projects independently of Deck entries. Libraries can be opened directly. The overview offers filters, Git status and an explicit GitHub refresh.
+- Added project summaries, per-project tab selection, dependency reports, local folder and repository sources, and on-demand account and release queries. Both shells use the same GitHub credential lookup.
+- Added a sequential build and check queue with progress, exit status, cancellation and a log viewer. The viewer displays the last 500 lines.
+- Added storage and build resource readings, an Actions budget, background work summaries and project-specific status cards. SMART and network requests require an editable working profile.
+- Added release rules and a confirmation step. Tests and Clippy start on request. The wizard rechecks rules and manifest snapshots before applying the confirmed plan.
+- Added the program store for connected projects, local builds, checksum-verified downloads, sequential updates and version activation.
+- Added fleet probes and explicit command confirmation. Demo and read-only sessions cannot execute fleet commands.
+- The default shell remains egui. Server administration is still available there.
+
 ## Anvil 1.6.0 — Unreleased
 
 - The experimental GPUI Deck now reads running processes, local installations, versions and recent runs in Windows working sessions. Demo and file-preview modes cannot control processes.

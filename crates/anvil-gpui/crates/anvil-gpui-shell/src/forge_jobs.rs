@@ -87,7 +87,7 @@ fn units_text(job: &Job) -> String {
 
 impl ShellView {
     /// Ручка фокуса экрана по ключу: создаётся один раз и кэшируется.
-    fn forge_focus(&mut self, cx: &mut Context<Self>, key: &str) -> FocusHandle {
+    fn jobs_focus(&mut self, cx: &mut Context<Self>, key: &str) -> FocusHandle {
         self.forge_jobs.focus.entry(key.to_owned()).or_insert_with(|| tab_stop_handle(cx)).clone()
     }
 
@@ -120,15 +120,9 @@ impl ShellView {
 
     /// Разобрать накопленные события исполнителя в очередь экрана.
     fn forge_jobs_drain(&mut self) {
-        loop {
-            let next = match &self.forge_jobs.runner {
-                Some(runner) => runner.events.try_recv(),
-                None => break,
-            };
-            match next {
-                Ok(event) => self.forge_jobs.queue.apply(event),
-                Err(_) => break,
-            }
+        let Some(runner) = &self.forge_jobs.runner else { return };
+        while let Ok(event) = runner.events.try_recv() {
+            self.forge_jobs.queue.apply(event);
         }
     }
 
@@ -204,8 +198,8 @@ impl ShellView {
         // Панель команд: профиль сборки и задачи — как тулбар карточки egui.
         let can_run = editable && has_project;
         let mut toolbar = div().flex().flex_row().items_center().flex_wrap().gap(px(sizes::GAP_X));
-        let seg_focus = self.forge_focus(cx, "release-debug");
-        let seg_focus2 = self.forge_focus(cx, "release");
+        let seg_focus = self.jobs_focus(cx, "release-debug");
+        let seg_focus2 = self.jobs_focus(cx, "release");
         toolbar = toolbar.child(
             Segmented::new(
                 palette,
@@ -236,7 +230,7 @@ impl ShellView {
             (Task::Fmt, "Проверить форматирование", "shell-forge-fmt", false),
         ];
         for (task, label, id, primary) in commands {
-            let focus = self.forge_focus(cx, id);
+            let focus = self.jobs_focus(cx, id);
             let caption = if label == "Clippy" { "Clippy" } else { t(label) };
             let mut button = if primary {
                 Button::primary(palette, id, caption).label(caption)
@@ -282,8 +276,8 @@ impl ShellView {
         }
 
         // Вкладки экрана: выбор живёт в `forge_jobs.tab` и переживает уход.
-        let tab_focus0 = self.forge_focus(cx, "tab-jobs");
-        let tab_focus1 = self.forge_focus(cx, "tab-log");
+        let tab_focus0 = self.jobs_focus(cx, "tab-jobs");
+        let tab_focus1 = self.jobs_focus(cx, "tab-log");
         if self.forge_jobs.tab > 1 {
             self.forge_jobs.tab = 0;
         }
@@ -361,7 +355,7 @@ impl ShellView {
             {
                 row = row.child(Mono::decorative(palette, format!("{} {code}", t("код"))).color(palette.weak));
             }
-            let open_focus = self.forge_focus(cx, &format!("job-open-{}", job.id));
+            let open_focus = self.jobs_focus(cx, &format!("job-open-{}", job.id));
             let job_id = job.id;
             row = row.child(
                 Button::ghost_at(palette, ElementId::named_usize("shell-forge-job-open", n), t("Журнал"))
@@ -374,7 +368,7 @@ impl ShellView {
                     }),
             );
             if job.finished.is_none() {
-                let cancel_focus = self.forge_focus(cx, &format!("job-cancel-{}", job.id));
+                let cancel_focus = self.jobs_focus(cx, &format!("job-cancel-{}", job.id));
                 row = row.child(
                     IconButton::at(
                         palette,
@@ -422,7 +416,7 @@ impl ShellView {
             header = header.child(Note::decorative(palette, jobs::summary(outcome, *took)));
         }
         if job.finished.is_none() {
-            let focus = self.forge_focus(cx, &format!("log-cancel-{job_id}"));
+            let focus = self.jobs_focus(cx, &format!("log-cancel-{job_id}"));
             header = header.child(
                 Button::danger(palette, "shell-forge-log-cancel", t("Отменить"))
                     .label(t("Отменить"))
@@ -435,7 +429,7 @@ impl ShellView {
             );
         }
         let log_text = job.lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n");
-        let copy_focus = self.forge_focus(cx, &format!("log-copy-{job_id}"));
+        let copy_focus = self.jobs_focus(cx, &format!("log-copy-{job_id}"));
         header = header.child(
             Button::ghost(palette, "shell-forge-log-copy", t("Копировать лог"))
                 .label(t("Копировать лог"))
@@ -457,8 +451,8 @@ impl ShellView {
         } else {
             t("Ошибки и предупреждения").to_owned()
         };
-        let lt0 = self.forge_focus(cx, &format!("log-tab-out-{job_id}"));
-        let lt1 = self.forge_focus(cx, &format!("log-tab-problems-{job_id}"));
+        let lt0 = self.jobs_focus(cx, &format!("log-tab-out-{job_id}"));
+        let lt1 = self.jobs_focus(cx, &format!("log-tab-problems-{job_id}"));
         view = view.child(
             Tabs::new(
                 palette,

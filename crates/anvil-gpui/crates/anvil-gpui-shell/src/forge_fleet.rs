@@ -49,14 +49,14 @@ pub(super) struct State {
     last_result: Option<String>,
     /// Запрос подтверждения: команда ещё не запущена.
     ask: Option<Ask>,
-    ask_state: DialogState,
+    pub(super) ask_state: DialogState,
     _ask_guard: Option<Subscription>,
     /// Форма новой записи.
-    form_state: DialogState,
+    pub(super) form_state: DialogState,
     _form_guard: Option<Subscription>,
     form_group: Group,
     group_focus: Vec<FocusHandle>,
-    form_fields: HashMap<String, Entity<TextInput>>,
+    pub(super) form_fields: HashMap<String, Entity<TextInput>>,
     /// Текущий текст полей формы по ключу поля (приём холдера текста оболочки).
     form_texts: Rc<RefCell<HashMap<String, String>>>,
     /// Ручки фокуса controls экрана по ключу: создаются один раз.
@@ -176,8 +176,10 @@ impl ShellView {
     /// Запустить подтверждённую команду в фоне; итог — строкой под шапкой.
     fn fleet_run_confirmed(&mut self, cx: &mut Context<Self>) {
         let Some(ask) = self.forge_fleet.ask.take() else { return };
-        if !self.can_edit() || self.forge_fleet.cmd_task.is_some() ||
-            !self.config.fleet.iter().any(|e| Ask::for_entry(e, ask.what).as_ref() == Some(&ask)) {
+        if !self.can_edit()
+            || self.forge_fleet.cmd_task.is_some()
+            || !self.config.fleet.iter().any(|e| Ask::for_entry(e, ask.what).as_ref() == Some(&ask))
+        {
             return;
         }
         let name = ask.name.clone();
@@ -250,6 +252,7 @@ impl ShellView {
         let focus = self.forge_fleet.focus(cx, &format!("form-{key}"));
         let disabled = !self.can_edit();
         let texts = Rc::clone(&self.forge_fleet.form_texts);
+        let owner = cx.entity().downgrade();
         let field = cx.new(|_cx| {
             TextInput::new(palette, label, focus)
                 .element_id(ElementId::from(id.clone()))
@@ -257,8 +260,9 @@ impl ShellView {
                 .mono(mono)
                 .clearable(false)
                 .disabled(disabled)
-                .on_change(move |value, _window, _cx| {
+                .on_change(move |value, _window, cx| {
                     texts.borrow_mut().insert(key.to_owned(), value.to_owned());
+                    let _ = owner.update(cx, |_, cx| cx.notify());
                 })
         });
         self.forge_fleet.form_fields.insert(id, field.clone());
@@ -371,7 +375,8 @@ impl ShellView {
             }
             body = body.child(SectionLabel::decorative(palette, group_label(group)));
             for (index, entry) in group_entries {
-                let status = self.forge_fleet.statuses.get(&entry.name);
+                let status = self.forge_fleet.statuses.get(&entry.name).cloned();
+                let status = status.as_ref();
                 let (tone, text) =
                     status.map_or((Tone::Neutral, t("ещё не проверяли")), |s| state_text(s.state));
                 let mut row = div().flex().flex_row().items_center().gap(px(sizes::GAP_X));
@@ -403,12 +408,17 @@ impl ShellView {
                         What::Update => Button::secondary_at(palette, ElementId::named_usize(kind_at, index), label),
                         What::Rollback => Button::ghost_at(palette, ElementId::named_usize(kind_at, index), label),
                     };
-                    row = row.child(button.disabled(!editable || self.forge_fleet.cmd_task.is_some()).focus(focus).on_click(cx, move |this, window, cx| {
-                        if this.can_edit() && this.forge_fleet.ask_for(&entry_for_ask, what) {
-                            this.forge_fleet.ask_state.open(window, cx);
-                            cx.notify();
-                        }
-                    }));
+                    row = row.child(
+                        button.disabled(!editable || self.forge_fleet.cmd_task.is_some()).focus(focus).on_click(
+                            cx,
+                            move |this, window, cx| {
+                                if this.can_edit() && this.forge_fleet.ask_for(&entry_for_ask, what) {
+                                    this.forge_fleet.ask_state.open(window, cx);
+                                    cx.notify();
+                                }
+                            },
+                        ),
+                    );
                 }
                 let remove_name = entry.name.clone();
                 let remove_focus = self.forge_fleet.focus(cx, &format!("remove-{index}"));
@@ -513,7 +523,7 @@ impl ShellView {
             form = form.child(
                 Button::primary(palette, "shell-fleet-form-add", t("Добавить"))
                     .disabled(!valid)
-                    .focus(submit_focus)
+                    .focus(submit_focus.clone())
                     .on_click(cx, |this, window, cx| this.fleet_submit_form(window, cx)),
             );
             let close_focus = self.forge_fleet.focus(cx, "form-close");
@@ -521,7 +531,7 @@ impl ShellView {
                 .into_iter()
                 .map(|key| self.forge_fleet.focus(cx, key))
                 .chain(group_focus.iter().cloned())
-                .chain([self.forge_fleet.focus(cx, "form-submit")])
+                .chain([submit_focus])
                 .collect();
             let initial_focus = self.forge_fleet.focus(cx, "form-name");
             page = page.child(

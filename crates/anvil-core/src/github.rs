@@ -239,10 +239,7 @@ fn git_credential() -> Option<String> {
         return None;
     }
     clean_token(
-        String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .find_map(|l| l.strip_prefix("password="))
-            .map(str::to_owned),
+        String::from_utf8_lossy(&out.stdout).lines().find_map(|l| l.strip_prefix("password=")).map(str::to_owned),
     )
 }
 
@@ -316,8 +313,7 @@ pub fn remote<F: Fetcher + ?Sized>(fetcher: &F, target: &Target, now: i64) -> Re
     // У упавшего последнего прогона — какие задачи и шаги упали.
     if let Some(run) = remote.runs.first_mut()
         && run.state == RunState::Failure
-        && let Ok((jobs, _)) =
-            get::<Jobs, _>(fetcher, &format!("{repo}/actions/runs/{}/jobs?per_page=50", run.id))
+        && let Ok((jobs, _)) = get::<Jobs, _>(fetcher, &format!("{repo}/actions/runs/{}/jobs?per_page=50", run.id))
     {
         run.failed_jobs = jobs
             .jobs
@@ -587,7 +583,10 @@ mod tests {
 
     impl Fake {
         fn new(routes: Vec<(&str, Result<serde_json::Value, String>)>) -> Self {
-            Fake { routes: routes.into_iter().map(|(p, r)| (p.to_owned(), r)).collect(), calls: RefCell::new(Vec::new()) }
+            Fake {
+                routes: routes.into_iter().map(|(p, r)| (p.to_owned(), r)).collect(),
+                calls: RefCell::new(Vec::new()),
+            }
         }
         fn ok(json: &str) -> Result<serde_json::Value, String> {
             Ok(serde_json::from_str(json).unwrap())
@@ -696,9 +695,10 @@ mod tests {
     #[test]
     fn list_repos_reads_account_pages() {
         let page1 = "/user/repos?per_page=100&sort=pushed&affiliation=owner,organization_member&page=1";
-        let fake = Fake::new(vec![(page1, Fake::ok(
-            r#"[{"full_name":"o/open","private":false,"description":null,"fork":false,"archived":false}]"#,
-        ))]);
+        let fake = Fake::new(vec![(
+            page1,
+            Fake::ok(r#"[{"full_name":"o/open","private":false,"description":null,"fork":false,"archived":false}]"#),
+        )]);
         let list = list_repos(&fake, true).unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].repo.slug(), "o/open");
@@ -717,7 +717,8 @@ mod tests {
 
     #[test]
     fn remote_collects_private_runs_jobs_and_releases() {
-        let target = Target { path: PathBuf::from("demo"), repo: repo("o", "r"), branch: Some("main".into()), releases: None };
+        let target =
+            Target { path: PathBuf::from("demo"), repo: repo("o", "r"), branch: Some("main".into()), releases: None };
         let fake = Fake::new(vec![
             ("/repos/o/r", Fake::ok(r#"{"private":true}"#)),
             (
@@ -780,9 +781,12 @@ mod tests {
     fn usage_counts_completed_minutes() {
         let target = Target { path: PathBuf::from("demo"), repo: repo("o", "r"), branch: None, releases: None };
         let path = "/repos/o/r/actions/runs?per_page=100&status=completed&created=%3E%3D2026-09-01";
-        let fake = Fake::new(vec![(path, Fake::ok(
-            r#"{"workflow_runs":[{"id":1,"name":"CI","run_number":1,"status":"completed","conclusion":"success","head_sha":"a","html_url":"u","updated_at":"2026-09-02T00:01:30Z","run_started_at":"2026-09-02T00:00:00Z"}]}"#,
-        ))]);
+        let fake = Fake::new(vec![(
+            path,
+            Fake::ok(
+                r#"{"workflow_runs":[{"id":1,"name":"CI","run_number":1,"status":"completed","conclusion":"success","head_sha":"a","html_url":"u","updated_at":"2026-09-02T00:01:30Z","run_started_at":"2026-09-02T00:00:00Z"}]}"#,
+            ),
+        )]);
         let u = usage(&fake, &target, "2026-09-01").unwrap();
         assert_eq!((u.runs, u.minutes, u.capped), (1, 2.0, false));
     }

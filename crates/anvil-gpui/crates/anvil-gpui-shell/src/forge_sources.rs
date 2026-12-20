@@ -22,7 +22,9 @@ use anvil_gpui::a11y::tab_stop_handle;
 use anvil_gpui::choice::{TabOption, Tabs};
 use anvil_gpui::palette::Palette;
 use anvil_gpui::sizes;
-use anvil_gpui::{Badge, Button, Divider, Dot, ErrorLine, Mono, Note, SectionLabel, Spinner, TextInput, Title, Tone, WarningLine};
+use anvil_gpui::{
+    Badge, Button, Divider, Dot, ErrorLine, Mono, Note, SectionLabel, Spinner, TextInput, Title, Tone, WarningLine,
+};
 use gpui::prelude::*;
 use gpui::{Context, Div, ElementId, Entity, FocusHandle, Role, Task, Window, div, px};
 
@@ -54,7 +56,7 @@ pub(super) struct State {
     auth: Option<Auth>,
     /// Тексты полей по ключу (`filter`, `address`): холдеры, как у палитры.
     texts: HashMap<String, Rc<RefCell<String>>>,
-    fields: HashMap<String, Entity<TextInput>>,
+    pub(super) fields: HashMap<String, Entity<TextInput>>,
     dyn_focus: HashMap<String, FocusHandle>,
     /// Фоновые задачи маршрута по ключу: ручка в карте держит задачу живой.
     tasks: HashMap<String, Task<()>>,
@@ -73,11 +75,7 @@ fn run_tone(state: RunState) -> Tone {
 /// Размер файла как в egui (`ui/github.rs`): МБ с десятой, иначе КБ.
 fn size_text(bytes: u64) -> String {
     let mb = bytes as f64 / 1_048_576.0;
-    if mb >= 1.0 {
-        format!("{mb:.1} {}", t("МБ"))
-    } else {
-        format!("{} {}", bytes.div_ceil(1024), t("КБ"))
-    }
+    if mb >= 1.0 { format!("{mb:.1} {}", t("МБ")) } else { format!("{} {}", bytes.div_ceil(1024), t("КБ")) }
 }
 
 /// Включить вид проекта по маркерам папки (как `enable_kind_of` в настройках):
@@ -110,14 +108,16 @@ fn github_link(palette: Palette, id: ElementId, label: impl Into<String>, url: &
     let url = github_https_url(url)?;
     let label: String = label.into();
     Some(
-        div()
-            .id(id)
-            .role(Role::Link)
-            .aria_label(label.clone())
-            .cursor_pointer()
-            .text_color(col(palette.accent_text))
-            .child(label)
-            .on_click(move |_event, _window, cx| cx.open_url(url.as_str())),
+        div().child(
+            div()
+                .id(id)
+                .role(Role::Link)
+                .aria_label(label.clone())
+                .cursor_pointer()
+                .text_color(col(palette.accent_text))
+                .child(label)
+                .on_click(move |_event, _window, cx| cx.open_url(url.as_str())),
+        ),
     )
 }
 
@@ -161,7 +161,10 @@ impl Fetcher for ReqwestFetcher {
         let remaining =
             response.headers().get("x-ratelimit-remaining").and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok());
         if status.is_success() {
-            return response.json::<serde_json::Value>().map(|v| (v, remaining)).map_err(|e| e.without_url().to_string());
+            return response
+                .json::<serde_json::Value>()
+                .map(|v| (v, remaining))
+                .map_err(|e| e.without_url().to_string());
         }
         Err(match status.as_u16() {
             401 => "401: token rejected".to_owned(),
@@ -175,7 +178,7 @@ impl Fetcher for ReqwestFetcher {
 impl ShellView {
     /// Ручка фокуса controls маршрута по строковому ключу: создаётся один раз
     /// и кэшируется — новая ручка каждый кадр теряла бы место в Tab.
-    fn forge_focus(&mut self, cx: &mut Context<Self>, key: &str) -> FocusHandle {
+    fn sources_focus(&mut self, cx: &mut Context<Self>, key: &str) -> FocusHandle {
         self.forge_sources.dyn_focus.entry(key.to_owned()).or_insert_with(|| tab_stop_handle(cx)).clone()
     }
 
@@ -196,9 +199,7 @@ impl ShellView {
         placeholder: &'static str,
     ) -> Entity<TextInput> {
         if let Some(field) = self.forge_sources.fields.get(key) {
-            let field = field.clone();
-            field.update(cx, |field, cx| field.set_palette(palette, cx));
-            return field;
+            return field.clone();
         }
         let focus = tab_stop_handle(cx);
         let text: Rc<RefCell<String>> = Rc::new(RefCell::new(String::new()));
@@ -268,7 +269,8 @@ impl ShellView {
         }
         let Some(path) = self.forge_project_path() else { return };
         let Some(repo) = anvil_core::sources::origin_repo(&path) else { return };
-        let target = Target { path: path.clone(), repo, branch: anvil_core::sources::head_branch(&path), releases: None };
+        let target =
+            Target { path: path.clone(), repo, branch: anvil_core::sources::head_branch(&path), releases: None };
         self.forge_sources.remote_loading = true;
         let read = cx.background_executor().spawn(async move {
             let (token, source) = anvil_core::github::find_token();
@@ -282,6 +284,13 @@ impl ShellView {
             let _ = this.update(cx, |this, cx| {
                 this.forge_sources.remote_loading = false;
                 this.forge_sources.tasks.remove("remote");
+                if !this.can_edit()
+                    || this.forge_sources.remote_path.as_ref() != Some(&path)
+                    || this.forge_project_path().as_ref() != Some(&path)
+                {
+                    cx.notify();
+                    return;
+                }
                 this.forge_sources.remote = Some(remote);
                 this.forge_sources.auth = Some(auth);
                 cx.notify();
@@ -315,7 +324,11 @@ impl ShellView {
                 match result {
                     Ok(path) => {
                         enable_kind_of(&mut this.config, &path);
-                        let inside = this.config.roots.iter().any(|r| anvil_core::source::same_dir(r, &path) || path.starts_with(r));
+                        let inside = this
+                            .config
+                            .roots
+                            .iter()
+                            .any(|r| anvil_core::source::same_dir(r, &path) || path.starts_with(r));
                         let backup = this.config.roots.clone();
                         if !inside {
                             this.config.roots.push(path.clone());
@@ -402,10 +415,11 @@ impl ShellView {
         let locals: Vec<LocalRepo> = self
             .inputs
             .iter()
-            .filter_map(|p| anvil_core::sources::origin_repo(&p.path).map(|repo| LocalRepo { repo, path: p.path.clone() }))
+            .filter_map(|p| {
+                anvil_core::sources::origin_repo(&p.path).map(|repo| LocalRepo { repo, path: p.path.clone() })
+            })
             .collect();
-        let tab_handles: Vec<FocusHandle> =
-            (0..3).map(|i| self.forge_focus(cx, &format!("tab:{i}"))).collect();
+        let tab_handles: Vec<FocusHandle> = (0..3).map(|i| self.sources_focus(cx, &format!("tab:{i}"))).collect();
         let mut page = Self::page_base(palette)
             .text_color(col(palette.text))
             .child(Title::decorative(palette, t("Добавить проект")))
@@ -455,7 +469,7 @@ impl ShellView {
         let editable = self.can_edit();
         let loading = self.forge_sources.loading;
         let mut body = div().flex().flex_col().gap(px(sizes::GAP_Y));
-        let refresh_focus = self.forge_focus(cx, "account-refresh");
+        let refresh_focus = self.sources_focus(cx, "account-refresh");
         body = body.child(
             div().flex().flex_row().items_center().gap(px(sizes::GAP_X)).child(
                 Button::ghost(palette, "shell-forge-account-refresh", t("Обновить список"))
@@ -492,7 +506,7 @@ impl ShellView {
                     .child(
                         Button::secondary(palette, "shell-forge-open-settings", t("Открыть настройки"))
                             .disabled(!editable)
-                            .focus(self.forge_focus(cx, "open-settings"))
+                            .focus(self.sources_focus(cx, "open-settings"))
                             .on_click(cx, |this, _window, cx| this.goto(Route::Settings, cx)),
                     );
             }
@@ -502,12 +516,18 @@ impl ShellView {
                     None => format!("{}: {e}", t("GitHub не ответил")),
                 };
                 body = body
-                    .child(WarningLine::at(palette, ElementId::from("shell-forge-account-error"), t("GitHub не отдал список"))
-                        .label(text))
+                    .child(
+                        WarningLine::at(
+                            palette,
+                            ElementId::from("shell-forge-account-error"),
+                            t("GitHub не отдал список"),
+                        )
+                        .label(text),
+                    )
                     .child(
                         Button::secondary(palette, "shell-forge-account-retry", t("Повторить"))
                             .disabled(!editable || loading)
-                            .focus(self.forge_focus(cx, "account-retry"))
+                            .focus(self.sources_focus(cx, "account-retry"))
                             .on_click(cx, |this, _window, cx| this.forge_refresh_account(cx)),
                     );
             }
@@ -520,7 +540,8 @@ impl ShellView {
                     .child(div().w(px(300.0)).flex_none().child(field))
                     .child(Note::decorative(palette, format!("{}: {}", t("Найдено"), rows.len())));
                 if loading {
-                    head = head.child(Spinner::new(palette, "shell-forge-account-loading", t("Спрашиваю GitHub…")).size(14.0));
+                    head = head
+                        .child(Spinner::new(palette, "shell-forge-account-loading", t("Спрашиваю GitHub…")).size(14.0));
                 }
                 body = body.child(head);
                 if rows.is_empty() {
@@ -558,9 +579,10 @@ impl ShellView {
                         if on_disk {
                             line = line.child(Badge::decorative(palette, Tone::Success, t("Подключён")));
                         } else if cloning.as_ref() == Some(&row.repo) {
-                            line = line
-                                .child(Note::decorative(palette, t("Клонирую…")))
-                                .child(Spinner::at(palette, ElementId::named_usize("shell-forge-cloning", n), t("Клонирую…")).size(14.0));
+                            line = line.child(Note::decorative(palette, t("Клонирую…"))).child(
+                                Spinner::at(palette, ElementId::named_usize("shell-forge-cloning", n), t("Клонирую…"))
+                                    .size(14.0),
+                            );
                         } else {
                             let repo = row.repo.clone();
                             let slug_key = format!("clone:{}", row.repo.slug().to_lowercase());
@@ -572,7 +594,7 @@ impl ShellView {
                                 )
                                 .label(t("Клонировать"))
                                 .disabled(!editable || cloning.is_some())
-                                .focus(self.forge_focus(cx, &slug_key))
+                                .focus(self.sources_focus(cx, &slug_key))
                                 .on_click(cx, move |this, _window, cx| this.forge_start_clone(repo.clone(), cx)),
                             );
                         }
@@ -607,7 +629,7 @@ impl ShellView {
             .child(
                 Button::primary(palette, "shell-forge-folder-choose", t("Выбрать папку…"))
                     .disabled(!editable)
-                    .focus(self.forge_focus(cx, "folder-choose"))
+                    .focus(self.sources_focus(cx, "folder-choose"))
                     .on_click(cx, |this, _window, cx| this.forge_add_root(cx)),
             )
     }
@@ -619,7 +641,14 @@ impl ShellView {
         let typed = !address.trim().is_empty();
         let repo = anvil_core::sources::parse_address(&address);
         let invalid = typed && repo.is_none();
-        let field = self.forge_field(palette, cx, "address", false, "Адрес репозитория", "владелец/репозиторий или адрес на GitHub");
+        let field = self.forge_field(
+            palette,
+            cx,
+            "address",
+            false,
+            "Адрес репозитория",
+            "владелец/репозиторий или адрес на GitHub",
+        );
         field.update(cx, |field, cx| field.set_error(invalid, cx));
         let busy = self.forge_sources.cloning.is_some();
         let mut body = div()
@@ -629,12 +658,16 @@ impl ShellView {
             .child(SectionLabel::decorative(palette, t("Адрес репозитория")).label(t("Адрес репозитория")))
             .child(field);
         if invalid {
-            body = body.child(ErrorLine::new(palette, "shell-forge-address-error", t("Не похоже на адрес репозитория GitHub.")));
+            body = body.child(ErrorLine::new(
+                palette,
+                "shell-forge-address-error",
+                t("Не похоже на адрес репозитория GitHub."),
+            ));
         }
         let mut row = div().flex().flex_row().items_center().gap(px(sizes::GAP_X)).child(
             Button::primary(palette, "shell-forge-address-clone", t("Клонировать"))
                 .disabled(!editable || repo.is_none() || busy)
-                .focus(self.forge_focus(cx, "address-clone"))
+                .focus(self.sources_focus(cx, "address-clone"))
                 .on_click(cx, move |this, _window, cx| {
                     if let Some(repo) = repo.clone() {
                         this.forge_start_clone(repo, cx);
@@ -653,7 +686,12 @@ impl ShellView {
     fn forge_clone_target(&mut self, palette: Palette, cx: &mut Context<Self>) -> Div {
         let editable = self.can_edit();
         let root = anvil_core::sources::clone_root(&self.config);
-        let mut row = div().flex().flex_row().items_center().gap(px(sizes::GAP_X)).child(Note::decorative(palette, t("Клонируется в:")));
+        let mut row = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(sizes::GAP_X))
+            .child(Note::decorative(palette, t("Клонируется в:")));
         row = match &root {
             Some(path) => row.child(Mono::decorative(palette, path.to_string_lossy().into_owned())),
             None => row.child(Note::decorative(palette, t("папка не выбрана"))),
@@ -661,7 +699,7 @@ impl ShellView {
         row.child(
             Button::ghost(palette, "shell-forge-clone-dir", t("Изменить…"))
                 .disabled(!editable)
-                .focus(self.forge_focus(cx, "clone-dir"))
+                .focus(self.sources_focus(cx, "clone-dir"))
                 .on_click(cx, |this, _window, cx| this.forge_choose_clone_dir(cx)),
         )
     }
@@ -675,7 +713,10 @@ impl ShellView {
             .gap(px(sizes::GAP_Y))
             .child(SectionLabel::decorative(palette, t("GitHub")).label(t("GitHub")));
         let Some(path) = self.forge_project_path() else {
-            return body.child(Note::decorative(palette, t("Проект не выбран: выберите проект на Пульте, чтобы увидеть его GitHub.")));
+            return body.child(Note::decorative(
+                palette,
+                t("Проект не выбран: выберите проект на Пульте, чтобы увидеть его GitHub."),
+            ));
         };
         // Смена проекта сбрасывает прежние сведения: чужие прогоны не показываем.
         if self.forge_sources.remote_path.as_deref() != Some(path.as_path()) {
@@ -689,19 +730,19 @@ impl ShellView {
         };
         let remote = self.forge_sources.remote.clone();
         let loading = self.forge_sources.remote_loading;
-        let mut head = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(sizes::GAP_X))
-            .child(Mono::decorative(palette, repo.slug()));
+        let mut head =
+            div().flex().flex_row().items_center().gap(px(sizes::GAP_X)).child(Mono::decorative(palette, repo.slug()));
         if let Some(private) = anvil_core::sources::is_private(&self.config, &path, remote.as_ref()) {
-            head = head.child(Badge::decorative(palette, Tone::Neutral, if private { t("закрытый") } else { t("публичный") }));
+            head = head.child(Badge::decorative(
+                palette,
+                Tone::Neutral,
+                if private { t("закрытый") } else { t("публичный") },
+            ));
         }
         head = head.child(
             Button::secondary(palette, "shell-forge-remote-refresh", t("Обновить сведения"))
                 .disabled(!editable || loading)
-                .focus(self.forge_focus(cx, "remote-refresh"))
+                .focus(self.sources_focus(cx, "remote-refresh"))
                 .on_click(cx, |this, _window, cx| this.forge_refresh_remote(cx)),
         );
         if loading {
@@ -762,11 +803,15 @@ impl ShellView {
     fn forge_ci_block(&self, palette: Palette, remote: &Remote) -> Div {
         let mut body = div().flex().flex_col().gap(px(sizes::GAP_Y)).child(div().child(t("CI")));
         if remote.runs.is_empty() {
-            return body
-                .child(Note::decorative(palette, t("Прогонов нет")))
-                .child(Note::decorative(palette, t("В репозитории нет GitHub Actions или они ещё ни разу не запускались.")));
+            return body.child(Note::decorative(palette, t("Прогонов нет"))).child(Note::decorative(
+                palette,
+                t("В репозитории нет GitHub Actions или они ещё ни разу не запускались."),
+            ));
         }
-        body = body.child(Note::decorative(palette, format!("{} {}", t("GitHub спрошен"), anvil_core::i18n::ago(remote.checked))));
+        body = body.child(Note::decorative(
+            palette,
+            format!("{} {}", t("GitHub спрошен"), anvil_core::i18n::ago(remote.checked)),
+        ));
         for run in &remote.runs {
             let mut line = div()
                 .flex()
@@ -809,7 +854,8 @@ impl ShellView {
                     None => job_line = job_line.child(div().child(job.name.clone())),
                 }
                 if !job.steps.is_empty() {
-                    job_line = job_line.child(Note::decorative(palette, format!("{}: {}", t("шаг"), job.steps.join(", "))));
+                    job_line =
+                        job_line.child(Note::decorative(palette, format!("{}: {}", t("шаг"), job.steps.join(", "))));
                 }
                 body = body.child(job_line);
             }
@@ -829,12 +875,11 @@ impl ShellView {
                 .child(Note::decorative(palette, t("Выпуски появятся, когда на GitHub опубликуют первый Release.")));
         }
         for (i, release) in remote.releases.iter().enumerate() {
-            let mut line = div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(sizes::GAP_X))
-                .child(Badge::decorative(palette, if i == 0 { Tone::Accent } else { Tone::Neutral }, release.tag.clone()));
+            let mut line = div().flex().flex_row().items_center().gap(px(sizes::GAP_X)).child(Badge::decorative(
+                palette,
+                if i == 0 { Tone::Accent } else { Tone::Neutral },
+                release.tag.clone(),
+            ));
             if release.name != release.tag {
                 line = line.child(div().child(release.name.clone()));
             }
@@ -845,23 +890,20 @@ impl ShellView {
                 line = line.child(Badge::decorative(palette, Tone::Warning, t("пред-выпуск")));
             }
             line = line.child(Note::decorative(palette, anvil_core::i18n::ago(release.published)));
-            if let Some(link) = github_link(
-                palette,
-                ElementId::named_usize("shell-forge-release-link", i),
-                t("Открыть"),
-                &release.url,
-            ) {
+            if let Some(link) =
+                github_link(palette, ElementId::named_usize("shell-forge-release-link", i), t("Открыть"), &release.url)
+            {
                 line = line.child(link);
             }
             body = body.child(line);
             for (a, asset) in release.assets.iter().enumerate() {
-                let downloads = anvil_core::i18n::count(asset.downloads as usize, ["скачивание", "скачивания", "скачиваний"], ["download", "downloads"]);
-                let mut asset_line = div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(sizes::GAP_X))
-                    .child(div().w(px(12.0)).flex_none());
+                let downloads = anvil_core::i18n::count(
+                    asset.downloads as usize,
+                    ["скачивание", "скачивания", "скачиваний"],
+                    ["download", "downloads"],
+                );
+                let mut asset_line =
+                    div().flex().flex_row().items_center().gap(px(sizes::GAP_X)).child(div().w(px(12.0)).flex_none());
                 match github_link(
                     palette,
                     ElementId::named_usize("shell-forge-asset-link", i * 1000 + a),
@@ -871,7 +913,8 @@ impl ShellView {
                     Some(link) => asset_line = asset_line.child(link),
                     None => asset_line = asset_line.child(Mono::decorative(palette, asset.name.clone())),
                 }
-                asset_line = asset_line.child(Note::decorative(palette, format!("{} · {downloads}", size_text(asset.size))));
+                asset_line =
+                    asset_line.child(Note::decorative(palette, format!("{} · {downloads}", size_text(asset.size))));
                 body = body.child(asset_line);
             }
         }

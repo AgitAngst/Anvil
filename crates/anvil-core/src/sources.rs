@@ -134,10 +134,7 @@ pub fn clone_blocking(repo: &Repo, root: &Path) -> Result<PathBuf, String> {
     cmd.current_dir(root).stdin(Stdio::null()).env("GIT_TERMINAL_PROMPT", "0");
     // Без окна консоли на Windows; флаги создания ставит anvil-platform (как в `meta`).
     anvil_platform::apply_child_options(&mut cmd, anvil_platform::ChildOptions::hidden());
-    let out = cmd
-        .args(["clone", "--", &clone_url(repo), &dest_arg])
-        .output()
-        .map_err(|e| format!("git: {e}"))?;
+    let out = cmd.args(["clone", "--", &clone_url(repo), &dest_arg]).output().map_err(|e| format!("git: {e}"))?;
     if out.status.success() {
         Ok(dest)
     } else {
@@ -207,7 +204,8 @@ mod tests {
 
     #[test]
     fn new_repos_skip_seen_archived_and_local() {
-        let list = vec![account("o/old", false), account("o/fresh", false), account("o/dead", true), account("o/here", false)];
+        let list =
+            vec![account("o/old", false), account("o/fresh", false), account("o/dead", true), account("o/here", false)];
         let locals = vec![LocalRepo { repo: repo("O", "here"), path: PathBuf::from("here") }];
         let mut config = Config::default();
         // Точки отсчёта ещё нет — ничего не «новое».
@@ -232,7 +230,10 @@ mod tests {
     fn origin_reads_git_config() {
         let text = "[remote \"origin\"]\n\turl = https://github.com/Owner/Demo.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n";
         assert_eq!(origin_from_config(text), Some(repo("Owner", "Demo")));
-        assert_eq!(origin_from_config("[remote \"origin\"]\n\turl = git@github.com:Owner/Demo.git\n"), Some(repo("Owner", "Demo")));
+        assert_eq!(
+            origin_from_config("[remote \"origin\"]\n\turl = git@github.com:Owner/Demo.git\n"),
+            Some(repo("Owner", "Demo"))
+        );
         assert_eq!(origin_from_config("[core]\n\trepositoryformatversion = 0\n"), None);
         assert_eq!(origin_from_config(""), None);
     }
@@ -251,7 +252,10 @@ mod tests {
 
     #[test]
     fn explain_keys() {
-        assert_eq!(explain_key("401: token rejected"), Some("GitHub отклонил токен: проверьте его в Настройки → Кузница."));
+        assert_eq!(
+            explain_key("401: token rejected"),
+            Some("GitHub отклонил токен: проверьте его в Настройки → Кузница.")
+        );
         assert_eq!(explain_key("rate limit"), Some("Достигнут лимит запросов GitHub: попробуйте позже."));
         assert_eq!(explain_key("offline"), None);
     }

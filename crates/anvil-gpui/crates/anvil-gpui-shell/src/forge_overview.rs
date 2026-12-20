@@ -211,7 +211,7 @@ fn parse_status(text: &str) -> GitBrief {
                     brief.behind = n.parse().unwrap_or(0);
                 }
             }
-        } else if !line.trim().is_empty() {
+        } else if !line.starts_with('#') && !line.trim().is_empty() {
             brief.changes += 1;
         }
     }
@@ -659,7 +659,13 @@ impl ShellView {
     /// Фоновое чтение git по всем входам. Замена `task` отменяет доставку
     /// устаревшего снимка; результат применяется по пути проекта.
     fn forge_start_scan(&mut self, cx: &mut Context<Self>) {
-        let inputs: Vec<ProjectInput> = self.inputs.clone();
+        if self.demo_mode() {
+            for row in &mut self.forge_overview.rows {
+                row.git = GitStatus::Unavailable;
+            }
+            return;
+        }
+        let inputs: Vec<ProjectInput> = self.forge_overview.rows.iter().map(|row| row.input.clone()).collect();
         if inputs.is_empty() {
             self.forge_overview.loading = false;
             return;
@@ -756,7 +762,13 @@ impl ShellView {
     pub(super) fn forge_overview(&mut self, palette: Palette, _window: &mut Window, cx: &mut Context<Self>) -> Div {
         // Строки — по всем входам; входы сменились (перечитано) — перестроить
         // и перечитать git в фоне. Сканирование не дублируется, пока идёт.
-        let sig = signature(&self.inputs);
+        let inputs: Vec<_> = self
+            .inputs
+            .iter()
+            .filter(|i| !self.config.hidden.iter().any(|h| super::same_path(h, &i.path)))
+            .cloned()
+            .collect();
+        let sig = signature(&inputs);
         let stale = sig != self.forge_overview.sig;
         if stale {
             let running_bins: HashSet<String> = self
@@ -766,7 +778,7 @@ impl ShellView {
                 .filter(|(_, copies)| !copies.is_empty())
                 .map(|(bin, _)| bin.clone())
                 .collect();
-            sync_rows(&mut self.forge_overview.rows, &self.inputs.clone(), &running_bins);
+            sync_rows(&mut self.forge_overview.rows, &inputs, &running_bins);
             self.forge_overview.sig = sig;
         }
         let needs_scan = stale
@@ -953,13 +965,9 @@ impl ShellView {
         let mut grid = div().flex().flex_row().flex_wrap().gap(px(sizes::GAP_CARDS));
         for (index, row) in visible.iter().enumerate() {
             let focus = self.forge_focus(cx, &format!("open-{}", row.input.path.to_string_lossy()));
-            let remote = self.forge_overview.ci_remotes.get(&row.input.path);
             let amber = amber_view(&amber_summary, project_has_admin(&row.input), amber_gated);
             grid = grid.child(
-                div()
-                    .w(px(CARD_WIDTH))
-                    .flex_none()
-                    .child(self.forge_card(palette, row, index, focus, remote, &amber, demo, cx)),
+                div().w(px(CARD_WIDTH)).flex_none().child(self.forge_card(palette, row, index, focus, &amber, cx)),
             );
         }
         page.child(grid)
@@ -968,16 +976,16 @@ impl ShellView {
     /// Карточка проекта обзора: шапка со статусом, git, коммит, запущенное,
     /// путь и переход в Кузницу. Клик по карточке и кнопка делают одно.
     fn forge_card(
-        &mut self,
+        &self,
         palette: Palette,
         row: &Row,
         index: usize,
         focus: FocusHandle,
-        remote: Option<&Remote>,
         amber: &AmberView,
-        demo: bool,
         cx: &mut Context<Self>,
     ) -> Div {
+        let remote = self.forge_overview.ci_remotes.get(&row.input.path);
+        let demo = self.demo_mode();
         let (tone, trailing) = status_of(row, remote);
         let mut head = div()
             .flex()
@@ -1107,12 +1115,14 @@ impl ShellView {
 
         let card = Card::at(palette, ElementId::named_usize("shell-forge-card", index), row.name.clone()).child(body);
         let click_path = path.clone();
-        div()
-            .id(ElementId::named_usize("shell-forge-card-hit", index))
-            .on_click(cx.listener(move |this, _event, _window, cx| {
-                this.open_forge_project(click_path.clone(), cx);
-            }))
-            .child(card)
+        div().child(
+            div()
+                .id(ElementId::named_usize("shell-forge-card-hit", index))
+                .on_click(cx.listener(move |this, _event, _window, cx| {
+                    this.open_forge_project(click_path.clone(), cx);
+                }))
+                .child(card),
+        )
     }
 }
 
@@ -1128,7 +1138,7 @@ mod tests {
             bins: (kind == Kind::Rust).then(|| {
                 vec![BinInput { name: "demo".into(), gui: true, role_hint: None, name_hint: None, hidden: false }]
             }),
-            engine_version: (kind == Kind::Godot).then(|| Some(Some("4.7".into()))),
+            engine_version: (kind == Kind::Godot).then(|| Some("4.7".into())),
             no_git: false,
             icon_name: None,
         }
@@ -1179,7 +1189,7 @@ mod tests {
 
     #[test]
     fn log_first_and_cargo_version() {
-        let commit = parse_log_first("451da94\x1f451da94abc\x1fTODO: раздел\x1f1790000000\n").unwrap();
+        let commit = parse_log_first("451da94\x1fTODO: раздел\x1f1790000000\n").unwrap();
         assert_eq!(commit.hash, "451da94");
         assert_eq!(commit.subject, "TODO: раздел");
         assert_eq!(commit.time, 1_790_000_000);

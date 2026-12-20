@@ -18,7 +18,6 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::rc::Rc;
@@ -26,16 +25,19 @@ use std::rc::Rc;
 use anvil_core::deck::{Role, bin_display_name, role_of};
 use anvil_core::installs;
 use anvil_core::store::{self as store_core, Filter, Program, Repo, RepoInfo, State as ProgramState};
-use serde::Deserialize;
 use anvil_gpui::a11y::tab_stop_handle;
 use anvil_gpui::choice::{Segmented, SegmentedOption};
 use anvil_gpui::icons::Icon;
 use anvil_gpui::palette::Palette;
 use anvil_gpui::sizes;
-use anvil_gpui::{Badge, Button, Card, CardTitle, Dot, FieldRow, IconButton, Mono, Note, Progress, SectionLabel, TextInput, Title, Tone};
+use anvil_gpui::{
+    Badge, Button, Card, CardTitle, Dot, FieldRow, IconButton, Mono, Note, Progress, SectionLabel, TextInput, Title,
+    Tone,
+};
+use anvil_update::Version;
 use gpui::prelude::*;
 use gpui::{Context, Div, ElementId, Entity, FocusHandle, Task, Window, div, px};
-use anvil_update::Version;
+use serde::Deserialize;
 
 use super::{ShellView, notify_parent};
 
@@ -86,12 +88,6 @@ pub(super) struct RepoSource {
 /// карточка, задачи установки и ручки фокуса. Поле в `ShellView` добавляет
 /// владелец каркаса (`self.forge_store: forge_store::State = Default::default()`).
 pub(super) struct State {
-    /// Готовый каталог: программы из выпусков, собранные вызывающей стороной
-    /// (`anvil_core::store::programs` по данным потока GitHub, задача 7.2).
-    /// В демо — вымышленный набор (`demo_catalog`).
-    pub(super) entries: Vec<Entry>,
-    /// Репозитории без программ, для сворачиваемого списка внизу.
-    pub(super) empty: Vec<EmptyRepo>,
     /// Идёт чтение выпусков (поток GitHub её выставит, когда подключён).
     pub(super) loading: bool,
     /// Когда каталог прочитали (секунды UNIX); 0 — ни разу.
@@ -116,7 +112,7 @@ pub(super) struct State {
     pub(super) repos: Vec<RepoSource>,
     /// Выпуски по репозиторию выпусков (`owner/name` в нижнем регистре) —
     /// итог явного запроса; `Err` — причина, почему не прочитались.
-    pub(super) releases: HashMap<String, Result<Vec<store_core::Release>, String>>,
+    pub(super) releases: ReleasesByRepo,
     /// Папки `self.inputs`, для которых источники уже собраны: сменились —
     /// источники пересобираются в фоне (только локальные файлы).
     pub(super) prepared_for: Vec<PathBuf>,
@@ -189,13 +185,13 @@ fn demo_catalog() -> (Vec<Entry>, Vec<EmptyRepo>) {
     let entries = vec![
         Entry {
             program: program("demo", "lantern", "v0.3.0", "lantern-desktop", now - 86_400),
-            description: Some("Демо-программа: фонарь для долгих вечеров".into()),
+            description: Some(t("Демо-программа: фонарь для долгих вечеров").into()),
             private: false,
             tool: false,
         },
         Entry {
             program: program("demo", "mirage", "v1.0.0", "mirage", now - 172_800),
-            description: Some("Демо-программа: миражи и отражения".into()),
+            description: Some(t("Демо-программа: миражи и отражения").into()),
             private: false,
             tool: false,
         },
@@ -209,7 +205,7 @@ fn demo_catalog() -> (Vec<Entry>, Vec<EmptyRepo>) {
     let empty = vec![
         EmptyRepo {
             repo: Repo { owner: "demo".into(), name: "quiet".into() },
-            description: Some("Демо-репозиторий без выпусков".into()),
+            description: Some(t("Демо-репозиторий без выпусков").into()),
             error: None,
             local: None,
         },
@@ -224,12 +220,8 @@ fn demo_catalog() -> (Vec<Entry>, Vec<EmptyRepo>) {
 }
 
 impl Default for State {
-    // Ручной Default поверх вымышленного демо-каталога — набор полей в остальном обычный.
     fn default() -> Self {
-        let (entries, empty) = demo_catalog();
         Self {
-            entries,
-            empty,
             loading: false,
             read_at: anvil_core::i18n::now(),
             filter: Filter::default(),
@@ -277,32 +269,7 @@ fn bytes_text(bytes: u64) -> String {
 /// Тот же порядок, что `github::find_token` в egui-приложении. Зовётся только
 /// в фоновых нитях; сам токен нигде не пишется и не светится в журнале.
 fn find_token_blocking() -> Option<String> {
-    if let Some(token) = anvil_platform::credentials::read("anvil", "github")
-        .ok()
-        .flatten()
-        .map(|t| t.trim().to_owned())
-        .filter(|t| !t.is_empty())
-    {
-        return Some(token);
-    }
-    let mut cmd = Command::new("git");
-    cmd.args(["credential", "fill"])
-        .env("GCM_INTERACTIVE", "never")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    anvil_platform::apply_child_options(&mut cmd, anvil_platform::ChildOptions::hidden());
-    let mut child = cmd.spawn().ok()?;
-    child.stdin.take()?.write_all(b"protocol=https\nhost=github.com\n\n").ok()?;
-    let out = child.wait_with_output().ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .find_map(|l| l.strip_prefix("password="))
-        .map(str::to_owned)
-        .filter(|t| !t.is_empty())
+    anvil_core::github::find_token().0
 }
 
 /// Адрес именно API GitHub — только на него токен и можно посылать.
@@ -314,7 +281,11 @@ fn is_github_api(url: &str) -> bool {
 /// (`…/releases/assets/<id>` того же `api.github.com`), публичный адрес —
 /// без токена всегда (переадресация к хранилищу файлов токен не уносит и
 /// не должна получать его обратно).
-fn download_source<'a>(public_url: &'a str, api_url: &'a str, token: Option<&'a str>) -> anvil_update::install::Source<'a> {
+fn download_source<'a>(
+    public_url: &'a str,
+    api_url: &'a str,
+    token: Option<&'a str>,
+) -> anvil_update::install::Source<'a> {
     match token {
         Some(token) if is_github_api(api_url) => anvil_update::install::Source { url: api_url, token: Some(token) },
         _ => anvil_update::install::Source::public(public_url),
@@ -447,7 +418,11 @@ fn prepare_repos_blocking(targets: &[(PathBuf, Option<String>)]) -> Vec<RepoSour
 
 /// Один запрос выпусков к API в фоновой нити: ошибки — теми же словами, что
 /// `github::get` в egui. Токен уходит только на `api.github.com`.
-fn releases_blocking(http: &reqwest::blocking::Client, token: Option<&str>, slug: &str) -> Result<Vec<store_core::Release>, String> {
+fn releases_blocking(
+    http: &reqwest::blocking::Client,
+    token: Option<&str>,
+    slug: &str,
+) -> Result<Vec<store_core::Release>, String> {
     let mut request = http
         .get(format!("https://api.github.com/repos/{slug}/releases?per_page=8"))
         .header("Accept", "application/vnd.github+json")
@@ -457,11 +432,8 @@ fn releases_blocking(http: &reqwest::blocking::Client, token: Option<&str>, slug
     }
     let response = request.send().map_err(|e| e.without_url().to_string())?;
     let status = response.status();
-    let remaining = response
-        .headers()
-        .get("x-ratelimit-remaining")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.parse().ok());
+    let remaining =
+        response.headers().get("x-ratelimit-remaining").and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok());
     if status.is_success() {
         let list: Vec<ApiRelease> = response.json().map_err(|e| e.without_url().to_string())?;
         return Ok(list.into_iter().map(release_from_api).collect());
@@ -476,28 +448,28 @@ fn releases_blocking(http: &reqwest::blocking::Client, token: Option<&str>, slug
 
 /// Источники и выпуски одним фоном явного запроса: сначала локальные файлы,
 /// затем по одному запросу на репозиторий выпусков.
-fn fetch_catalog_blocking(
-    targets: Vec<(PathBuf, Option<String>)>,
-) -> (Vec<RepoSource>, HashMap<String, Result<Vec<store_core::Release>, String>>) {
+type ReleasesByRepo = HashMap<String, Result<Vec<store_core::Release>, String>>;
+
+fn fetch_catalog_blocking(targets: Vec<(PathBuf, Option<String>)>) -> (Vec<RepoSource>, ReleasesByRepo) {
     let repos = prepare_repos_blocking(&targets);
     let http = reqwest::blocking::Client::builder()
         .user_agent(concat!("anvil/", env!("CARGO_PKG_VERSION")))
         .timeout(std::time::Duration::from_secs(60))
         .build();
-    let mut releases: HashMap<String, Result<Vec<store_core::Release>, String>> = HashMap::new();
+    let mut releases = ReleasesByRepo::new();
     match http {
         Ok(http) => {
             let token = find_token_blocking();
             for source in &repos {
                 let key = source.releases_slug.to_lowercase();
-                releases.entry(key).or_insert_with(|| releases_blocking(&http, token.as_deref(), &source.releases_slug));
+                releases
+                    .entry(key)
+                    .or_insert_with(|| releases_blocking(&http, token.as_deref(), &source.releases_slug));
             }
         }
         Err(error) => {
             for source in &repos {
-                releases
-                    .entry(source.releases_slug.to_lowercase())
-                    .or_insert_with(|| Err(error.to_string()));
+                releases.entry(source.releases_slug.to_lowercase()).or_insert_with(|| Err(error.to_string()));
             }
         }
     }
@@ -572,7 +544,8 @@ fn local_build_blocking(project: PathBuf, bin: String, jobs: u32, separate: bool
     let meta = anvil_core::meta::meta_locked(&project)?;
     let package = meta.bins.iter().find(|b| b.name == bin).map(|b| b.package.clone());
     let workspace = meta.packages > 1;
-    let mut target = if meta.target_dir.as_os_str().is_empty() { project.join("target") } else { meta.target_dir.clone() };
+    let mut target =
+        if meta.target_dir.as_os_str().is_empty() { project.join("target") } else { meta.target_dir.clone() };
     if separate {
         target = target.join("anvil");
     }
@@ -646,7 +619,7 @@ impl ShellView {
     /// Рабочий профиль магазина: не демо и сессия `--working` есть.
     /// В `--config` источников сеть не ходит, в демо — только вымышленный каталог.
     fn store_working(&self) -> bool {
-        !self.demo_mode() && self.working.is_some()
+        self.can_edit()
     }
 
     /// Цели источников из подключённых проектов: папка и репозиторий выпусков
@@ -784,23 +757,16 @@ impl ShellView {
         }
         self.forge_store.local_armed = None;
         // Занятый обычный exe не даст relink — сборка в отдельную папку, как в `runtime.rs`.
-        let target = self
-            .snapshot
-            .targets
-            .get(&project)
-            .cloned()
-            .unwrap_or_else(|| project.join("target"));
+        let target = self.snapshot.targets.get(&project).cloned().unwrap_or_else(|| project.join("target"));
         let exe = target.join("release").join(format!("{bin}{}", std::env::consts::EXE_SUFFIX));
-        let separate = self
-            .snapshot
-            .copies
-            .get(&bin)
-            .is_some_and(|copies| copies.iter().any(|c| c.path.as_ref().is_some_and(|p| anvil_core::source::same_dir(p, &exe))));
+        let separate = self.snapshot.copies.get(&bin).is_some_and(|copies| {
+            copies.iter().any(|c| c.path.as_ref().is_some_and(|p| anvil_core::source::same_dir(p, &exe)))
+        });
         let jobs = self.config.build_jobs;
         self.forge_store.jobs.insert(bin.clone(), Job::Running);
-        let bg = cx
-            .background_executor()
-            .spawn(async move { local_build_blocking(project, bin.clone(), jobs, separate) });
+        let build_bin = bin.clone();
+        let bg =
+            cx.background_executor().spawn(async move { local_build_blocking(project, build_bin, jobs, separate) });
         let task_key = format!("store-local:{bin}");
         let done_key = task_key.clone();
         let bin_done = bin.clone();
@@ -839,18 +805,12 @@ impl ShellView {
         let slot: super::WeakSlot = Rc::new(RefCell::new(Some(cx.entity().downgrade())));
         let focus = tab_stop_handle(cx);
         let field = cx.new(|_cx| {
-            TextInput::search(
-                palette,
-                t("Найти программу"),
-                t("Найти программу"),
-                t("Очистить поиск"),
-                focus,
-            )
-            .element_id(ElementId::from("shell-store-search"))
-            .on_change(move |value, _window, cx| {
-                *shared.borrow_mut() = value.to_owned();
-                notify_parent(&slot, cx);
-            })
+            TextInput::search(palette, t("Найти программу"), t("Найти программу"), t("Очистить поиск"), focus)
+                .element_id(ElementId::from("shell-store-search"))
+                .on_change(move |value, _window, cx| {
+                    *shared.borrow_mut() = value.to_owned();
+                    notify_parent(&slot, cx);
+                })
         });
         self.forge_store.search_field = Some(field.clone());
         field
@@ -896,7 +856,9 @@ impl ShellView {
                 Tone::Danger,
                 cx,
             );
-            self.forge_store.jobs.insert(bin, Job::Failed(t("В выпуске нет архива по соглашению или SHA256SUMS").to_owned()));
+            self.forge_store
+                .jobs
+                .insert(bin, Job::Failed(t("В выпуске нет архива по соглашению или SHA256SUMS").to_owned()));
             self.store_pump_queue(cx);
             return;
         };
@@ -937,7 +899,8 @@ impl ShellView {
             return;
         }
         let root = installs::root(&bin);
-        let bg = cx.background_executor().spawn(async move { anvil_update::install::activate(&root, &version) });
+        let selected = version.clone();
+        let bg = cx.background_executor().spawn(async move { anvil_update::install::activate(&root, &selected) });
         let task_key = format!("store-activate:{bin}:{version}");
         let done_key = task_key.clone();
         let bin_done = bin.clone();
@@ -977,11 +940,10 @@ impl ShellView {
         }
         let bin = program.bin.clone();
         let root = installs::root(&bin);
-        let running = self
-            .snapshot
-            .copies
-            .get(&bin)
-            .is_some_and(|copies| copies.iter().any(|c| c.path.as_ref().is_some_and(|p| installs::inside(p, &root))));
+        let running =
+            self.snapshot.copies.get(&bin).is_some_and(|copies| {
+                copies.iter().any(|c| c.path.as_ref().is_some_and(|p| installs::inside(p, &root)))
+            });
         if running {
             self.push_toast(
                 format!("{bin}: {}", t("программа запущена из установки — сначала закройте её")),
@@ -1034,7 +996,13 @@ impl ShellView {
     }
 
     /// Главное действие карточки: ход установки, повтор, обновить, запустить или поставить.
-    fn store_main_action(&mut self, palette: Palette, entry: &Entry, state: &ProgramState, cx: &mut Context<Self>) -> Div {
+    fn store_main_action(
+        &mut self,
+        palette: Palette,
+        entry: &Entry,
+        state: &ProgramState,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let editable = self.can_edit();
         let bin = entry.program.bin.clone();
         let key = entry.program.key();
@@ -1045,7 +1013,11 @@ impl ShellView {
             Some(Job::Running) => {
                 let focus_note = t("Ставлю…").to_owned();
                 row = row
-                    .child(Progress::indeterminate_at(palette, ElementId::from(format!("shell-store-progress-{key}")), focus_note.clone()))
+                    .child(Progress::indeterminate_at(
+                        palette,
+                        ElementId::from(format!("shell-store-progress-{key}")),
+                        focus_note.clone(),
+                    ))
                     .child(Note::decorative(palette, focus_note));
             }
             Some(Job::Failed(error)) => {
@@ -1053,11 +1025,15 @@ impl ShellView {
                 let focus = self.forge_store.focus_handle(cx, &format!("retry:{key}"));
                 row = row
                     .child(
-                        Button::secondary_at(palette, ElementId::from(format!("shell-store-retry-{key}")), t("Повторить"))
-                            .label(t("Повторить"))
-                            .disabled(!editable)
-                            .focus(focus)
-                            .on_click(cx, move |this, _window, cx| this.store_install(&program, cx)),
+                        Button::secondary_at(
+                            palette,
+                            ElementId::from(format!("shell-store-retry-{key}")),
+                            t("Повторить"),
+                        )
+                        .label(t("Повторить"))
+                        .disabled(!editable)
+                        .focus(focus)
+                        .on_click(cx, move |this, _window, cx| this.store_install(&program, cx)),
                     )
                     .child(Note::decorative(
                         palette,
@@ -1095,11 +1071,9 @@ impl ShellView {
     /// Бейдж состояния программы против её выпуска.
     fn store_badge(palette: Palette, entry: &Entry, state: &ProgramState) -> Badge {
         match state {
-            ProgramState::Update(label) => Badge::decorative(
-                palette,
-                Tone::Warning,
-                format!("{label} → {}", entry.program.version),
-            ),
+            ProgramState::Update(label) => {
+                Badge::decorative(palette, Tone::Warning, format!("{label} → {}", entry.program.version))
+            }
             ProgramState::Current(label) => {
                 Badge::decorative(palette, Tone::Success, format!("{} {label}", t("Установлена")))
             }
@@ -1150,15 +1124,14 @@ impl ShellView {
         let bin = entry.program.bin.clone();
         let mut page = div().flex().flex_col().gap(px(sizes::GAP_SECTIONS));
         let back_focus = self.forge_store.focus_handle(cx, "back");
-        page = page.child(
-            Button::ghost(palette, "shell-store-back", t("К списку"))
-                .focus(back_focus)
-                .on_click(cx, |this, _window, cx| {
-                    this.forge_store.open = None;
-                    this.forge_store.uninstall_armed = None;
-                    cx.notify();
-                }),
-        );
+        page = page.child(Button::ghost(palette, "shell-store-back", t("К списку")).focus(back_focus).on_click(
+            cx,
+            |this, _window, cx| {
+                this.forge_store.open = None;
+                this.forge_store.uninstall_armed = None;
+                cx.notify();
+            },
+        ));
 
         let title = title_of(&entry);
         let mut body = div().flex().flex_col().gap(px(sizes::GAP_Y));
@@ -1172,20 +1145,16 @@ impl ShellView {
                 .child(CardTitle::decorative(palette, Icon::Package, title.clone()))
                 .child(Self::store_badge(palette, &entry, &state)),
         );
-        body = body.child(Note::decorative(
-            palette,
-            entry.description.clone().unwrap_or_else(|| entry.program.repo.slug()),
-        ));
+        body = body
+            .child(Note::decorative(palette, entry.description.clone().unwrap_or_else(|| entry.program.repo.slug())));
         body = body.child(self.store_main_action(palette, &entry, &state, cx));
 
         let installed_text = match &state {
             ProgramState::Fresh => t("не установлена").to_owned(),
             ProgramState::Update(label) | ProgramState::Current(label) => label.clone(),
         };
-        body = body.child(
-            FieldRow::decorative(palette, t("Установлена"))
-                .child(Mono::decorative(palette, installed_text)),
-        );
+        body = body
+            .child(FieldRow::decorative(palette, t("Установлена")).child(Mono::decorative(palette, installed_text)));
         let mut latest = div().flex().flex_row().items_center().gap(px(sizes::GAP_X));
         latest = latest.child(Mono::decorative(palette, entry.program.version.to_string()));
         if entry.program.release.published > 0 {
@@ -1211,10 +1180,8 @@ impl ShellView {
                 let mut row = div().flex().flex_row().items_center().gap(px(sizes::GAP_X));
                 row = row.child(Dot::decorative(palette, if current { Tone::Accent } else { Tone::Neutral }));
                 row = row.child(Mono::decorative(palette, label.clone()));
-                row = row.child(Note::decorative(
-                    palette,
-                    format!("{} {}", t("поставлена"), anvil_core::i18n::ago(*when)),
-                ));
+                row = row
+                    .child(Note::decorative(palette, format!("{} {}", t("поставлена"), anvil_core::i18n::ago(*when))));
                 if current {
                     row = row.child(Badge::decorative(palette, Tone::Accent, t("текущая")));
                 } else {
@@ -1230,7 +1197,9 @@ impl ShellView {
                         .label(t("Сделать текущей"))
                         .disabled(!editable)
                         .focus(focus)
-                        .on_click(cx, move |this, _window, cx| this.store_activate(bin_click.clone(), version_click.clone(), cx)),
+                        .on_click(cx, move |this, _window, cx| {
+                            this.store_activate(bin_click.clone(), version_click.clone(), cx)
+                        }),
                     );
                 }
                 body = body.child(row);
@@ -1248,6 +1217,7 @@ impl ShellView {
         let notes_focus = self.forge_store.focus_handle(cx, &format!("notes:{key}"));
         actions = actions.child(
             Button::ghost(palette, "shell-store-notes", t("Заметки выпуска"))
+                .disabled(!self.can_edit() || !release_url.starts_with("https://github.com/"))
                 .focus(notes_focus)
                 .on_click(cx, move |_this, _window, cx| cx.open_url(&release_url)),
         );
@@ -1255,16 +1225,15 @@ impl ShellView {
         let page_focus = self.forge_store.focus_handle(cx, &format!("page:{key}"));
         actions = actions.child(
             Button::ghost(palette, "shell-store-page", t("Страница на GitHub"))
+                .disabled(!self.can_edit())
                 .focus(page_focus)
                 .on_click(cx, move |_this, _window, cx| cx.open_url(&repo_url)),
         );
         if !matches!(state, ProgramState::Fresh) {
             let armed = self.forge_store.uninstall_armed.as_deref() == Some(bin.as_str());
             if armed {
-                body = body.child(Note::decorative(
-                    palette,
-                    t("Удалить установку программы? Данные программы не трогаются."),
-                ));
+                body = body
+                    .child(Note::decorative(palette, t("Удалить установку программы? Данные программы не трогаются.")));
                 let program = entry.program.clone();
                 let cancel_focus = self.forge_store.focus_handle(cx, &format!("uninstall-cancel:{key}"));
                 actions = actions
@@ -1297,10 +1266,7 @@ impl ShellView {
             }
         }
         body = body.child(actions);
-        page.child(
-            Card::at(palette, ElementId::from(format!("shell-store-detail-{key}")), title)
-                .child(body),
-        )
+        page.child(Card::at(palette, ElementId::from(format!("shell-store-detail-{key}")), title).child(body))
     }
 
     /// Экран «Магазин программ»: заголовок с обновлением всех и перечитыванием,
@@ -1317,7 +1283,7 @@ impl ShellView {
         }
         // Вымышленный каталог — строго демо; иначе каталог из источников и выпусков.
         let (entries, empty) = if demo {
-            (self.forge_store.entries.clone(), self.forge_store.empty.clone())
+            if self.inputs.is_empty() { Default::default() } else { demo_catalog() }
         } else {
             self.store_catalog()
         };
@@ -1388,10 +1354,7 @@ impl ShellView {
                 t("Режим только чтение: выпуски не запрашиваются, установка и сборка отключены."),
             ));
         } else if self.forge_store.releases.is_empty() && !self.forge_store.loading {
-            page = page.child(Note::decorative(
-                palette,
-                t("Выпуски ещё не прочитаны: нажмите «Перечитать выпуски»."),
-            ));
+            page = page.child(Note::decorative(palette, t("Выпуски ещё не прочитаны: нажмите «Перечитать выпуски».")));
         }
 
         // Подробная карточка открытой программы — вместо списка.
@@ -1412,7 +1375,7 @@ impl ShellView {
             .items_center()
             .flex_wrap()
             .gap(px(sizes::GAP_X))
-            .child(div().child(field))
+            .child(div().w(px(300.0)).max_w_full().child(field))
             .child(
                 Segmented::new(
                     palette,
@@ -1445,7 +1408,10 @@ impl ShellView {
             .collect();
         if shown.is_empty() {
             page = page.child(Note::decorative(palette, t("Программ нет")));
-            page = page.child(Note::decorative(palette, t("Здесь появятся программы из выпусков ваших репозиториев: архив по соглашению и SHA256SUMS.")));
+            page = page.child(Note::decorative(
+                palette,
+                t("Здесь появятся программы из выпусков ваших репозиториев: архив по соглашению и SHA256SUMS."),
+            ));
         } else {
             for i in shown {
                 page = page.child(self.store_card(palette, entries[i].clone(), states[i].clone(), cx));
@@ -1457,7 +1423,11 @@ impl ShellView {
         if !empty.is_empty() {
             let label = format!(
                 "{} · {}",
-                if self.forge_store.show_empty { t("Скрыть без выпусков") } else { t("Показать без выпусков") },
+                if self.forge_store.show_empty {
+                    t("Скрыть без выпусков")
+                } else {
+                    t("Показать без выпусков")
+                },
                 empty.len()
             );
             let focus = self.forge_store.focus_handle(cx, "toggle-empty");
@@ -1516,11 +1486,15 @@ impl ShellView {
                                         .label(t("Собрать и поставить"))
                                         .disabled(!editable)
                                         .focus(do_focus)
-                                        .on_click(cx, move |this, _window, cx| {
-                                            this.store_local_install(project.clone(), bin_click.clone(), cx)
-                                        }),
+                                        .on_click(
+                                            cx,
+                                            move |this, _window, cx| {
+                                                this.store_local_install(project.clone(), bin_click.clone(), cx)
+                                            },
+                                        ),
                                     );
-                                    let cancel_focus = self.forge_store.focus_handle(cx, &format!("local-cancel:{slug}"));
+                                    let cancel_focus =
+                                        self.forge_store.focus_handle(cx, &format!("local-cancel:{slug}"));
                                     row = row.child(
                                         Button::ghost(palette, "shell-store-local-cancel", t("Отмена"))
                                             .focus(cancel_focus)
@@ -1542,10 +1516,14 @@ impl ShellView {
                                         .label(t("Собрать и поставить"))
                                         .disabled(!editable)
                                         .focus(arm_focus)
-                                        .on_click(cx, move |this, _window, cx| {
-                                            this.forge_store.local_armed = Some((project.clone(), bin_click.clone()));
-                                            cx.notify();
-                                        }),
+                                        .on_click(
+                                            cx,
+                                            move |this, _window, cx| {
+                                                this.forge_store.local_armed =
+                                                    Some((project.clone(), bin_click.clone()));
+                                                cx.notify();
+                                            },
+                                        ),
                                     );
                                 }
                             }

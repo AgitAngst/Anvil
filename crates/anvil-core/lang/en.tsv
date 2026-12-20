@@ -165,6 +165,10 @@ origin ведёт не на github.com или его нет.	origin does not poi
 Без токена: видны только публичные репозитории, 60 запросов в час	No token: only public repositories, 60 requests an hour
 В репозитории нет GitHub Actions или они ещё ни разу не запускались.	The repository has no GitHub Actions, or they have never run.
 Выпуск	Release
+Запустить проверки	Run checks
+Демо-программа: фонарь для долгих вечеров	Demo app: a lantern for long evenings
+Демо-программа: миражи и отражения	Demo app: mirages and reflections
+Демо-репозиторий без выпусков	Demo repository without releases
 Выпуски	Releases
 Выпуски появятся, когда на GitHub опубликуют первый Release.	Releases show up once the first one is published on GitHub.
 Выпусков нет	No releases
@@ -1008,3 +1012,109 @@ Exe сейчас запущен: закройте программу или со
 Экземпляры	Instances
 Все версии	All versions
 Недоступно	Unavailable
+Группа	Group
+данные только для чтения: запись и команды отключены	read-only data: adding entries and running commands are off
+Журнал задачи	Job log
+Задачи и журнал	Jobs and log
+Код выхода	Exit code
+Показаны последние 500 строк журнала.	Showing the last 500 log lines.
+Проект не выбран	No project selected
+Профиль сборки	Build profile
+Сборки и проверки	Builds and checks
+Сначала выберите задачу	Select a job first
+Читаем состояние проектов…	Reading project states…
+Сортировка	Sort
+по имени	by name
+сначала с изменениями	attention first
+по последнему коммиту	by latest commit
+Вид проекта	Project kind
+Только грязные	Dirty only
+Без изменений	Clean
+Только запущенные	Running only
+Показано	Shown
+По этим фильтрам ничего нет	Nothing matches these filters
+Ослабьте фильтр — проекты все на месте, просто скрыты.	Loosen the filter — the projects are all here, just hidden.
+Сбросить фильтры	Reset filters
+git ещё не прочитан	git not read yet
+состояние git недоступно	git state unavailable
+без токена	no token
+Спрашиваем CI на GitHub…	Asking GitHub for CI…
+Спросить CI	Ask CI
+сводка Amber — в рабочем режиме	Amber summary — in working mode
+Демо: сводка вымышлена, серверы не проверяются	Demo: the summary is fictional, servers are not checked
+Читаю проект…	Reading the project…
+данные только для чтения: сборка и обновление отключены	read-only data: building and updating are disabled
+Разделы проекта	Project sections
+изменений	changes
+Anvil сверит Cargo.lock с прямыми зависимостями из Cargo.toml.	Anvil will compare Cargo.lock against the direct dependencies in Cargo.toml.
+Cargo.lock не прочитан	Cargo.lock could not be read
+Прямых зависимостей не найдено.	No direct dependencies found.
+Пакетов в Cargo.lock	Packages in Cargo.lock
+Прямые зависимости	Direct dependencies
+Несколько версий одного пакета в Cargo.lock: так бывает, когда требования расходятся.	Several versions of one package in Cargo.lock: this happens when requirements diverge.
+Несколько версий в Cargo.lock	Several versions in Cargo.lock
+Свежесть тега набора офлайн не проверяется.	The freshness of the kit tag is not checked offline.
+Обновления и уязвимости офлайн не проверяются: совместимые обновления — во вкладке заданий.	Updates and vulnerabilities are not checked offline: compatible updates live on the Jobs tab.
+Сводка	Summary
+Задания	Jobs
+Источники	Sources
+Проверка в сети доступна только в рабочем профиле.	Online checks are available only in the working profile.
+RustSec не обновился	RustSec database was not updated
+Обновить совместимые зависимости можно во вкладке заданий.	Compatible dependencies can be updated on the Jobs tab.
+Правила и выпуск	Rules and release
+Проект не выбран: откройте проект в Кузнице.	No project selected: open a project in the Forge.
+данные только для чтения: выпуск отключён, доступна только проверка правил	read-only: release is disabled, only the rules check is available
+Проверки правил выключены в настройках.	Rules checks are off in settings.
+Есть замечания правил	Rules findings
+Дальше можно: замечания не блокируют выпуск.	You can continue: findings do not block the release.
+Следующая версия	Next version
+План правок покажет рабочий режим.	The edit plan appears in working mode.
+включён	on
+выключен	off
+Переключить	Toggle
+Сборка — до коммита и тега: если она не пройдёт, наружу ничего не уйдёт.	The build runs before the commit and tag: if it fails, nothing goes out.
+Подтвердить выпуск	Confirm release
+Выпуск ещё не подтверждён.	The release is not confirmed yet.
+Строка заметок	Notes line
+Своя версия	Custom version
+Рабочая версия	Working tree
+Проверки сборки	Build checks
+не запускали	not run yet
+Запустить заново	Run again
+Добавить строку	Add line
+Выпуск идёт…	Releasing…
+Выпуск выполнен	Release done
+Файлы изменились с момента плана: выпуск перепланирован заново	Files changed since the plan: re-plan the release
+В демо-режиме проект не читается: откройте рабочий профиль.	In demo mode the project is not read: open a working profile.
+Загружаю проект…	Loading project…
+Считаю план правок…	Computing the edit plan…
+Лимит минут GitHub Actions	GitHub Actions minutes limit
+Очистка не удалась	Clean failed
+Очистка сборок, бюджет и минуты Actions сейчас недоступны: оболочка работает без сохранения (демо или файл настроек недоступен для записи).	Build cleaning, the budget and Actions minutes are unavailable right now: the shell is running without saving (demo or a read-only settings file).
+Сборка очищена	Build cleaned
+Чищу…	Cleaning…
+Папка сборки уже изменилась: перечитайте экран.	The build folder has changed: reread the screen.
+Спросить минуты Actions	Fetch Actions minutes
+CI	CI
+GitHub	GitHub
+Действия сейчас недоступны: оболочка работает без сохранения (демо или файл настроек недоступен для записи).	Actions are unavailable right now: the shell is running without saving (demo, or the settings file is not writable).
+Найдено	Found
+Обновить сведения	Refresh details
+Проект не выбран: выберите проект на Пульте, чтобы увидеть его GitHub.	No project selected: choose a project on the Deck to see its GitHub.
+Сведения о GitHub ещё не загружены.	GitHub details have not been loaded yet.
+Способ добавления проекта	How to add the project
+Токен GitHub берётся автоматически — хранилище Windows или git, тот же, что в egui-версии; здесь его задать пока нельзя.	The GitHub token is taken automatically — Windows credential storage or git, the same as in the egui build; it cannot be set here yet.
+У этого проекта нет origin на GitHub.	This project has no origin on GitHub.
+Сборка amber-admin…	Building amber-admin…
+удалена	removed
+программа не подключена к Пульту	program is not connected to the Deck
+Удалить установку программы? Данные программы не трогаются.	Remove the program installation? Program data is not touched.
+Демо-каталог: адреса вымышлены, установка и удаление отключены.	Demo catalog: addresses are fictional, install and removal are disabled.
+Режим только чтение: выпуски не запрашиваются, установка и сборка отключены.	Read-only mode: releases are not requested, install and build are disabled.
+Выпуски ещё не прочитаны: нажмите «Перечитать выпуски».	Releases not read yet: press "Re-read releases".
+Собираю и ставлю…	Building and installing…
+Собрать программу из кода и поставить её?	Build the program from code and install it?
+Демо-данные: планы и сессии выдуманы, диск не читается.	Demo data: plans and sessions are fictional; disk is not read.
+Источник недоступен	Source unavailable
+Чтение ~/.claude доступно только в рабочем профиле.	Reading ~/.claude requires a working profile.
+Папка .claude не найдена: нет USERPROFILE/HOME.	The .claude folder was not found: no USERPROFILE/HOME.

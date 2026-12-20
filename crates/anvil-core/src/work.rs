@@ -139,11 +139,7 @@ pub fn visible_plans(snapshot: &Snapshot, now: f64) -> Vec<&Plan> {
 /// Оценка минут словами вызывающего языка: «2 ч 5 мин» / «5 мин».
 pub fn minutes_label(value: f64, hour: &str, minute: &str) -> String {
     let total = value.round().max(0.0) as i64;
-    if total >= 60 {
-        format!("{} {hour} {} {minute}", total / 60, total % 60)
-    } else {
-        format!("{total} {minute}")
-    }
+    if total >= 60 { format!("{} {hour} {} {minute}", total / 60, total % 60) } else { format!("{total} {minute}") }
 }
 
 /// Сессия идёт, если файл правили не позже этого.

@@ -34,7 +34,7 @@ use anvil_gpui::{
 use gpui::prelude::*;
 use gpui::{Context, Div, ElementId, FocusHandle, Subscription, Task, Window, div, px};
 
-use super::{ShellView, col, distinct_projects};
+use super::{ShellView, col, forge_paths};
 
 /// Строка словаря ядра, как принято в оболочке.
 fn t(ru: &'static str) -> &'static str {
@@ -59,7 +59,7 @@ pub(super) struct State {
     minutes_done: bool,
     minutes_busy: bool,
     minutes_task: Option<Task<()>>,
-    dlg: DialogState,
+    pub(super) dlg: DialogState,
     guard: Option<Subscription>,
     dyn_focus: HashMap<String, FocusHandle>,
     slider_state: SliderState,
@@ -89,11 +89,7 @@ impl Default for State {
 
 /// Лимит минут в допустимом диапазоне (как `DragValue` egui: 0..=100_000).
 fn quota_clamped(value: f32) -> u32 {
-    if !value.is_finite() || value <= 0.0 {
-        0
-    } else {
-        value.round().min(100_000.0) as u32
-    }
+    if !value.is_finite() || value <= 0.0 { 0 } else { value.round().min(100_000.0) as u32 }
 }
 
 /// Вход чтения по парам «проект → папка сборки»: буквы C/D/E всегда,
@@ -205,20 +201,7 @@ fn month_start(now: i64) -> String {
     format!("{year:04}-{month:02}-01")
 }
 
-/// `2026-09-23T15:04:05Z` → секунды UNIX, как egui.
-fn parse_time(text: &str) -> Option<i64> {
-    let (date, time) = text.trim_end_matches('Z').split_once('T')?;
-    let mut d = date.split('-').map(|p| p.parse::<i64>().ok());
-    let (y, m, day) = (d.next()??, d.next()??, d.next()??);
-    let mut t = time.split(':').map(|p| p.split('.').next().and_then(|p| p.parse::<i64>().ok()));
-    let (hh, mm, ss) = (t.next()??, t.next()??, t.next()??);
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + day - 1;
-    let days = era * 146_097 + doe - 719_468;
-    Some(days * 86_400 + hh * 3600 + mm * 60 + ss)
-}
+use anvil_core::github::parse_time;
 
 fn encode(text: &str) -> String {
     text.bytes()
@@ -253,12 +236,12 @@ fn origin_url_in(config_text: &str) -> Option<String> {
         let line = line.trim();
         if line.starts_with('[') {
             in_origin = line == "[remote \"origin\"]";
-        } else if in_origin {
-            if let Some(value) = line.strip_prefix("url").and_then(|rest| rest.trim_start().strip_prefix('=')) {
-                let value = value.trim();
-                if !value.is_empty() {
-                    return Some(value.to_owned());
-                }
+        } else if in_origin
+            && let Some(value) = line.strip_prefix("url").and_then(|rest| rest.trim_start().strip_prefix('='))
+        {
+            let value = value.trim();
+            if !value.is_empty() {
+                return Some(value.to_owned());
             }
         }
     }
@@ -271,11 +254,7 @@ fn git_config_path(project: &Path) -> Option<PathBuf> {
     let dot = project.join(".git");
     let text = std::fs::read_to_string(&dot).ok()?;
     let dir = text.strip_prefix("gitdir:")?.trim();
-    let dir = if Path::new(dir).is_absolute() {
-        PathBuf::from(dir)
-    } else {
-        project.join(dir)
-    };
+    let dir = if Path::new(dir).is_absolute() { PathBuf::from(dir) } else { project.join(dir) };
     Some(dir.join("config"))
 }
 
@@ -297,7 +276,7 @@ fn repo_path(slug: &str, tail: &str) -> String {
 
 /// Путь списка завершённых прогонов с начала месяца, как egui `usage`.
 fn runs_path(slug: &str, since: &str) -> String {
-    repo_path(slug, &format!("actions/runs?per_page=100&status=completed&created={}", encode(&format!(">={since}"))))
+    repo_path(slug, &format!("/actions/runs?per_page=100&status=completed&created={}", encode(&format!(">={since}"))))
 }
 
 /// GET к API текстом: редиректы запрещены клиентом, ошибки — без адреса
@@ -392,13 +371,15 @@ fn minutes_fetch(targets: Vec<MinutesTarget>) -> Vec<(PathBuf, Result<UsageMinut
         let Some(slug) = git_slug(&target.path) else { continue };
         let private = match target.visibility {
             Some(Visibility::Private) => true,
-            _ => matches!(api_get::<RepoInfoApi>(&client, token.as_deref(), &repo_path(&slug, "")), Ok(info) if info.private),
+            _ => {
+                matches!(api_get::<RepoInfoApi>(&client, token.as_deref(), &repo_path(&slug, "")), Ok(info) if info.private)
+            }
         };
         if !private {
             continue;
         }
-        let result = api_get_text(&client, token.as_deref(), &runs_path(&slug, &since))
-            .and_then(|text| parse_usage_json(&text));
+        let result =
+            api_get_text(&client, token.as_deref(), &runs_path(&slug, &since)).and_then(|text| parse_usage_json(&text));
         rows.push((target.path.clone(), result));
     }
     rows
@@ -430,7 +411,7 @@ impl ShellView {
 
     /// Пары «проект → папка сборки» видимых проектов по снимку Пульта.
     fn resources_pairs(&self) -> Vec<(PathBuf, PathBuf)> {
-        distinct_projects(&self.items)
+        forge_paths(&self.inputs, &self.config)
             .iter()
             .filter_map(|project| self.snapshot.targets.get(project).map(|target| (project.clone(), target.clone())))
             .collect()
@@ -450,7 +431,7 @@ impl ShellView {
         let mut input = resources_input_of(&self.resources_pairs());
         // Просмотр `--config` — без побочных действий: PowerShell ради
         // SMART в read-only режиме не запускаем.
-        input.skip_smart = self.config_path.is_some();
+        input.skip_smart = !self.can_edit();
         self.forge_resources.busy = true;
         let read_task = cx.background_executor().spawn(async move { anvil_core::resources::read(&input) });
         self.forge_resources.task = Some(cx.spawn(async move |this, cx| {
@@ -486,16 +467,8 @@ impl ShellView {
                 view.forge_resources.cleaning = None;
                 view.forge_resources.clean_task = None;
                 match result {
-                    Ok(()) => view.push_toast(
-                        format!("{}: {}", t("Сборка очищена"), name),
-                        Tone::Success,
-                        cx,
-                    ),
-                    Err(error) => view.push_toast(
-                        format!("{}: {error}", t("Очистка не удалась")),
-                        Tone::Danger,
-                        cx,
-                    ),
+                    Ok(()) => view.push_toast(format!("{}: {}", t("Сборка очищена"), name), Tone::Success, cx),
+                    Err(error) => view.push_toast(format!("{}: {error}", t("Очистка не удалась")), Tone::Danger, cx),
                 }
                 view.resources_refresh(cx);
             });
@@ -510,13 +483,12 @@ impl ShellView {
         if !self.can_edit() || self.forge_resources.minutes_busy {
             return;
         }
-        let targets: Vec<MinutesTarget> = distinct_projects(&self.items)
+        let targets: Vec<MinutesTarget> = forge_paths(&self.inputs, &self.config)
             .iter()
             .map(|path| MinutesTarget { path: path.clone(), visibility: self.config.project(path).visibility })
             .collect();
         self.forge_resources.minutes_busy = true;
-        let job =
-            cx.background_executor().spawn(async move { minutes_fetch(targets) });
+        let job = cx.background_executor().spawn(async move { minutes_fetch(targets) });
         self.forge_resources.minutes_task = Some(cx.spawn(async move |this, cx| {
             let rows = job.await;
             let _ = this.update(cx, |view, cx| {
@@ -532,7 +504,7 @@ impl ShellView {
 
     /// Экран «Ресурсы и бюджет»: шапка с перечитыванием, диски, SMART,
     /// сборки с очисткой и бюджет минут Actions.
-    pub(super) fn forge_resources(&mut self, palette: Palette, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    pub(super) fn forge_resources(&mut self, palette: Palette, _window: &mut Window, cx: &mut Context<Self>) -> Div {
         if self.forge_resources.guard.is_none() {
             let guard = install_key_guard(self.forge_resources.dlg.clone(), cx);
             self.forge_resources.guard = Some(guard);
@@ -598,12 +570,15 @@ impl ShellView {
                     .items_center()
                     .gap(px(sizes::GAP_X))
                     .child(name_text(palette, format!("{}:", disk.letter)))
-                    .child(Progress::at(
-                        palette,
-                        ElementId::named_usize("shell-resources-disk", n),
-                        format!("{}:", disk.letter),
-                        Some(fraction),
-                    ).width(260.0))
+                    .child(
+                        Progress::at(
+                            palette,
+                            ElementId::named_usize("shell-resources-disk", n),
+                            format!("{}:", disk.letter),
+                            Some(fraction),
+                        )
+                        .width(260.0),
+                    )
                     .child(Note::decorative(
                         palette,
                         format!(
@@ -730,17 +705,13 @@ impl ShellView {
         // Минуты Actions закрытых репозиториев за месяц — оценка по
         // длительности прогонов, как egui. Спрашиваются явным действием
         // рабочего профиля в фоне; бюджет правится ползунком.
-        page = page.child(SectionLabel::new(
-            palette,
-            "shell-resources-minutes",
-            t("Минуты GitHub Actions в этом месяце"),
-        ));
+        page =
+            page.child(SectionLabel::new(palette, "shell-resources-minutes", t("Минуты GitHub Actions в этом месяце")));
         let quota = self.config.actions_quota;
         let minutes_rows = self.forge_resources.minutes.clone();
         let minutes_busy = self.forge_resources.minutes_busy;
         let minutes_done = self.forge_resources.minutes_done;
-        let total: f64 =
-            minutes_rows.iter().filter_map(|(_, row)| row.as_ref().ok()).map(|u| u.minutes).sum();
+        let total: f64 = minutes_rows.iter().filter_map(|(_, row)| row.as_ref().ok()).map(|u| u.minutes).sum();
         let fetch_focus = self.resources_focus(cx, "minutes-fetch");
         let mut ask_row = div().flex().flex_row().items_center().gap(px(sizes::GAP_X)).child(
             Button::secondary(palette, "shell-resources-minutes-ask", t("Спросить минуты Actions"))
@@ -762,12 +733,15 @@ impl ShellView {
                     .flex_row()
                     .items_center()
                     .gap(px(sizes::GAP_X))
-                    .child(Progress::new(
-                        palette,
-                        "shell-resources-minutes-progress",
-                        t("Минуты GitHub Actions в этом месяце"),
-                        Some(fraction),
-                    ).width(260.0))
+                    .child(
+                        Progress::new(
+                            palette,
+                            "shell-resources-minutes-progress",
+                            t("Минуты GitHub Actions в этом месяце"),
+                            Some(fraction),
+                        )
+                        .width(260.0),
+                    )
                     .child(Note::decorative(palette, format!("≈ {total:.0} {} {quota}", t("мин из")))),
             );
         }

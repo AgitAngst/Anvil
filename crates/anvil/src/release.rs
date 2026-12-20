@@ -5,11 +5,8 @@
 
 use std::path::PathBuf;
 
-pub use anvil_core::release::Version;
 pub use anvil_core::release::{
-    Bump, FileEdit, FileSnapshot, GitState, Mode, PlanInput, RunOutcome, Step, base, build_steps, bump, draft_notes,
-    git_state, github_repo, has_release_workflow, last_tag, mode_of, package, packaged_files, plan_edits,
-    plan_is_stale, publish_with_token, run_steps, snapshot_plan, tag_exists,
+    Bump, FileEdit, base, bump, draft_notes, has_release_workflow, package, plan_edits, publish_with_token, tag_exists,
 };
 
 /// Создать GitHub Release и залить файлы. Возвращает адрес страницы выпуска.

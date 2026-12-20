@@ -48,11 +48,7 @@ impl State {
     /// Сводка для карточки: настоящая — из файла amber-admin (рабочий и
     /// read-only режимы), в демо — вымышленная, файл на диске не трогается.
     fn summary(&mut self, real: bool) -> Option<Result<Summary, String>> {
-        if real {
-            self.watch.get().cloned()
-        } else {
-            Some(Ok(demo_summary(anvil_core::i18n::now())))
-        }
+        if real { self.watch.get().cloned() } else { Some(Ok(demo_summary(anvil_core::i18n::now()))) }
     }
 
     /// Ручка фокуса кнопки открытия: одна на всё время жизни карточки.
@@ -88,19 +84,13 @@ fn demo_summary(now: i64) -> Summary {
 /// Подходит ли вход проекта карточке: Rust-проект, у которого cargo видит
 /// бинарник amber-admin (как `has_admin` в egui по `meta().bins`).
 fn project_has_admin(input: &ProjectInput) -> bool {
-    input.kind == Kind::Rust
-        && input
-            .bins
-            .as_ref()
-            .is_some_and(|bins| bins.iter().any(|bin| bin.name == amber::ADMIN))
+    input.kind == Kind::Rust && input.bins.as_ref().is_some_and(|bins| bins.iter().any(|bin| bin.name == amber::ADMIN))
 }
 
 /// Вход выбранного проекта, если карточка ему подходит; иначе `None` —
 /// вызывающий показывает пустой кадр, как egui на проектах без amber-admin.
 fn suitable<'a>(inputs: &'a [ProjectInput], project: &Path) -> Option<&'a ProjectInput> {
-    inputs
-        .iter()
-        .find(|input| anvil_core::source::same_dir(&input.path, project) && project_has_admin(input))
+    inputs.iter().find(|input| anvil_core::source::same_dir(&input.path, project) && project_has_admin(input))
 }
 
 /// Тон точки и слова состояния сервера — как `health` в egui, но поверх общей
@@ -153,13 +143,8 @@ fn card_data(summary: Option<Result<Summary, String>>) -> CardData {
 fn server_row(palette: Palette, server: &Server) -> Div {
     let (tone, state) = health(&server.health);
     let body = anvil_gpui::typography::BODY;
-    let mut row = div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(sizes::GAP_X))
-        .child(Dot::decorative(palette, tone))
-        .child(
+    let mut row =
+        div().flex().flex_row().items_center().gap(px(sizes::GAP_X)).child(Dot::decorative(palette, tone)).child(
             div()
                 .font(body.font())
                 .text_size(body.size_px())
@@ -189,8 +174,7 @@ impl ShellView {
         let editable = self.can_edit();
         // Настоящий файл читаем только вне демо: демо живёт в памяти и не
         // должно видеть настоящие серверы машины (как снимок Пульта).
-        let real = self.working.is_some() || self.config_path.is_some();
-        let data = card_data(self.forge_special.summary(real));
+        let data = card_data(if editable || self.demo_mode() { self.forge_special.summary(editable) } else { None });
         let checked = match &data {
             CardData::Ready(summary) => {
                 Some(format!("{} {}", t("проверено"), anvil_core::i18n::ago(summary.checked_at)))
@@ -226,14 +210,11 @@ impl ShellView {
                 }
             }
         }
-        if !real {
+        if self.demo_mode() {
             body = body.child(Note::decorative(palette, t("Демо: сводка вымышлена, серверы не проверяются")));
         }
         if !editable {
-            body = body.child(Note::decorative(
-                palette,
-                t("данные только для чтения: запуск и сохранение отключены"),
-            ));
+            body = body.child(Note::decorative(palette, t("данные только для чтения: запуск и сохранение отключены")));
         }
 
         let mut actions = div().flex().flex_row().items_center().gap(px(sizes::GAP_X));
@@ -384,8 +365,9 @@ fn amber_build_and_start(mut job: AmberBuild) -> Result<u32, String> {
     let failed = |detail: String| format!("{}: {name}: {detail}", t("Сборка не удалась"));
 
     let meta = anvil_core::meta::meta_locked(&job.project).ok();
-    let package =
-        meta.as_ref().and_then(|meta| meta.bins.iter().find(|bin| bin.name == amber::ADMIN).map(|bin| bin.package.clone()));
+    let package = meta
+        .as_ref()
+        .and_then(|meta| meta.bins.iter().find(|bin| bin.name == amber::ADMIN).map(|bin| bin.package.clone()));
     let workspace = meta.as_ref().is_some_and(|meta| meta.packages > 1);
     let target = match meta.as_ref().filter(|meta| !meta.target_dir.as_os_str().is_empty()) {
         Some(meta) => meta.target_dir.clone(),
@@ -417,7 +399,8 @@ fn amber_build_and_start(mut job: AmberBuild) -> Result<u32, String> {
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let line = stderr.lines().rev().find(|line| !line.trim().is_empty()).map(str::trim).unwrap_or_default();
-        let line = if line.chars().count() > 200 { line.chars().take(200).collect::<String>() } else { line.to_owned() };
+        let line =
+            if line.chars().count() > 200 { line.chars().take(200).collect::<String>() } else { line.to_owned() };
         return Err(failed(line));
     }
     if !exe.is_file() {
@@ -428,13 +411,8 @@ fn amber_build_and_start(mut job: AmberBuild) -> Result<u32, String> {
     if let Some(head) = amber_git_short(&job.project) {
         job.tag.source = format!("сборка {head}");
     }
-    let spec = runs::Launch {
-        exe,
-        args: Vec::new(),
-        dir: job.project.clone(),
-        env: Vec::new(),
-        tag: Some(job.tag.clone()),
-    };
+    let spec =
+        runs::Launch { exe, args: Vec::new(), dir: job.project.clone(), env: Vec::new(), tag: Some(job.tag.clone()) };
     runs::start(&spec).map_err(|error| format!("{name}: {error}"))
 }
 

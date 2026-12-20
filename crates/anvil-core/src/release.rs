@@ -236,11 +236,6 @@ pub fn packaged_files(out: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// Адрес API GitHub. Переменная `ANVIL_GITHUB_API` — только для проверок на подставном сервере.
-fn api() -> String {
-    std::env::var("ANVIL_GITHUB_API").unwrap_or_else(|_| "https://api.github.com".into())
-}
-
 /// Создать GitHub Release и залить файлы по токену вызывающего (оболочка сама
 /// находит токен — `find_token` ядра; секрет в журнал не попадает).
 /// Возвращает адрес страницы выпуска.
@@ -258,6 +253,7 @@ pub fn publish_with_token(
         upload_url: String,
     }
     let http = reqwest::blocking::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .user_agent(concat!("anvil/", env!("CARGO_PKG_VERSION")))
         .timeout(std::time::Duration::from_secs(300))
         .build()
@@ -266,7 +262,7 @@ pub fn publish_with_token(
         "tag_name": tag, "name": tag, "body": notes, "prerelease": prerelease, "draft": false,
     });
     let response = http
-        .post(format!("{}/repos/{repo}/releases", api()))
+        .post(format!("https://api.github.com/repos/{repo}/releases"))
         .bearer_auth(token)
         .header("Accept", "application/vnd.github+json")
         .json(&body)
@@ -274,18 +270,22 @@ pub fn publish_with_token(
         .map_err(|e| e.without_url().to_string())?;
     if !response.status().is_success() {
         let status = response.status().as_u16();
-        let text = response.text().unwrap_or_default();
-        return Err(format!("create release: HTTP {status} {}", text.chars().take(200).collect::<String>()));
+        return Err(format!("create release: HTTP {status}"));
     }
     let created: Created = response.json().map_err(|e| e.without_url().to_string())?;
     // `upload_url` — шаблон `…/assets{?name,label}`.
     let upload = created.upload_url.split('{').next().unwrap_or(&created.upload_url).to_owned();
+    if !upload.starts_with("https://uploads.github.com/repos/") {
+        return Err("unexpected release upload host".into());
+    }
     for file in files {
         let name = file.file_name().ok_or("no file name")?.to_string_lossy().into_owned();
         let kind = if name.ends_with(".zip") { "application/zip" } else { "text/plain" };
         let data = std::fs::read(file).map_err(|e| e.to_string())?;
+        let mut url = reqwest::Url::parse(&upload).map_err(|_| "invalid release upload URL")?;
+        url.query_pairs_mut().append_pair("name", &name);
         let response = http
-            .post(format!("{upload}?name={name}"))
+            .post(url)
             .bearer_auth(token)
             .header("Content-Type", kind)
             .body(data)
@@ -372,6 +372,7 @@ pub fn github_repo(url: &str) -> Option<String> {
 /// Состояние git-репозитория для проверок мастера (только чтение).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitState {
+    pub head: String,
     pub changes: usize,
     pub branch: Option<String>,
     pub upstream: bool,
@@ -384,6 +385,7 @@ pub struct GitState {
 pub fn git_state(dir: &Path) -> Option<GitState> {
     let status = output("git", dir, &["status", "--porcelain", "--branch"]).ok()?;
     let mut state = GitState {
+        head: output("git", dir, &["rev-parse", "--verify", "HEAD"]).ok()?.trim().to_owned(),
         changes: 0,
         branch: None,
         upstream: false,
@@ -395,6 +397,9 @@ pub fn git_state(dir: &Path) -> Option<GitState> {
         if let Some(header) = line.strip_prefix("## ") {
             // `## main...origin/main [ahead 1, behind 2]`, `## No commits yet on main`.
             let head = header.split(" [").next().unwrap_or(header);
+            if head.starts_with("HEAD (") {
+                return None;
+            }
             state.branch = head.split("...").next().map(str::trim).filter(|b| !b.is_empty()).map(str::to_owned);
             if head.contains("...") {
                 state.upstream = true;

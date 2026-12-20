@@ -125,14 +125,7 @@ fn demo_snapshot(now: i64, empty: bool) -> Snapshot {
                 updated: (now - 60) as f64,
                 stages: vec![
                     stage("Подготовка", "Preparation", 10.0, StageState::Done, Some((now - 3600) as f64), None),
-                    stage(
-                        "Сборка",
-                        "Build",
-                        30.0,
-                        StageState::Running,
-                        Some((now - 900) as f64),
-                        Some("в работе"),
-                    ),
+                    stage("Сборка", "Build", 30.0, StageState::Running, Some((now - 900) as f64), Some("в работе")),
                     stage("Проверка", "Check", 20.0, StageState::Pending, None, None),
                     stage("Публикация", "Publish", 50.0, StageState::Skipped, None, None),
                 ],
@@ -201,7 +194,7 @@ impl ShellView {
                     if this.route == super::Route::ForgeWork && this.can_edit() {
                         this.forge_work.task = Some(cx.spawn(async move |view, cx| {
                             cx.background_executor().timer(std::time::Duration::from_secs(5)).await;
-                            let _ = view.update(cx, |view,cx| {
+                            let _ = view.update(cx, |view, cx| {
                                 if view.route == super::Route::ForgeWork {
                                     view.forge_work_refresh(cx);
                                 } else {
@@ -260,10 +253,8 @@ impl ShellView {
             header = header.child(Spinner::at(palette, ElementId::from("shell-forge-work-spinner"), t("Читаю…")));
         }
         if let Some(read) = read_at {
-            header = header.child(Note::decorative(
-                palette,
-                format!("{} {}", t("Прочитано"), anvil_core::i18n::ago(read)),
-            ));
+            header =
+                header.child(Note::decorative(palette, format!("{} {}", t("Прочитано"), anvil_core::i18n::ago(read))));
         }
         header = header.child(
             IconButton::at(palette, ElementId::from("shell-forge-work-refresh"), Icon::Refresh, t("Перечитать"))
@@ -332,17 +323,20 @@ impl ShellView {
             }
             (_, Some(snapshot)) => {
                 if unavailable {
-                    body = body.child(Note::decorative(
-                        palette,
-                        t("Папка .claude не найдена: нет USERPROFILE/HOME."),
-                    ));
+                    body = body.child(Note::decorative(palette, t("Папка .claude не найдена: нет USERPROFILE/HOME.")));
                 }
                 let plans = anvil_core::work::visible_plans(&snapshot, now);
                 body = body.child(SectionLabel::decorative(palette, t("Задачи")));
                 if plans.is_empty() {
                     body = body.child(
-                        EmptyState::new(palette, "shell-forge-work-empty", t("Планов нет"), Icon::Clock, t("Планов нет"))
-                            .text(t("Долгая задача с планом появится здесь, пока идёт, и ещё сутки после конца.")),
+                        EmptyState::new(
+                            palette,
+                            "shell-forge-work-empty",
+                            t("Планов нет"),
+                            Icon::Clock,
+                            t("Планов нет"),
+                        )
+                        .text(t("Долгая задача с планом появится здесь, пока идёт, и ещё сутки после конца.")),
                     );
                 }
                 for (index, plan) in plans.iter().enumerate() {
@@ -385,17 +379,12 @@ fn plan_card(palette: Palette, index: usize, plan: &Plan, now: f64, english: boo
         .flex_row()
         .items_center()
         .gap(px(sizes::GAP_X))
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .child(Progress::at(
-                    palette,
-                    ElementId::named_usize("shell-forge-work-progress", index),
-                    title.clone(),
-                    Some(fraction),
-                )),
-        )
+        .child(div().flex_1().min_w(px(0.0)).child(Progress::at(
+            palette,
+            ElementId::named_usize("shell-forge-work-progress", index),
+            title.clone(),
+            Some(fraction),
+        )))
         .child(Note::decorative(palette, format!("{:.0} %", fraction * 100.0)));
     if !plan.finished {
         let left = plan.remaining_minutes(now);
@@ -425,9 +414,7 @@ fn plan_card(palette: Palette, index: usize, plan: &Plan, now: f64, english: boo
         card = card.child(row);
         if let Some(note) = &stage.note {
             card = card.child(
-                div()
-                    .pl(px(18.0))
-                    .child(Mono::decorative(palette, note.clone()).color(palette.weak).truncate(true)),
+                div().pl(px(18.0)).child(Mono::decorative(palette, note.clone()).color(palette.weak).truncate(true)),
             );
         }
     }
@@ -490,20 +477,20 @@ mod tests {
     #[test]
     fn unavailable_answer_keeps_previous_snapshot() {
         let mut state = State::default();
-        let gen = state.begin().unwrap();
-        assert!(state.apply_ok(gen, demo_snapshot(100, false)));
-        let gen = state.begin().unwrap();
-        assert!(state.apply_unavailable(gen));
+        let generation = state.begin().unwrap();
+        assert!(state.apply_ok(generation, demo_snapshot(100, false)));
+        let generation = state.begin().unwrap();
+        assert!(state.apply_unavailable(generation));
         assert!(state.unavailable && !state.busy);
         assert_eq!(state.snapshot.as_ref().map(|s| s.plans.len()), Some(2), "прежний снимок остался на экране");
-        assert!(!state.apply_unavailable(gen + 1));
+        assert!(!state.apply_unavailable(generation + 1));
     }
 
     #[test]
     fn demo_snapshots_filled_and_empty() {
         let filled = demo_snapshot(100_000, false);
         assert_eq!(filled.plans.len(), 2);
-        assert!(!filled.plans[0].finished && filled.plans[0].failed() == false);
+        assert!(!filled.plans[0].finished && !filled.plans[0].failed());
         assert!(filled.plans[1].finished && filled.plans[1].failed());
         assert!(filled.sessions[0].active && filled.sessions[0].modified == 100_000 - 30);
         assert!(filled.sessions[1].title.is_empty());

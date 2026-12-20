@@ -6,10 +6,10 @@
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 
-use anvil_core::sources::LocalRepo;
 use crate::config::Config;
 use crate::github::{AccountRepo, Repo};
 use crate::worker::Project;
+use anvil_core::sources::LocalRepo;
 
 // Общая логика ядра — одним путём `crate::sources::…`, как раньше.
 pub use anvil_core::sources::{clone_blocking, clone_root, is_private, parse_address, safe_name, slugs};

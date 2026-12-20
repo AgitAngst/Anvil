@@ -174,7 +174,8 @@ mod tests {
 
     #[test]
     fn parse_tolerates_bom_and_missing_optional_fields() {
-        let summary = parse("\u{feff}{\"checked_at\": 7, \"servers\": [{\"name\": \"x\", \"health\": \"bare\"}]}").unwrap();
+        let summary =
+            parse("\u{feff}{\"checked_at\": 7, \"servers\": [{\"name\": \"x\", \"health\": \"bare\"}]}").unwrap();
         assert_eq!(summary.checked_at, 7);
         assert_eq!(summary.servers[0].version, None);
         assert_eq!(summary.servers[0].members, None);
