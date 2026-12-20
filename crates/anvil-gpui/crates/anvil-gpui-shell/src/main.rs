@@ -505,24 +505,14 @@ fn parse_cli(args: &[String]) -> Cli {
     cli
 }
 
-/// Реальный конфиг с диска: одно чтение явного файла и общий парсинг/миграция
-/// ядра из уже прочитанного текста (`config::parse` — вторая половина `load`
-/// без второго чтения: файл не может исчезнуть между чтениями и увести
-/// в угадывание корней). Файл не пишется никогда. Явный режим сильнее общих
-/// defaults (P1): отсутствующий — пустые roots без ошибки; нечитаемый/битый —
-/// пустые roots плюс текст ошибки. `guess_root` здесь не используется никогда.
+/// Реальный конфиг с диска — общий read-only путь ядра (`load_readonly`, 3.2):
+/// одно чтение явного файла, парсинг/миграция в ядре, угадывания корней нет
+/// никогда, запись запрещена всегда (миграция только в памяти). Файл не пишется.
+/// Явный режим сильнее общих defaults (P1): отсутствующий — пустые roots без
+/// ошибки; нечитаемый/битый — пустые roots плюс текст ошибки.
 fn load_real_config(path: &Path) -> (Config, Option<String>) {
-    match std::fs::read_to_string(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Config::default(), None),
-        Err(e) => (Config::default(), Some(e.to_string())),
-        Ok(text) => {
-            let (mut config, error, _migrated) = anvil_core::config::parse(&text);
-            if error.is_some() {
-                config.roots.clear();
-            }
-            (config, error)
-        }
-    }
+    let loaded = anvil_core::config::load_readonly(path);
+    (loaded.config, loaded.error)
 }
 
 const SECTIONS: usize = Section::ALL.len();

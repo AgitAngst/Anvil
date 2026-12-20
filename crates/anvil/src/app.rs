@@ -295,6 +295,9 @@ pub struct App {
     pub hotkey_capture: bool,
     /// В `config` есть незаписанное на диск (псевдоним пишется, когда поле отпустили): `flush`.
     pub config_dirty: bool,
+    /// Как был загружен файл настроек: ошибка чтения/разбора запрещает запись
+    /// поверх него в `save` (включая первое закрытие в трей) — см. `config::Loaded`.
+    pub config_loaded: config::Loaded,
     /// Вкладка настроек.
     pub settings_tab: usize,
     /// Запуск с `--tray`: первые кадры eframe сам показывает окно — прятать снова.
@@ -333,7 +336,12 @@ impl App {
     /// `tray_start` — автозапуск с `--tray` (и не перезапуск после обновления): окно сразу в трее.
     pub fn new(cc: &eframe::CreationContext, tray_start: bool) -> Self {
         let config_path = config::path();
-        let (config, config_error, migrated) = config::load(&config_path);
+        // Общий безопасный путь ядра: при ошибке чтения/разбора `config_loaded`
+        // запрещает запись, поэтому битый файл не затрется первым сохранением.
+        let loaded = config::load_working(&config_path);
+        let config = loaded.config.clone();
+        let config_error = loaded.error.clone();
+        let migrated = loaded.migrated;
         anvil_ui::install(&cc.egui_ctx, ACCENT, crate::adapter::theme_ui(config.common.theme));
         crate::adapter::apply_common(&cc.egui_ctx, &config.common);
         i18n::set(&cc.egui_ctx, crate::adapter::lang_ui(config.common.language));
@@ -495,6 +503,7 @@ impl App {
             hotkey_seen: crate::hotkey::State::Pending,
             hotkey_capture: false,
             config_dirty: false,
+            config_loaded: loaded,
             settings_tab: 0,
             hide_again: 0,
             clicks,
@@ -1060,7 +1069,8 @@ impl App {
 
     pub fn save(&mut self) {
         self.config_dirty = false;
-        if let Err(e) = config::save(&self.config_path, &self.config) {
+        // Защищённая запись: файл, не прочитанный при загрузке, не перезаписывается.
+        if let Err(e) = config::save_guarded(&self.config_path, &self.config, &self.config_loaded) {
             self.toasts.push(format!("{}: {e}", t("Настройки не сохранены")), Tone::Danger);
         }
     }
