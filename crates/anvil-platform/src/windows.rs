@@ -268,6 +268,45 @@ pub(super) fn activate_window(pid: u32) -> bool {
     }
 }
 
+/// Спрятать окно по `HWND`: уходит с экрана, задача/фон не останавливаются.
+/// Успех — окно после вызова действительно не видно: `ShowWindow` возвращает
+/// прежнюю видимость, поэтому одного его `!= 0` мало (уже спрятанное — не отказ).
+pub(super) fn hide_window(hwnd: isize) -> bool {
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IsWindow, IsWindowVisible, SW_HIDE, ShowWindow};
+    if hwnd == 0 {
+        return false;
+    }
+    // SAFETY: `hwnd` — обработчик от вызывающей стороны (свой HWND окна);
+    // живой ли он на самом деле, проверяет `IsWindow` до любого изменения.
+    unsafe {
+        let hwnd = hwnd as HWND;
+        IsWindow(hwnd) != 0 && {
+            ShowWindow(hwnd, SW_HIDE);
+            IsWindowVisible(hwnd) == 0
+        }
+    }
+}
+
+/// Показать окно по `HWND`; свёрнутое (iconic) сначала разворачивается.
+pub(super) fn show_window(hwnd: isize) -> bool {
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        IsIconic, IsWindow, IsWindowVisible, SW_RESTORE, SW_SHOW, ShowWindow,
+    };
+    if hwnd == 0 {
+        return false;
+    }
+    // SAFETY: как в `hide_window` — `IsWindow` отсекает мёртвые обработчики.
+    unsafe {
+        let hwnd = hwnd as HWND;
+        IsWindow(hwnd) != 0 && {
+            ShowWindow(hwnd, if IsIconic(hwnd) != 0 { SW_RESTORE } else { SW_SHOW });
+            IsWindowVisible(hwnd) != 0
+        }
+    }
+}
+
 /// Команда без мелькающего окна консоли и ожидания ввода: запускается отдельно и не ждётся.
 fn command(program: &str, dir: &std::path::Path) -> std::process::Command {
     use std::os::windows::process::CommandExt;
@@ -366,6 +405,16 @@ mod tests {
     use crate::InstanceClaim;
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn zero_and_dead_window_handles_are_refused() {
+        // Нулевой обработчик — отказ без Win32-вызова; случайный указатель — отказ
+        // после `IsWindow`, окно процесса тест не трогает.
+        assert!(!hide_window(0));
+        assert!(!show_window(0));
+        assert!(!hide_window(1));
+        assert!(!show_window(1));
+    }
 
     const HOLDER_CONFIG: &str = "ANVIL_PLATFORM_TEST_HOLDER_CONFIG";
     const HOLDER_READY: &str = "ANVIL_PLATFORM_TEST_HOLDER_READY";

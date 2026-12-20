@@ -47,6 +47,14 @@ pub(super) fn activate_window(_pid: u32) -> bool {
     false
 }
 
+pub(super) fn hide_window(_hwnd: isize) -> bool {
+    false
+}
+
+pub(super) fn show_window(_hwnd: isize) -> bool {
+    false
+}
+
 /// Команда без ожидания ввода: по окончании не ждём, программа живёт отдельно.
 /// Под Windows эти функции не нужны (там свой бэкенд) — только не-Windows и тесты заглушек.
 #[cfg(not(windows))]
@@ -130,5 +138,9 @@ mod tests {
         assert!(!called.load(Ordering::Relaxed));
         assert!(!activate_window(0));
         assert!(!activate_window(std::process::id()));
+        assert!(!hide_window(0));
+        assert!(!show_window(0));
+        assert!(!hide_window(1));
+        assert!(!show_window(1));
     }
 }
