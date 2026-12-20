@@ -114,11 +114,11 @@ fn server_chip(ui: &mut Ui, server: &Server) {
 }
 
 pub fn health(code: &str) -> (Tone, &'static str) {
-    match code {
-        "up" => (Tone::Success, t("работает")),
-        "down" => (Tone::Danger, t("служба остановлена")),
-        "unreachable" => (Tone::Danger, t("недоступен")),
-        "bare" => (Tone::Neutral, t("Amber не стоит")),
-        _ => (Tone::Neutral, t("не проверен")),
+    match amber::Health::classify(code) {
+        amber::Health::Up => (Tone::Success, t("работает")),
+        amber::Health::Down => (Tone::Danger, t("служба остановлена")),
+        amber::Health::Unreachable => (Tone::Danger, t("недоступен")),
+        amber::Health::Bare => (Tone::Neutral, t("Amber не стоит")),
+        amber::Health::Unknown => (Tone::Neutral, t("не проверен")),
     }
 }
