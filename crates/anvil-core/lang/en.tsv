@@ -1010,7 +1010,9 @@ Anvil — оболочка GPUI	Anvil — GPUI shell
 выбран	selected
 У предметов только обычный профиль.	Items only have the default profile.
 Настройки сейчас нельзя менять: оболочка работает без сохранения (демо или файл настроек недоступен для записи).	Settings cannot be changed right now: the shell runs without saving (demo mode, or the settings file is not writable).
-Автозапуск оболочка GPUI пока не подключает: запись в реестре не читается и не пишется.	The GPUI shell does not wire up autostart yet: the registry entry is neither read nor written.
+Автозапуск не изменён	Autostart was not changed
+Автозапуск поддерживается только в Windows	Autostart is only supported on Windows
+Автозапуск включается только в стандартном профиле настроек (не с --working).	Autostart can only be turned on with the standard settings profile (not --working).
 Открытие папок оболочка GPUI пока не выполняет.	The GPUI shell does not open folders yet.
 Редактор Godot	Godot editor
 Запуск проекта Godot	Running a Godot project

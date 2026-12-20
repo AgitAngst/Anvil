@@ -7,15 +7,18 @@
 //! (`refresh_deck`). Тема и язык здесь дублируют шапку окна (там они тоже
 //! живут и сохраняются через `set_theme`/`set_lang` самого вида).
 //!
-//! Системные функции, которых у GPUI-оболочки ещё нет (автозапуск,
-//! открытие папок, файл слов), показаны
+//! Системные функции, которых у GPUI-оболочки ещё нет (открытие папок,
+//! файл слов), показаны
 //! отключёнными со строкой-пояснением рядом: недоступное честно подписано,
 //! а не притворяется рабочим. Трей, глобальное сочетание и уведомления
 //! подключены в этапе 9: переключатель трея зависит от
 //! `desktop_tray_ready()`, поле сочетания с записью и состоянием
 //! регистрации живёт в `desktop_settings.rs`, флаги уведомлений пишутся
-//! в конфиг и читаются модулем уведомлений. Автозапуск по-прежнему
-//! отключён. Когда `can_edit()` ложен (демо без `--config`, файл недоступен
+//! в конфиг и читаются модулем уведомлений. Автозапуск (11.1) включается
+//! только при `can_edit()` и рабочем файле, совпадающем со стандартным
+//! `anvil_core::config::path()`; запись всегда «текущий exe --tray», без
+//! пользовательского `--working`. Когда `can_edit()` ложен (демо без
+//! `--config`, файл недоступен
 //! для записи), все сохраняющие элементы отключены и экран это говорит
 //! заметкой сверху, а не молча игнорирует нажатия.
 
@@ -83,6 +86,91 @@ fn enable_kind_of(config: &mut Config, dir: &Path) {
     {
         config.kinds.push(kind.to_owned());
     }
+}
+
+/// Имя записи автозапуска текущего пользователя — как у egui (`autostart.rs`).
+const AUTOSTART_NAME: &str = "Anvil";
+/// Единственный флаг записи автозапуска: запуск сразу в трей, без `--working`.
+const AUTOSTART_FLAG: &str = "--tray";
+
+/// Автозапуск: чтение состояния и запись. Настоящее хранилище — реестр
+/// Windows через `anvil_platform::Autostart`; подменяется в тестах.
+trait AutostartStore {
+    fn enabled(&self) -> Option<bool>;
+    fn set(&self, on: bool) -> Result<(), String>;
+}
+
+/// Настоящий автозапуск: запись «текущий exe --tray» (в штатной сборке exe —
+/// `anvil.exe`), имя и флаг задаёт приложение, не конфигурация пользователя.
+struct SystemAutostart;
+
+impl AutostartStore for SystemAutostart {
+    fn enabled(&self) -> Option<bool> {
+        anvil_platform::Autostart::new(AUTOSTART_NAME, AUTOSTART_FLAG).enabled()
+    }
+
+    fn set(&self, on: bool) -> Result<(), String> {
+        anvil_platform::Autostart::new(AUTOSTART_NAME, AUTOSTART_FLAG).set(on)
+    }
+}
+
+/// Ключ сравнения пути профиля: абсолютный, свёрнуты `.`/`..`, слеши едины,
+/// регистр и префикс `\\?\` не различают пути одного файла.
+fn autostart_profile_key(path: &Path) -> String {
+    let text = path.to_string_lossy().replace('\\', "/");
+    let text = if let Some(rest) = text.strip_prefix("//?/UNC/") {
+        format!("//{rest}")
+    } else if let Some(rest) = text.strip_prefix("//?/") {
+        rest.to_owned()
+    } else {
+        text
+    };
+    let absolute = PathBuf::from(&text);
+    let absolute = if absolute.is_absolute() {
+        absolute
+    } else {
+        std::env::current_dir().unwrap_or_default().join(absolute)
+    };
+    let mut normalized = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                normalized.pop();
+            }
+            component => normalized.push(component.as_os_str()),
+        }
+    }
+    normalized.to_string_lossy().replace('\\', "/").to_lowercase()
+}
+
+/// Рабочий файл — именно стандартный (`anvil_core::config::path()`), а не
+/// пользовательский `--working`: запись автозапуска не содержит пути профиля,
+/// поэтому с чужим файлом переключатель врал бы о том, что запустится.
+fn autostart_standard_profile(working: Option<&Path>, standard: &Path) -> bool {
+    working.is_some_and(|path| autostart_profile_key(path) == autostart_profile_key(standard))
+}
+
+/// Состояние автозапуска из кэша вида; реестр читается один раз при первом
+/// показе секции, а не каждый кадр. `None` у платформы — не поддерживается.
+fn autostart_cached_state(cached: &mut Option<bool>, store: &dyn AutostartStore) -> bool {
+    if cached.is_none() {
+        *cached = Some(store.enabled().unwrap_or(false));
+    }
+    cached.unwrap_or(false)
+}
+
+/// Включить/выключить автозапуск: только с правом записи и стандартным
+/// профилем; при отказе хранилище не трогается вовсе.
+fn autostart_set(store: &dyn AutostartStore, can_edit: bool, standard_profile: bool, on: bool) -> Result<bool, String> {
+    if !can_edit {
+        return Err("settings are read-only".to_owned());
+    }
+    if !standard_profile {
+        return Err("autostart requires the standard profile".to_owned());
+    }
+    store.set(on).map_err(|_| "autostart update failed".to_owned())?;
+    Ok(on)
 }
 
 impl ShellView {
@@ -662,6 +750,17 @@ impl ShellView {
 
     // ─── Запуск: быстрый запуск, окно и трей, запуски и журналы ───
 
+    /// Переключить автозапуск (11.1): запись — только при `can_edit()` и
+    /// рабочем файле, совпадающем со стандартным `config::path()`; кэш
+    /// состояния обновляется лишь после успешной записи, отказ — тост.
+    fn settings_set_autostart(&mut self, on: bool, cx: &mut Context<Self>) {
+        let standard = autostart_standard_profile(self.working_path().as_deref(), &anvil_core::config::path());
+        match autostart_set(&SystemAutostart, self.can_edit(), standard, on) {
+            Ok(on) => self.settings_autostart = Some(on),
+            Err(_) => self.push_toast(t("Автозапуск не изменён").to_owned(), Tone::Danger, cx),
+        }
+    }
+
     fn settings_launch(&mut self, palette: Palette, cx: &mut Context<Self>) -> Div {
         let editable = self.can_edit();
         let mut body = div().flex().flex_col().gap(px(sizes::GAP_SECTIONS));
@@ -755,20 +854,36 @@ impl ShellView {
         } else if !tray_ready {
             body = body.child(Note::decorative(palette, t("Трея нет: значок не создался")));
         }
+        // Автозапуск (11.1): состояние — из кэша вида (реестр читается один
+        // раз, не каждый кадр); переключатель работает только на Windows,
+        // при `can_edit()` и стандартном профиле: запись всегда
+        // «текущий exe --tray», пользовательский `--working` в неё не попадает.
+        let standard_profile =
+            autostart_standard_profile(self.working_path().as_deref(), &anvil_core::config::path());
+        let autostart_on = autostart_cached_state(&mut self.settings_autostart, &SystemAutostart);
         body = body.child(self.settings_switch(
             palette,
             "shell-settings-autostart",
             "Запускать Anvil при входе в Windows, сразу в трей",
-            false,
+            autostart_on,
             self.focus_autostart.clone(),
-            true,
+            !editable || !standard_profile || !cfg!(windows),
             cx,
-            |_this, _on, _cx| {},
+            |this, on, cx| this.settings_set_autostart(on, cx),
         ));
-        body = body.child(Note::decorative(
-            palette,
-            t("Автозапуск оболочка GPUI пока не подключает: запись в реестре не читается и не пишется."),
-        ));
+        if !cfg!(windows) {
+            body = body.child(Note::decorative(palette, t("Автозапуск поддерживается только в Windows")));
+        } else if self.working.is_some() && !standard_profile {
+            body = body.child(Note::decorative(
+                palette,
+                t("Автозапуск включается только в стандартном профиле настроек (не с --working)."),
+            ));
+        } else if editable && standard_profile {
+            body = body.child(Note::decorative(
+                palette,
+                t("Запись Anvil в «Автозагрузке» Windows (реестр, раздел Run) с этим exe."),
+            ));
+        }
         body = body.child(Note::decorative(
             palette,
             t("Выход из Anvil ничего не останавливает: запущенное продолжит работать."),
@@ -1327,5 +1442,121 @@ impl ShellView {
         ));
 
         body
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::{Cell, RefCell};
+
+    /// Подмена автозапуска в памяти: реестр тесты не трогают.
+    struct Stub {
+        stored: Option<bool>,
+        reads: Cell<usize>,
+        writes: RefCell<Vec<bool>>,
+        fail: Cell<bool>,
+    }
+
+    impl Stub {
+        fn new(stored: Option<bool>) -> Self {
+            Self { stored, reads: Cell::new(0), writes: RefCell::new(Vec::new()), fail: Cell::new(false) }
+        }
+    }
+
+    impl AutostartStore for Stub {
+        fn enabled(&self) -> Option<bool> {
+            self.reads.set(self.reads.get() + 1);
+            self.stored
+        }
+
+        fn set(&self, on: bool) -> Result<(), String> {
+            self.writes.borrow_mut().push(on);
+            if self.fail.get() {
+                return Err("registry: 5".to_owned());
+            }
+            Ok(())
+        }
+    }
+
+    fn standard() -> PathBuf {
+        PathBuf::from(r"C:\Users\me\AppData\Roaming\Anvil\anvil.toml")
+    }
+
+    #[test]
+    fn system_entry_is_the_standard_tray_launch() {
+        assert_eq!(AUTOSTART_NAME, "Anvil");
+        assert_eq!(AUTOSTART_FLAG, "--tray");
+    }
+
+    #[test]
+    fn standard_profile_matches_rewritten_spellings() {
+        let std_path = standard();
+        for spelling in [
+            r"C:\Users\me\AppData\Roaming\Anvil\anvil.toml",
+            r"c:\users\me\appdata\roaming\anvil\anvil.toml",
+            r"C:/Users/me/AppData/Roaming/Anvil/anvil.toml",
+            r"C:\Users\me\AppData\Roaming\Anvil\.\anvil.toml",
+            r"C:\Users\me\AppData\Roaming\Other\..\Anvil\anvil.toml",
+            r"\\?\C:\Users\me\AppData\Roaming\Anvil\anvil.toml",
+        ] {
+            assert!(autostart_standard_profile(Some(Path::new(spelling)), &std_path), "{spelling}");
+        }
+        // Относительный путь того же файла — от текущего каталога.
+        let relative = Path::new("anvil.toml");
+        let from_cwd = std::env::current_dir().unwrap().join("anvil.toml");
+        assert!(autostart_standard_profile(Some(relative), &from_cwd));
+    }
+
+    #[test]
+    fn custom_working_profile_is_not_the_standard_one() {
+        let std_path = standard();
+        assert!(!autostart_standard_profile(Some(Path::new(r"E:\demo\anvil.toml")), &std_path));
+        assert!(!autostart_standard_profile(
+            Some(Path::new(r"C:\Users\me\AppData\Roaming\Anvil\other.toml")),
+            &std_path
+        ));
+        assert!(!autostart_standard_profile(None, &std_path));
+    }
+
+    #[test]
+    fn toggle_writes_only_with_edit_right_and_standard_profile() {
+        let store = Stub::new(Some(false));
+        assert!(autostart_set(&store, true, true, true).expect("on"));
+        assert!(!autostart_set(&store, true, true, false).expect("off"));
+        assert_eq!(store.writes.borrow().as_slice(), [true, false]);
+
+        let refused_edit = autostart_set(&store, false, true, true).expect_err("no can_edit");
+        let refused_profile = autostart_set(&store, true, false, true).expect_err("custom --working");
+        assert!(!refused_edit.contains("registry") && !refused_profile.contains("registry"));
+        assert_eq!(store.writes.borrow().as_slice(), [true, false], "отказы хранилище не трогают");
+    }
+
+    #[test]
+    fn a_store_failure_is_an_error_and_writes_nothing_else() {
+        let store = Stub::new(None);
+        store.fail.set(true);
+        let err = autostart_set(&store, true, true, true).expect_err("store refuses");
+        assert_eq!(err, "autostart update failed");
+        assert_eq!(store.writes.borrow().as_slice(), [true], "попытка одна, состояния после неё не меняем");
+    }
+
+    #[test]
+    fn cached_state_reads_the_store_once_not_per_frame() {
+        let store = Stub::new(Some(true));
+        let mut cached = None;
+        assert!(autostart_cached_state(&mut cached, &store));
+        assert!(autostart_cached_state(&mut cached, &store));
+        assert!(autostart_cached_state(&mut cached, &store));
+        assert_eq!(store.reads.get(), 1, "реестр читается один раз, дальше — кэш");
+        assert_eq!(cached, Some(true));
+    }
+
+    #[test]
+    fn unsupported_platform_reads_as_off() {
+        let store = Stub::new(None);
+        let mut cached = None;
+        assert!(!autostart_cached_state(&mut cached, &store));
+        assert_eq!(cached, Some(false));
     }
 }
