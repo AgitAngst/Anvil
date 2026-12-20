@@ -1,11 +1,15 @@
 //! Правила и мастер выпуска GPUI (задача 7.4 OpenSpec `migrate-anvil-desktop`):
 //! страж правил (`anvil_core::guard`), проверки (guard, git, тесты, clippy),
 //! версия (подъём или своя), заметки, план и исполнение выпуска шагами ядра
-//! (`anvil_core::release::build_steps`/`run_steps`). Исполнение запускается
-//! после подтверждения и только в рабочем режиме (`can_edit()`); до этого
-//! момента ничего не меняется. Публикация GitHub Release здесь не выполняется:
-//! токен оболочка GPUI пока не подключает (режим Upload честно недоступен на
-//! шаге проверок), а шаг `Publish` ядра в этом случае не строится.
+//! (`anvil_core::release::build_steps`/`run_steps`, публикация — общий
+//! `publish_with_token` по токену `anvil_core::github::find_token`).
+//!
+//! Всё блокирующее (cargo metadata, git, поиск слов, план правок, проверки,
+//! исполнение) выполняется в фоне; результат привязан к пути проекта
+//! (`bound_path`) и при смене проекта сбрасывается, чтобы не показать чужое.
+//! В демо-режиме (`demo_mode()`) проект с диска не читается вовсе. Перед
+//! исполнением gate стража перепроверяется в фоне, а файлы плана сверяются
+//! со снимком на момент плана: изменились — отказ без правок.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -13,9 +17,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::rc::Rc;
 
-use anvil_core::guard::{Kind as GuardKind, Report, Severity};
+use anvil_core::config::Visibility;
+use anvil_core::guard::{Input as GuardInput, Kind as GuardKind, Report, Severity};
 use anvil_core::release::{
-    Bump, FileEdit, GitState, Mode, PlanInput, RunOutcome, Step, Version, build_steps, github_repo, mode_of, run_steps,
+    Bump, FileEdit, FileSnapshot, GitState, Mode, PlanInput, RunOutcome, Step, Version, build_steps, github_repo,
+    mode_of, plan_is_stale, publish_with_token, run_steps, snapshot_plan,
 };
 use anvil_gpui::a11y::tab_stop_handle;
 use anvil_gpui::choice::{Segmented, SegmentedOption};
@@ -70,8 +76,8 @@ fn gate(report: Option<&Report>, enabled: bool, block: bool) -> Gate {
     }
 }
 
-/// Можно ли нажать «Далее» на шаге: проверки — [`step0_ok`], версия — когда план
-/// правок есть и тег свободен, заметки — когда не пустые.
+/// Можно ли нажать «Далее» на шаге: версия — когда план правок есть и тег свободен,
+/// заметки — когда не пустые (шаг проверок считает [`step0_ok`]).
 fn can_next(step: usize, version_ok: bool, notes_ok: bool) -> bool {
     match step {
         1 => version_ok,
@@ -81,7 +87,7 @@ fn can_next(step: usize, version_ok: bool, notes_ok: bool) -> bool {
 }
 
 /// Чистая часть шага проверок: страж пропускает, рабочая копия чиста и ветка
-/// не отстала, тесты и clippy прошли, для загрузки есть токен (у GPUI его нет).
+/// не отстала, тесты и clippy прошли, для загрузки есть токен GitHub.
 fn step0_ok(
     gate: Gate,
     git_ok: bool,
@@ -131,6 +137,18 @@ fn publish_allowed(can_edit: bool, gate: Gate, ci: bool, any_bin: bool) -> bool 
     can_edit && gate != Gate::Blocked && (ci || any_bin)
 }
 
+/// Предпроверка перед любыми изменениями при исполнении: свежий gate стража
+/// и неизменность файлов с момента плана. Отказ — текст для журнала.
+fn preflight(fresh_gate: Gate, stale: bool) -> Result<(), String> {
+    if fresh_gate == Gate::Blocked {
+        return Err(t("Страж правил не пускает выпуск").into());
+    }
+    if stale {
+        return Err(t("Файлы изменились с момента плана: выпуск перепланирован заново").into());
+    }
+    Ok(())
+}
+
 /// Какая проверка cargo: тесты или clippy (шаг строит [`run_one_check`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CheckKind {
@@ -154,7 +172,7 @@ fn run_one_check<F: FnMut(&Step) -> Result<String, String>>(
 }
 
 /// Реальный исполнитель шага для фонового потока: запись файла, команда без
-/// окна консоли, упаковка ядром. Публикацию не выполняет (токена нет).
+/// окна консоли, упаковка ядром, публикация по токену ядра.
 fn shell_run_step(step: &Step) -> Result<String, String> {
     match step {
         Step::Write { path, text } => {
@@ -177,7 +195,12 @@ fn shell_run_step(step: &Step) -> Result<String, String> {
                 .collect::<Vec<_>>()
                 .join(", "))
         }
-        Step::Publish { .. } => Err(t("Публикация GitHub Release в GPUI пока недоступна: токен не подключён").into()),
+        Step::Publish { repo, tag, notes, prerelease, out } => {
+            let (token, _source) = anvil_core::github::find_token();
+            let token = token.ok_or_else(|| t("без токена GitHub выпуск не создать").to_owned())?;
+            let files = anvil_core::release::packaged_files(out);
+            publish_with_token(&token, repo, tag, notes, *prerelease, &files)
+        }
     }
 }
 
@@ -196,21 +219,76 @@ fn shell_run_capture(step: &Step) -> Result<String, String> {
     }
 }
 
+/// Результат фоновой загрузки проекта (cargo metadata, git, страж, токен).
+struct LoadOutcome {
+    path: PathBuf,
+    cargo_version: Option<String>,
+    last_tag: Option<String>,
+    git: Option<GitState>,
+    target_dir: PathBuf,
+    bins: Vec<(String, String, bool)>,
+    report: Report,
+    token_ok: bool,
+    mode: Mode,
+}
+
+/// Фоновая загрузка проекта: только чтение, вызывающий решает демо сам.
+fn load_project_bg(path: PathBuf, private: Option<bool>, words: Vec<String>) -> LoadOutcome {
+    let (token, _source) = anvil_core::github::find_token();
+    let meta = anvil_core::meta::meta_locked(&path).ok();
+    let target_dir = meta
+        .as_ref()
+        .map(|m| m.target_dir.clone())
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| path.join("target"));
+    let report = anvil_core::guard::check(&GuardInput {
+        path: path.clone(),
+        version: meta.as_ref().and_then(|m| m.version.clone()),
+        private,
+        target_dir: Some(target_dir.clone()),
+        words,
+    });
+    let git = anvil_core::release::git_state(&path);
+    let github = git.as_ref().and_then(|g| g.remote_url.as_deref()).is_some_and(|u| github_repo(u).is_some());
+    LoadOutcome {
+        path: path.clone(),
+        cargo_version: meta.as_ref().and_then(|m| m.version.clone()),
+        last_tag: anvil_core::release::last_tag(&path),
+        git,
+        mode: mode_of(github, anvil_core::release::has_release_workflow(&path)),
+        target_dir,
+        bins: meta
+            .as_ref()
+            .map(|m| m.bins.iter().map(|b| (b.name.clone(), b.package.clone(), true)).collect())
+            .unwrap_or_default(),
+        report,
+        token_ok: token.is_some(),
+    }
+}
+
 /// Состояние экрана «Правила и выпуск». Создаётся полем `ShellView::forge_release`
-/// один раз; загрузка метаданных проекта кэшируется по пути (`loaded_for`).
+/// один раз; всё привязано к `bound_path` — смена проекта сбрасывает состояние.
 pub(super) struct State {
     step: usize,
     bump: Option<Bump>,
-    report: Option<Report>,
+    bound_path: Option<PathBuf>,
+    loading: bool,
+    load_task: Option<Task<()>>,
     loaded_for: Option<PathBuf>,
     cargo_version: Option<String>,
     last_tag: Option<String>,
     git: Option<GitState>,
     target_dir: PathBuf,
     bins: Vec<(String, String, bool)>,
+    report: Option<Report>,
+    token_present: Option<bool>,
+    mode: Option<Mode>,
     tag_taken: Option<(String, bool)>,
     plan_for: Option<String>,
     plan: Option<Result<Vec<FileEdit>, String>>,
+    plan_snapshot: Vec<FileSnapshot>,
+    plan_loading: Option<String>,
+    plan_task: Option<Task<()>>,
     custom_text: Rc<RefCell<String>>,
     custom_field: Option<Entity<TextInput>>,
     notes_for: String,
@@ -234,16 +312,24 @@ impl Default for State {
         Self {
             step: 0,
             bump: Some(Bump::Patch),
-            report: None,
+            bound_path: None,
+            loading: false,
+            load_task: None,
             loaded_for: None,
             cargo_version: None,
             last_tag: None,
             git: None,
             target_dir: PathBuf::new(),
             bins: Vec::new(),
+            report: None,
+            token_present: None,
+            mode: None,
             tag_taken: None,
             plan_for: None,
             plan: None,
+            plan_snapshot: Vec::new(),
+            plan_loading: None,
+            plan_task: None,
             custom_text: Rc::new(RefCell::new(String::new())),
             custom_field: None,
             notes_for: String::new(),
@@ -328,51 +414,57 @@ fn describe(kind: &GuardKind) -> (String, String) {
 
 impl ShellView {
     /// Ручка фокуса по ключу: создаётся один раз и кэшируется (как на странице программы).
-    fn forge_focus(&mut self, cx: &mut Context<Self>, key: &str) -> FocusHandle {
+    fn release_focus(&mut self, cx: &mut Context<Self>, key: &str) -> FocusHandle {
         self.forge_release.dyn_focus.entry(key.to_owned()).or_insert_with(|| tab_stop_handle(cx)).clone()
     }
 
-    /// Режим выпуска выбранного проекта по его git и workflow.
-    fn forge_mode(&self, path: &Path) -> Mode {
-        let github = self
-            .forge_release
-            .git
-            .as_ref()
-            .and_then(|g| g.remote_url.as_deref())
-            .is_some_and(|u| github_repo(u).is_some());
-        mode_of(github, anvil_core::release::has_release_workflow(path))
+    /// Режим выпуска из фоновой загрузки (в рендере файлов не читаем).
+    fn forge_mode(&self, _path: &Path) -> Mode {
+        self.forge_release.mode.unwrap_or(Mode::Local)
     }
 
-    /// Прочитать метаданные выбранного проекта один раз на смену проекта
-    /// (cargo metadata только чтение — `meta_locked`, сеть не используется).
-    fn forge_release_load(&mut self, path: &PathBuf) {
-        if self.forge_release.loaded_for.as_ref() == Some(path) {
-            return;
+    /// Видимость репозитория из настроек проекта (ручной выбор владельца), иначе
+    /// неизвестна — и неизвестное не обходит блокировку (см. [`gate`]).
+    fn forge_private(&self, path: &Path) -> Option<bool> {
+        self.config.project(path).visibility.map(|v| v == Visibility::Private)
+    }
+
+    /// Слова стража из файла рядом с рабочим конфигом (путь — без чтения содержимого здесь).
+    fn forge_words(&self) -> Vec<String> {
+        match self.working_path() {
+            Some(config) => anvil_core::guard::load_words(&anvil_core::guard::words_path(&config)),
+            None => Vec::new(),
         }
-        let meta = anvil_core::meta::meta_locked(path).ok();
-        self.forge_release.cargo_version = meta.as_ref().and_then(|m| m.version.clone());
-        self.forge_release.target_dir = meta
-            .as_ref()
-            .map(|m| m.target_dir.clone())
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or_else(|| path.join("target"));
-        self.forge_release.bins = meta
-            .as_ref()
-            .map(|m| m.bins.iter().map(|b| (b.name.clone(), b.package.clone(), true)).collect())
-            .unwrap_or_default();
-        self.forge_release.last_tag = anvil_core::release::last_tag(path);
-        self.forge_release.git = anvil_core::release::git_state(path);
-        self.forge_release.loaded_for = Some(path.clone());
+    }
+
+    /// Сбросить всё привязанное к проекту (отчёт, план, проверки, итог, заметки):
+    /// старые результаты не должны показаться для другого проекта.
+    fn forge_release_reset(&mut self) {
         let s = &mut self.forge_release;
-        s.plan = None;
-        s.plan_for = None;
+        s.bound_path = None;
+        s.loading = false;
+        s.load_task = None;
+        s.loaded_for = None;
+        s.cargo_version = None;
+        s.last_tag = None;
+        s.git = None;
+        s.target_dir = PathBuf::new();
+        s.bins.clear();
+        s.report = None;
+        s.token_present = None;
+        s.mode = None;
         s.tag_taken = None;
+        s.plan_for = None;
+        s.plan = None;
+        s.plan_snapshot.clear();
+        s.plan_loading = None;
+        s.plan_task = None;
+        *s.custom_text.borrow_mut() = String::new();
+        s.custom_field = None;
         s.notes_for = String::new();
         s.notes = String::new();
         s.notes_texts.clear();
         s.notes_fields.clear();
-        *s.custom_text.borrow_mut() = String::new();
-        s.custom_field = None;
         s.tests = None;
         s.clippy = None;
         s.checks_for = None;
@@ -381,27 +473,120 @@ impl ShellView {
         s.confirm = false;
         s.running = false;
         s.outcome = None;
+        s.run_task = None;
         s.step = 0;
     }
 
-    /// Проверка правил по проекту (только чтение): версия из Cargo.toml,
-    /// видимость неизвестна (токен GitHub оболочка пока не подключает) — гейт
-    /// трактует её как блокировку при включённом запрете, словами — файл рядом
-    /// с рабочим конфигом, если он задан.
-    fn forge_release_check(&mut self, path: &PathBuf) {
-        let words = match self.working_path() {
-            Some(config) => anvil_core::guard::load_words(&anvil_core::guard::words_path(&config)),
-            None => Vec::new(),
-        };
-        let input = anvil_core::guard::Input {
-            path: path.clone(),
-            version: self.forge_release.cargo_version.clone(),
-            private: None,
-            target_dir: Some(self.forge_release.target_dir.clone()),
-            words,
-        };
-        self.forge_release.report = Some(anvil_core::guard::check(&input));
-        self.forge_release.git = anvil_core::release::git_state(path);
+    /// Фоновая загрузка проекта: сброс прежнего отчёта сразу, результат применяется
+    /// только если проект всё ещё выбранный. В демо не зовётся вовсе.
+    fn forge_release_start_load(&mut self, path: &PathBuf, cx: &mut Context<Self>, force: bool) {
+        if self.demo_mode() {
+            return;
+        }
+        if !force && self.forge_release.bound_path.as_ref() == Some(path) {
+            return;
+        }
+        self.forge_release_reset();
+        self.forge_release.bound_path = Some(path.clone());
+        self.forge_release.loading = true;
+        let private = self.forge_private(path);
+        let words = self.forge_words();
+        let dir = path.clone();
+        let task = cx.background_executor().spawn(async move { load_project_bg(dir, private, words) });
+        self.forge_release.load_task = Some(cx.spawn(async move |this, cx| {
+            let outcome = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.forge_release.bound_path.as_ref() == Some(&outcome.path) {
+                    this.forge_release.cargo_version = outcome.cargo_version;
+                    this.forge_release.last_tag = outcome.last_tag;
+                    this.forge_release.git = outcome.git;
+                    this.forge_release.target_dir = outcome.target_dir;
+                    this.forge_release.bins = outcome.bins;
+                    this.forge_release.report = Some(outcome.report);
+                    this.forge_release.token_present = Some(outcome.token_ok);
+                    this.forge_release.mode = Some(outcome.mode);
+                    this.forge_release.loaded_for = Some(outcome.path);
+                    this.forge_release.loading = false;
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Фоновая проверка (тесты и clippy) в рабочем режиме; результат привязан к проекту.
+    fn forge_release_start_checks(&mut self, path: &PathBuf, cx: &mut Context<Self>) {
+        if !self.can_edit() || self.forge_release.checks_running || self.forge_release.loading {
+            return;
+        }
+        self.forge_release.checks_for = Some(path.clone());
+        self.forge_release.tests = None;
+        self.forge_release.clippy = None;
+        self.forge_release.checks_running = true;
+        let dir = path.clone();
+        let bound = self.forge_release.bound_path.clone();
+        let task = cx.background_executor().spawn(async move {
+            let tests = run_one_check(CheckKind::Tests, &dir, shell_run_capture);
+            let clippy = run_one_check(CheckKind::Clippy, &dir, shell_run_capture);
+            (tests, clippy)
+        });
+        self.forge_release.check_task = Some(cx.spawn(async move |this, cx| {
+            let (tests, clippy) = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.forge_release.bound_path == bound {
+                    this.forge_release.tests = Some(tests);
+                    this.forge_release.clippy = Some(clippy);
+                    this.forge_release.checks_running = false;
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Фоновый план правок манифестов со снимком файлов на момент плана.
+    fn forge_release_start_plan(&mut self, path: &PathBuf, key: &str, cx: &mut Context<Self>) {
+        if self.forge_release.plan_loading.as_deref() == Some(key) {
+            return;
+        }
+        self.forge_release.plan_loading = Some(key.to_owned());
+        self.forge_release.plan = None;
+        self.forge_release.plan_snapshot.clear();
+        let dir = path.clone();
+        let new_version = key.to_owned();
+        let old = self.forge_release.cargo_version.clone().unwrap_or_default();
+        let last_tag = self.forge_release.last_tag.clone();
+        let bound = self.forge_release.bound_path.clone();
+        let task = cx.background_executor().spawn(async move {
+            let plan = anvil_core::release::plan_edits(&dir, &old, &new_version);
+            let snapshot = match &plan {
+                Ok(edits) => snapshot_plan(edits, &|p| std::fs::read_to_string(p).ok()),
+                Err(_) => Vec::new(),
+            };
+            let taken = anvil_core::release::tag_exists(&dir, &format!("v{new_version}"));
+            let version = Version::parse(&new_version).unwrap_or(Version { major: 0, minor: 1, patch: 0, pre: None });
+            let draft = anvil_core::release::draft_notes(&dir, last_tag.as_deref(), &version);
+            (dir, new_version, plan, snapshot, taken, draft)
+        });
+        self.forge_release.plan_task = Some(cx.spawn(async move |this, cx| {
+            let (_dir, new_version, plan, snapshot, taken, draft) = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.forge_release.bound_path == bound
+                    && this.forge_release.plan_loading.as_deref() == Some(&new_version)
+                {
+                    this.forge_release.tag_taken = Some((new_version.clone(), taken));
+                    this.forge_release.plan_for = Some(new_version.clone());
+                    this.forge_release.plan_loading = None;
+                    this.forge_release.plan_snapshot = snapshot;
+                    this.forge_release.plan = Some(plan);
+                    if this.forge_release.notes_for != new_version {
+                        this.forge_release.notes = draft;
+                        this.forge_release.notes_for = new_version;
+                        this.forge_release.notes_texts.clear();
+                        this.forge_release.notes_fields.clear();
+                    }
+                }
+                cx.notify();
+            });
+        }));
     }
 
     /// Целевая версия шага «Версия» (подъём или своя из поля).
@@ -414,40 +599,16 @@ impl ShellView {
         )
     }
 
-    /// Запустить тесты и clippy в фоне (рабочий режим); результат — в состоянии.
-    fn forge_release_start_checks(&mut self, path: &PathBuf, cx: &mut Context<Self>) {
-        if !self.can_edit() || self.forge_release.checks_running {
-            return;
-        }
-        self.forge_release.checks_for = Some(path.clone());
-        self.forge_release.tests = None;
-        self.forge_release.clippy = None;
-        self.forge_release.checks_running = true;
-        let dir = path.clone();
-        let task = cx.background_executor().spawn(async move {
-            let tests = run_one_check(CheckKind::Tests, &dir, shell_run_capture);
-            let clippy = run_one_check(CheckKind::Clippy, &dir, shell_run_capture);
-            (tests, clippy)
-        });
-        self.forge_release.check_task = Some(cx.spawn(async move |this, cx| {
-            let (tests, clippy) = task.await;
-            let _ = this.update(cx, |this, cx| {
-                this.forge_release.tests = Some(tests);
-                this.forge_release.clippy = Some(clippy);
-                this.forge_release.checks_running = false;
-                cx.notify();
-            });
-        }));
-    }
-
     /// Собрать сценарий ядром и исполнить в фоне подтверждённый выпуск.
+    /// В фоне перед любыми изменениями: свежий gate стража и снимок файлов плана.
     fn forge_release_execute(&mut self, path: &PathBuf, cx: &mut Context<Self>) {
-        if !self.can_edit() || self.forge_release.running {
+        if !self.can_edit() || self.forge_release.running || self.forge_release.loading {
             return;
         }
         self.forge_notes_sync();
         let Ok(version) = self.forge_release_target() else { return };
         let Some(Some(Ok(edits))) = Some(self.forge_release.plan.clone()) else { return };
+        let snapshot = self.forge_release.plan_snapshot.clone();
         let selected: Vec<(String, String)> = self
             .forge_release
             .bins
@@ -469,11 +630,27 @@ impl ShellView {
             repo: git.and_then(|g| g.remote_url).and_then(|u| github_repo(&u)),
         };
         let steps = build_steps(input);
+        // Данные для свежей перепроверки стража в фоне.
+        let fresh_input = GuardInput {
+            path: path.clone(),
+            version: self.forge_release.cargo_version.clone(),
+            private: self.forge_private(path),
+            target_dir: Some(self.forge_release.target_dir.clone()),
+            words: self.forge_words(),
+        };
+        let (guard_on, block_on) = (self.config.guard.enabled, self.config.guard.block_release);
         self.forge_release.running = true;
         self.forge_release.outcome = None;
         self.forge_release.confirm = false;
         self.forge_release.step = 4;
-        let task = cx.background_executor().spawn(async move { run_steps(&steps, shell_run_step) });
+        let task = cx.background_executor().spawn(async move {
+            let fresh = anvil_core::guard::check(&fresh_input);
+            let stale = plan_is_stale(&snapshot, &|p| std::fs::read_to_string(p).ok());
+            match preflight(gate(Some(&fresh), guard_on, block_on), stale) {
+                Ok(()) => run_steps(&steps, shell_run_step),
+                Err(error) => RunOutcome { log: Vec::new(), failed: Some(error) },
+            }
+        });
         self.forge_release.run_task = Some(cx.spawn(async move |this, cx| {
             let outcome = task.await;
             let _ = this.update(cx, |this, cx| {
@@ -507,7 +684,7 @@ impl ShellView {
         self.forge_release.notes_texts = lines.iter().map(|l| Rc::new(RefCell::new(l.clone()))).collect();
         let mut fields = Vec::new();
         for (i, text) in self.forge_release.notes_texts.iter().enumerate() {
-            let focus = self.forge_focus(cx, &format!("note-{i}"));
+            let focus = self.release_focus(cx, &format!("note-{i}"));
             let shared = Rc::clone(text);
             let field = cx.new(|_cx| {
                 TextInput::new(palette, t("Строка заметок"), focus)
@@ -527,7 +704,7 @@ impl ShellView {
         if self.forge_release.custom_field.is_some() {
             return;
         }
-        let focus = self.forge_focus(cx, "custom");
+        let focus = self.release_focus(cx, "custom");
         let shared = Rc::clone(&self.forge_release.custom_text);
         let field = cx.new(|_cx| {
             TextInput::new(palette, t("Своя версия"), focus)
@@ -546,7 +723,7 @@ impl ShellView {
         let step = self.forge_release.step;
         let mut row = div().flex().flex_row().items_center().gap(px(sizes::GAP_X));
         if step > 0 {
-            let focus = self.forge_focus(cx, "back");
+            let focus = self.release_focus(cx, "back");
             row = row.child(Button::ghost(palette, "shell-forge-release-back", t("Назад")).focus(focus).on_click(
                 cx,
                 move |this, _window, cx| {
@@ -559,7 +736,7 @@ impl ShellView {
         if step >= 3 {
             return row;
         }
-        let focus = self.forge_focus(cx, "next");
+        let focus = self.release_focus(cx, "next");
         row = row.child(
             Button::primary(palette, "shell-forge-release-next", t("Далее")).disabled(!next_ok).focus(focus).on_click(
                 cx,
@@ -576,14 +753,28 @@ impl ShellView {
 
     pub(super) fn forge_release(&mut self, palette: Palette, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let _ = window;
-        let editable = self.can_edit();
         let mut page = Self::page_base(palette).child(Title::decorative(palette, t("Правила и выпуск")));
+        // Демо ничего с диска не читает: ни загрузки, ни проверок, ни токена.
+        if self.demo_mode() {
+            return page
+                .child(Note::decorative(palette, t("В демо-режиме проект не читается: откройте рабочий профиль.")));
+        }
+        let editable = self.can_edit();
         let Some(path) = self.forge_project_path() else {
+            if self.forge_release.bound_path.is_some() {
+                self.forge_release_reset();
+            }
             return page.child(Note::decorative(palette, t("Проект не выбран: откройте проект в Кузнице.")));
         };
-        self.forge_release_load(&path);
+        if self.forge_release.bound_path.as_ref() != Some(&path) {
+            self.forge_release_start_load(&path, cx, false);
+        }
         self.forge_notes_sync();
-        if editable && self.forge_release.checks_for.as_deref() != Some(path.as_path()) {
+        if editable
+            && !self.forge_release.loading
+            && self.forge_release.loaded_for.as_ref() == Some(&path)
+            && self.forge_release.checks_for.as_deref() != Some(path.as_path())
+        {
             self.forge_release_start_checks(&path, cx);
         }
         if !editable {
@@ -591,6 +782,9 @@ impl ShellView {
                 palette,
                 t("данные только для чтения: выпуск отключён, доступна только проверка правил"),
             ));
+        }
+        if self.forge_release.loading {
+            page = page.child(Note::decorative(palette, t("Загружаю проект…")));
         }
         let current = self.forge_release.step;
         let mut header = div().flex().flex_row().items_center().gap(px(sizes::GAP_X));
@@ -635,16 +829,16 @@ impl ShellView {
         let mut head = div().flex().flex_row().items_center().gap(px(sizes::GAP_X));
         head = head.child(Note::decorative(palette, when));
         let check_path = path.clone();
-        let focus = self.forge_focus(cx, "check");
-        head =
-            head.child(Button::secondary(palette, "shell-forge-release-check", t("Проверить")).focus(focus).on_click(
-                cx,
-                move |this, _window, cx| {
-                    this.forge_release_load(&check_path);
-                    this.forge_release_check(&check_path);
+        let focus = self.release_focus(cx, "check");
+        head = head.child(
+            Button::secondary(palette, "shell-forge-release-check", t("Проверить"))
+                .disabled(self.forge_release.loading)
+                .focus(focus)
+                .on_click(cx, move |this, _window, cx| {
+                    this.forge_release_start_load(&check_path, cx, true);
                     cx.notify();
-                },
-            ));
+                }),
+        );
         body = body.child(head);
         if !self.config.guard.enabled {
             body = body.child(Note::decorative(palette, t("Проверки правил выключены в настройках.")));
@@ -732,29 +926,25 @@ impl ShellView {
             body = body.child(row);
         }
         let run_path = path.clone();
-        let focus = self.forge_focus(cx, "run-checks");
+        let focus = self.release_focus(cx, "run-checks");
         body = body.child(
             Button::secondary(palette, "shell-forge-release-run-checks", t("Запустить заново"))
-                .disabled(!editable || self.forge_release.checks_running)
+                .disabled(!editable || self.forge_release.checks_running || self.forge_release.loading)
                 .focus(focus)
                 .on_click(cx, move |this, _window, cx| {
                     this.forge_release_start_checks(&run_path, cx);
                     cx.notify();
                 }),
         );
-        if mode == Mode::Upload {
+        if mode == Mode::Upload && self.forge_release.token_present == Some(false) {
             body = body.child(Badge::decorative(palette, Tone::Danger, t("без токена GitHub выпуск не создать")));
-            body = body.child(Note::decorative(
-                palette,
-                t("Токен GitHub оболочка GPUI пока не подключает: выпуск в этом режиме — в egui-версии."),
-            ));
         }
         let ok = step0_ok(
             gate,
             git_ok(self.forge_release.git.as_ref(), mode),
             &self.forge_release.tests,
             &self.forge_release.clippy,
-            false,
+            self.forge_release.token_present.unwrap_or(false),
             mode,
         );
         body = body.child(self.forge_footer(palette, cx, ok));
@@ -775,8 +965,10 @@ impl ShellView {
                 t("последний тег")
             ),
         ));
-        let focuses: Vec<FocusHandle> =
-            ["bump-patch", "bump-minor", "bump-major", "bump-custom"].iter().map(|k| self.forge_focus(cx, k)).collect();
+        let focuses: Vec<FocusHandle> = ["bump-patch", "bump-minor", "bump-major", "bump-custom"]
+            .iter()
+            .map(|k| self.release_focus(cx, k))
+            .collect();
         body = body.child(
             Segmented::new(
                 palette,
@@ -820,19 +1012,18 @@ impl ShellView {
             Ok(version) => {
                 let key = version.to_string();
                 body = body.child(Title::decorative(palette, format!("v{key}")));
-                if self.forge_release.tag_taken.as_ref().is_none_or(|(k, _)| *k != key) {
-                    let taken = anvil_core::release::tag_exists(path, &format!("v{key}"));
-                    self.forge_release.tag_taken = Some((key.clone(), taken));
-                }
-                let taken = self.forge_release.tag_taken.as_ref().is_some_and(|(_, taken)| *taken);
+                let taken = self.forge_release.tag_taken.as_ref().is_some_and(|(k, taken)| k == &key && *taken);
                 if taken {
                     body = body.child(Badge::decorative(palette, Tone::Danger, t("Тег уже есть")));
                 }
                 if editable {
-                    if self.forge_release.plan_for.as_ref() != Some(&key) {
-                        let old = self.forge_release.cargo_version.clone().unwrap_or_default();
-                        self.forge_release.plan = Some(anvil_core::release::plan_edits(path, &old, &key));
-                        self.forge_release.plan_for = Some(key.clone());
+                    if self.forge_release.plan_for.as_ref() != Some(&key)
+                        && self.forge_release.plan_loading.as_deref() != Some(key.as_str())
+                    {
+                        self.forge_release_start_plan(path, &key, cx);
+                    }
+                    if self.forge_release.plan_loading.as_deref() == Some(key.as_str()) {
+                        body = body.child(Note::decorative(palette, t("Считаю план правок…")));
                     }
                     match &self.forge_release.plan {
                         Some(Ok(edits)) if !edits.is_empty() => {
@@ -871,16 +1062,9 @@ impl ShellView {
     }
 
     fn forge_notes_step(&mut self, palette: Palette, path: &PathBuf, editable: bool, cx: &mut Context<Self>) -> Div {
+        let _ = path;
         let mut body = div().flex().flex_col().gap(px(sizes::GAP_Y));
-        if let Ok(version) = self.forge_release_target()
-            && self.forge_release.notes_for != version.to_string()
-        {
-            self.forge_release.notes =
-                anvil_core::release::draft_notes(path, self.forge_release.last_tag.as_deref(), &version);
-            self.forge_release.notes_for = version.to_string();
-            self.forge_release.notes_texts.clear();
-            self.forge_release.notes_fields.clear();
-        }
+        // Черновик посчитан в фоне вместе с планом версии; здесь только показываем.
         body = body.child(Note::decorative(
             palette,
             t("Черновик — из коммитов после прошлого тега. Это тело GitHub Release и «Что нового» в программах."),
@@ -889,7 +1073,7 @@ impl ShellView {
         for field in self.forge_release.notes_fields.clone() {
             body = body.child(div().w_full().child(field));
         }
-        let focus = self.forge_focus(cx, "note-add");
+        let focus = self.release_focus(cx, "note-add");
         body = body.child(
             Button::ghost(palette, "shell-forge-release-note-add", t("Добавить строку"))
                 .disabled(!editable)
@@ -937,7 +1121,7 @@ impl ShellView {
                     if *on { Tone::Success } else { Tone::Neutral },
                     if *on { t("включён") } else { t("выключен") },
                 ));
-                let focus = self.forge_focus(cx, &format!("bin-{name}"));
+                let focus = self.release_focus(cx, &format!("bin-{name}"));
                 let id = ElementId::named_usize("shell-forge-release-bin", i);
                 row = row.child(
                     Button::secondary_at(palette, id, t("Переключить")).disabled(!editable).focus(focus).on_click(
@@ -969,7 +1153,7 @@ impl ShellView {
         if self.forge_release.confirm {
             body = body.child(Badge::decorative(palette, Tone::Warning, t("Push не отменить.")));
             body = body.child(Note::decorative(palette, t("Тег и выпуск увидят все.")));
-            let focus = self.forge_focus(cx, "confirm");
+            let focus = self.release_focus(cx, "confirm");
             let exec_path = path.clone();
             body = body.child(
                 Button::primary(palette, "shell-forge-release-confirm", t("Подтвердить выпуск"))
@@ -980,7 +1164,7 @@ impl ShellView {
                     }),
             );
         } else {
-            let focus = self.forge_focus(cx, "publish");
+            let focus = self.release_focus(cx, "publish");
             body = body.child(
                 Button::primary_at(
                     palette,
@@ -1052,22 +1236,27 @@ mod tests {
     fn gate_blocks_only_when_blocking_on() {
         let bad = report(vec![GuardKind::VersionTooHigh("0.10.0".into())]);
         assert_eq!(gate(Some(&bad), true, true), Gate::Blocked);
-        // Нарушения без запрета — предупреждение с переходом дальше.
         assert_eq!(gate(Some(&bad), true, false), Gate::Warn);
     }
 
     #[test]
     fn gate_unknown_visibility_is_no_bypass() {
         let unknown = report(vec![GuardKind::VisibilityUnknown]);
-        // Неизвестная видимость при включённом запрете блокирует, иначе — предупреждение.
         assert_eq!(gate(Some(&unknown), true, true), Gate::Blocked);
         assert_eq!(gate(Some(&unknown), true, false), Gate::Warn);
         let warn = report(vec![GuardKind::DocsStale(20)]);
         assert_eq!(gate(Some(&warn), true, true), Gate::Warn);
         assert_eq!(gate(Some(&report(vec![])), true, true), Gate::Ok);
         assert_eq!(gate(None, true, false), Gate::NotChecked);
-        // Выключенные проверки не держат мастер.
         assert_eq!(gate(None, false, true), Gate::Ok);
+    }
+
+    #[test]
+    fn preflight_rechecks_gate_and_plan() {
+        assert!(preflight(Gate::Ok, false).is_ok());
+        assert!(preflight(Gate::Warn, false).is_ok());
+        assert!(preflight(Gate::Blocked, false).is_err());
+        assert!(preflight(Gate::Ok, true).is_err());
     }
 
     #[test]
@@ -1078,7 +1267,6 @@ mod tests {
         assert!(!step0_ok(Gate::Ok, false, &ok, &ok, false, Mode::Local));
         assert!(!step0_ok(Gate::Ok, true, &None, &ok, false, Mode::Local));
         assert!(!step0_ok(Gate::Ok, true, &ok, &Some(Err("x".into())), false, Mode::Local));
-        // Upload без токена не проходит, с токеном (egui) — проходит.
         assert!(!step0_ok(Gate::Ok, true, &ok, &ok, false, Mode::Upload));
         assert!(step0_ok(Gate::Ok, true, &ok, &ok, true, Mode::Upload));
     }

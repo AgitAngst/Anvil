@@ -224,6 +224,118 @@ pub fn package(exes: &[(String, PathBuf)], version: &Version, out: &Path) -> Res
     Ok(files)
 }
 
+/// Файлы упаковки из папки выпуска: архивы `.zip` и `SHA256SUMS` по возрастанию имени.
+pub fn packaged_files(out: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(out) else { return Vec::new() };
+    let mut files: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "zip") || p.file_name().is_some_and(|n| n == "SHA256SUMS"))
+        .collect();
+    files.sort();
+    files
+}
+
+/// Адрес API GitHub. Переменная `ANVIL_GITHUB_API` — только для проверок на подставном сервере.
+fn api() -> String {
+    std::env::var("ANVIL_GITHUB_API").unwrap_or_else(|_| "https://api.github.com".into())
+}
+
+/// Создать GitHub Release и залить файлы по токену вызывающего (оболочка сама
+/// находит токен — `find_token` ядра; секрет в журнал не попадает).
+/// Возвращает адрес страницы выпуска.
+pub fn publish_with_token(
+    token: &str,
+    repo: &str,
+    tag: &str,
+    notes: &str,
+    prerelease: bool,
+    files: &[PathBuf],
+) -> Result<String, String> {
+    #[derive(serde::Deserialize)]
+    struct Created {
+        html_url: String,
+        upload_url: String,
+    }
+    let http = reqwest::blocking::Client::builder()
+        .user_agent(concat!("anvil/", env!("CARGO_PKG_VERSION")))
+        .timeout(std::time::Duration::from_secs(300))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let body = serde_json::json!({
+        "tag_name": tag, "name": tag, "body": notes, "prerelease": prerelease, "draft": false,
+    });
+    let response = http
+        .post(format!("{}/repos/{repo}/releases", api()))
+        .bearer_auth(token)
+        .header("Accept", "application/vnd.github+json")
+        .json(&body)
+        .send()
+        .map_err(|e| e.without_url().to_string())?;
+    if !response.status().is_success() {
+        let status = response.status().as_u16();
+        let text = response.text().unwrap_or_default();
+        return Err(format!("create release: HTTP {status} {}", text.chars().take(200).collect::<String>()));
+    }
+    let created: Created = response.json().map_err(|e| e.without_url().to_string())?;
+    // `upload_url` — шаблон `…/assets{?name,label}`.
+    let upload = created.upload_url.split('{').next().unwrap_or(&created.upload_url).to_owned();
+    for file in files {
+        let name = file.file_name().ok_or("no file name")?.to_string_lossy().into_owned();
+        let kind = if name.ends_with(".zip") { "application/zip" } else { "text/plain" };
+        let data = std::fs::read(file).map_err(|e| e.to_string())?;
+        let response = http
+            .post(format!("{upload}?name={name}"))
+            .bearer_auth(token)
+            .header("Content-Type", kind)
+            .body(data)
+            .send()
+            .map_err(|e| e.without_url().to_string())?;
+        if !response.status().is_success() {
+            return Err(format!("upload {name}: HTTP {}", response.status().as_u16()));
+        }
+    }
+    Ok(created.html_url)
+}
+
+/// Хеш текста файла для снимка плана (исполнение сверяет, что файлы не изменились).
+pub fn hash_text(text: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
+/// Один файл снимка плана: путь, хеш содержимого на момент плана и запланированный текст.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FileSnapshot {
+    pub path: PathBuf,
+    pub before_hash: String,
+    pub planned: String,
+}
+
+/// Снимок плана: хеши текущих файлов для каждой запланированной правки.
+/// Чтение файлов — вызывающий (в тестах — подмена).
+pub fn snapshot_plan(edits: &[FileEdit], read: &dyn Fn(&Path) -> Option<String>) -> Vec<FileSnapshot> {
+    edits
+        .iter()
+        .map(|e| FileSnapshot {
+            path: e.path.clone(),
+            before_hash: read(&e.path).map(|t| hash_text(&t)).unwrap_or_default(),
+            planned: e.text.clone(),
+        })
+        .collect()
+}
+
+/// План устарел: файл исчез или его содержимое изменилось с момента плана —
+/// перед любыми правками выпуск надо перепланировать, а не писать поверх.
+pub fn plan_is_stale(snapshot: &[FileSnapshot], read: &dyn Fn(&Path) -> Option<String>) -> bool {
+    snapshot.iter().any(|s| match read(&s.path) {
+        Some(text) => hash_text(&text) != s.before_hash,
+        None => true,
+    })
+}
+
 /// Как выпуск попадёт вовне: собирает CI по тегу, сам Anvil или только локально.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -575,5 +687,31 @@ winhelp = { path = "crates/winhelp", version = "=0.1.0" }
         std::fs::create_dir_all(&dir).unwrap();
         assert_eq!(git_state(&dir), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn plan_snapshot_detects_changes() {
+        let edits = vec![FileEdit { path: PathBuf::from("Cargo.toml"), text: "new".into(), what: vec![] }];
+        let read = |p: &Path| (p == Path::new("Cargo.toml")).then(|| "old".to_owned());
+        let snapshot = snapshot_plan(&edits, &read);
+        assert_eq!(snapshot[0].before_hash, hash_text("old"));
+        assert!(!plan_is_stale(&snapshot, &read));
+        // Файл изменился после плана — устарел; исчез — тоже.
+        assert!(plan_is_stale(&snapshot, &|_| Some("someone edited".into())));
+        assert!(plan_is_stale(&snapshot, &|_| None));
+    }
+
+    #[test]
+    fn packaged_files_lists_archives_and_sums() {
+        let dir = std::env::temp_dir().join(format!("anvil-release-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["b-0.2.0-windows-x64.zip", "SHA256SUMS", "a-0.2.0-windows-x64.zip", "notes.md"] {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        let files = packaged_files(&dir);
+        let names: Vec<String> = files.iter().map(|f| f.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        assert_eq!(names, ["SHA256SUMS", "a-0.2.0-windows-x64.zip", "b-0.2.0-windows-x64.zip"]);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
