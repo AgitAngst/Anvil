@@ -2,10 +2,12 @@
 //! отдельный исполняемый путь рядом с egui-версией (общие данные — только из `anvil-core`):
 //! каркас окна (шапка с режимами Пульт/Кузница, боковая панель Кузницы, строка
 //! состояния с чипами запущенного и консолью), Пульт — `ListRow`, тема и язык
-//! переключаются на ходу. Маршруты Кузницы и «Настройки» пока заглушки-тексты;
-//! диалоги («О программе», палитра `Ctrl+K`), меню ⚙ и тосты — настоящие
-//! компоненты набора, но рабочих операций оболочка по-прежнему не выполняет
-//! (только чтение и навигация).
+//! переключаются на ходу. Маршруты Кузницы пока заглушки-тексты, экран
+//! «Настройки» (`settings.rs`, задача 5.4) — настоящий: секции egui-настроек,
+//! сохранение — через `save_settings`; диалоги («О программе», палитра
+//! `Ctrl+K`), меню ⚙ и тосты — настоящие компоненты набора, но запускать
+//! программы оболочка по-прежнему не умеет (только чтение, навигация и запись
+//! настроек).
 //!
 //! Разделы, их названия, тема и язык берутся из общего ядра без egui
 //! (`anvil-core`: `sections`, `config::CommonSettings`, `i18n`); в типы
@@ -56,6 +58,9 @@ use gpui::{
     WindowBounds, WindowOptions, actions, div, px,
 };
 use gpui_platform::application;
+
+// Экран настроек и его секции — отдельной реализацией `ShellView` (задача 5.4).
+mod settings;
 
 fn col(color: gpui::Rgba) -> gpui::Hsla {
     color.into()
@@ -783,6 +788,43 @@ struct ShellView {
     focus_recent: Vec<FocusHandle>,
     focus_chips: Vec<FocusHandle>,
     focus_console: FocusHandle,
+    // Экран настроек (`settings.rs`): вкладка и ручки постоянных элементов.
+    // Ручки и поля строк списков (корни, скрытые, убранное, закреплённое,
+    // профили) создаются лениво при первом показе и кэшируются в картах:
+    // их число задаёт конфиг, а не каркас.
+    settings_tab: usize,
+    focus_settings_tabs: Vec<FocusHandle>,
+    focus_set_theme: Vec<FocusHandle>,
+    focus_set_lang: Vec<FocusHandle>,
+    focus_check_updates: FocusHandle,
+    focus_prerelease: FocusHandle,
+    focus_close_after: FocusHandle,
+    focus_layout: FocusHandle,
+    focus_open_on: Vec<FocusHandle>,
+    focus_close_tray: FocusHandle,
+    focus_autostart: FocusHandle,
+    focus_notify_crash: FocusHandle,
+    focus_notify: FocusHandle,
+    focus_output: Vec<FocusHandle>,
+    focus_force_after: Vec<FocusHandle>,
+    focus_hotkey_change: FocusHandle,
+    focus_runs_open: FocusHandle,
+    focus_godot_choose: FocusHandle,
+    focus_godot_path: FocusHandle,
+    focus_kinds: Vec<FocusHandle>,
+    focus_fetch: Vec<FocusHandle>,
+    focus_build_jobs: Vec<FocusHandle>,
+    focus_guard_enabled: FocusHandle,
+    focus_guard_block: FocusHandle,
+    focus_show_hidden_modules: FocusHandle,
+    focus_add_root: FocusHandle,
+    settings_token_field: Entity<TextInput>,
+    settings_dyn_focus: HashMap<String, FocusHandle>,
+    settings_alias_fields: HashMap<String, Entity<TextInput>>,
+    /// Текущий текст полей псевдонимов по ключу предмета: `on_change` полей
+    /// пишет сюда (приём поля палитры), экран применяет в конфиг при уходе
+    /// с вкладки/экрана, а не на каждую букву (как `flush` в egui).
+    settings_alias_texts: Rc<RefCell<HashMap<String, String>>>,
 }
 
 impl ShellView {
@@ -824,6 +866,17 @@ impl ShellView {
                     })
             })
         };
+        // Поле токена GitHub экрана настроек — настоящая сущность ввода, но
+        // отключённая всегда: хранилище ключей оболочка GPUI пока не подключает
+        // (секция «Кузница» в `settings.rs` это поясняет, а не имитирует ввод).
+        let focus_token = tab_stop_handle(cx);
+        let settings_token_field = cx.new(|_cx| {
+            TextInput::new(palette0, anvil_core::i18n::t("Токен GitHub"), focus_token.clone())
+                .element_id(ElementId::from("shell-settings-token"))
+                .placeholder(anvil_core::i18n::t("Токен: github_pat_…"))
+                .mono(true)
+                .disabled(true)
+        });
         // Перехватчики клавиш диалогов: по одному на состояние, подписки — в виде.
         let about_state = DialogState::new();
         let guard_about = install_key_guard(about_state.clone(), cx);
@@ -891,6 +944,36 @@ impl ShellView {
             focus_recent,
             focus_chips,
             focus_console: tab_stop_handle(cx),
+            settings_tab: 0,
+            focus_settings_tabs: (0..5).map(|_| tab_stop_handle(cx)).collect(),
+            focus_set_theme: (0..3).map(|_| tab_stop_handle(cx)).collect(),
+            focus_set_lang: (0..2).map(|_| tab_stop_handle(cx)).collect(),
+            focus_check_updates: tab_stop_handle(cx),
+            focus_prerelease: tab_stop_handle(cx),
+            focus_close_after: tab_stop_handle(cx),
+            focus_layout: tab_stop_handle(cx),
+            focus_open_on: (0..3).map(|_| tab_stop_handle(cx)).collect(),
+            focus_close_tray: tab_stop_handle(cx),
+            focus_autostart: tab_stop_handle(cx),
+            focus_notify_crash: tab_stop_handle(cx),
+            focus_notify: tab_stop_handle(cx),
+            focus_output: (0..3).map(|_| tab_stop_handle(cx)).collect(),
+            focus_force_after: (0..3).map(|_| tab_stop_handle(cx)).collect(),
+            focus_hotkey_change: tab_stop_handle(cx),
+            focus_runs_open: tab_stop_handle(cx),
+            focus_godot_choose: tab_stop_handle(cx),
+            focus_godot_path: tab_stop_handle(cx),
+            focus_kinds: (0..4).map(|_| tab_stop_handle(cx)).collect(),
+            focus_fetch: (0..4).map(|_| tab_stop_handle(cx)).collect(),
+            focus_build_jobs: (0..4).map(|_| tab_stop_handle(cx)).collect(),
+            focus_guard_enabled: tab_stop_handle(cx),
+            focus_guard_block: tab_stop_handle(cx),
+            focus_show_hidden_modules: tab_stop_handle(cx),
+            focus_add_root: tab_stop_handle(cx),
+            settings_token_field,
+            settings_dyn_focus: HashMap::new(),
+            settings_alias_fields: HashMap::new(),
+            settings_alias_texts: Rc::new(RefCell::new(HashMap::new())),
         };
         if let Some(text) = startup_error {
             view.toasts.push(text, Tone::Warning);
@@ -915,6 +998,11 @@ impl ShellView {
         // Поле палитры — сущность со своей палитрой: тот же цвет, что у окна.
         let palette = self.palette(window);
         self.palette_field.update(cx, |field, cx| field.set_palette(palette, cx));
+        // Поля экрана настроек — те же сущности ввода: та же палитра окна.
+        self.settings_token_field.update(cx, |field, cx| field.set_palette(palette, cx));
+        for field in self.settings_alias_fields.values() {
+            field.update(cx, |field, cx| field.set_palette(palette, cx));
+        }
         cx.notify();
     }
 
@@ -925,6 +1013,14 @@ impl ShellView {
         window.set_window_title(anvil_core::i18n::t("Anvil — оболочка GPUI"));
         let hint = anvil_core::i18n::t("Найти или запустить…");
         self.palette_field.update(cx, |field, cx| field.set_localization(hint, hint, cx));
+        // Поля экрана настроек: имя и подсказка на новом языке.
+        let token_name = anvil_core::i18n::t("Токен GitHub");
+        let token_hint = anvil_core::i18n::t("Токен: github_pat_…");
+        self.settings_token_field.update(cx, |field, cx| field.set_localization(token_name, token_hint, cx));
+        let alias_hint = anvil_core::i18n::t("псевдоним");
+        for field in self.settings_alias_fields.values() {
+            field.update(cx, |field, cx| field.set_localization(alias_hint, alias_hint, cx));
+        }
         cx.notify();
     }
 
@@ -946,6 +1042,11 @@ impl ShellView {
     /// Перейти на маршрут: режим сегментов шапки следует маршруту, кроме
     /// «Настроек» — они поверх текущего режима и его не меняют.
     fn goto(&mut self, route: Route, cx: &mut Context<Self>) {
+        // Уход с экрана настроек сначала записывает псевдонимы, набранные
+        // без отдельной фиксации (как закрытие диалога в egui, `flush`).
+        if self.route == Route::Settings && route != Route::Settings {
+            self.settings_flush_aliases(cx);
+        }
         self.route = route;
         if let Some(mode) = route.mode() {
             self.mode = mode;
@@ -1524,9 +1625,9 @@ impl ShellView {
         ))
     }
 
-    /// Основная область по маршруту: Пульт — настоящий экран, Кузница целиком
-    /// и «Настройки» — заглушки каркаса (их наполнение — задачи 7.x и 5.4).
-    fn content(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
+    /// Основная область по маршруту: Пульт и «Настройки» — настоящие экраны,
+    /// Кузница целиком — заглушки каркаса (их наполнение — задача 7.x).
+    fn content(&mut self, palette: Palette, window: &mut Window, cx: &mut Context<Self>) -> Div {
         match self.route {
             Route::Deck => self.deck_content(palette, cx),
             Route::ForgeProject => {
@@ -1540,14 +1641,7 @@ impl ShellView {
             Route::ForgeWork | Route::ForgeResources | Route::ForgeFleet | Route::ForgeServers | Route::ForgeStore => {
                 self.forge_content(palette, self.route.name().to_owned(), None)
             }
-            Route::Settings => Self::page_base(palette)
-                .child(Title::decorative(palette, Route::Settings.name()))
-                .child(Note::decorative(
-                    palette,
-                    anvil_core::i18n::t(
-                        "Настройки пока заглушка. Тема и язык уже работают: переключатели справа в шапке окна.",
-                    ),
-                )),
+            Route::Settings => self.settings_content(palette, window, cx),
         }
     }
 }
@@ -1728,7 +1822,7 @@ impl Render for ShellView {
                 .min_w(px(0.))
                 .min_h(px(0.))
                 .overflow_y_scroll()
-                .child(self.content(palette, cx)),
+                .child(self.content(palette, window, cx)),
         );
 
         // Панель консоли каркаса: заданий у read-only оболочки нет — пустое
