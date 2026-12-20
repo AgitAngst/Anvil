@@ -5,9 +5,10 @@
 //! (список аккаунта, разбор адреса, видимость, сборка `Remote`); сеть здесь —
 //! только по нажатию и только в рабочем режиме: все действия гейтит `can_edit()`,
 //! в демо и read-only экран честно показывает состояния и кнопки отключены.
-//! Токен GPUI-оболочка пока не подключает (хранилище ключей — см. настройки):
-//! список аккаунта без токена не ходит в сеть вовсе (`list_repos` в ядре),
-//! а сведения о проекте читаются публично через подменный [`Fetcher`].
+//! Токен по явному запросу ищет ядро (`find_token`: хранилище Windows, иначе git) —
+//! тот же, что у egui; без токена список аккаунта в сеть не ходит вовсе
+//! (`list_repos` в ядре). Авторизация — только на `api.github.com`, без редиректов;
+//! секрет в ошибки и журналы не попадает (ошибки без URL, статусы статичны).
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -23,7 +24,7 @@ use anvil_gpui::palette::Palette;
 use anvil_gpui::sizes;
 use anvil_gpui::{Badge, Button, Divider, Dot, ErrorLine, Mono, Note, SectionLabel, Spinner, TextInput, Title, Tone, WarningLine};
 use gpui::prelude::*;
-use gpui::{Context, Div, ElementId, Entity, FocusHandle, Task, Window, div, px};
+use gpui::{Context, Div, ElementId, Entity, FocusHandle, Role, Task, Window, div, px};
 
 use super::{Route, ShellView, col};
 
@@ -98,32 +99,64 @@ fn enable_kind_of(config: &mut anvil_core::config::Config, dir: &Path) {
     }
 }
 
-/// Сеть для ядра: `reqwest` blocking в фоновом исполнителе оболочки, токена нет
-/// (GPUI его пока не подключает) — публичные запросы и честный `no token`.
+/// Адрес из ответа GitHub можно показывать ссылкой только на самом github.com по https.
+fn github_https_url(url: &str) -> Option<String> {
+    let rest = url.strip_prefix("https://github.com")?;
+    (rest.starts_with('/') && rest.len() > 1 && !rest.contains([' ', '\n', '\r', '\t'])).then(|| url.to_owned())
+}
+
+/// Кликабельная ссылка на github.com через gpui (`open_url`); невалидный адрес — обычный текст.
+fn github_link(palette: Palette, id: ElementId, label: impl Into<String>, url: &str) -> Option<Div> {
+    let url = github_https_url(url)?;
+    let label: String = label.into();
+    Some(
+        div()
+            .id(id)
+            .role(Role::Link)
+            .aria_label(label.clone())
+            .cursor_pointer()
+            .text_color(col(palette.accent_text))
+            .child(label)
+            .on_click(move |_event, _window, cx| cx.open_url(url.as_str())),
+    )
+}
+
+/// Сеть для ядра: `reqwest` blocking в фоновом исполнителе оболочки. Авторизация —
+/// только `Authorization: Bearer` на `api.github.com`; редиректы запрещены политикой
+/// клиента (токен не уедет на чужой хост), абсолютные пути отклоняются до сети.
+/// Ошибки — без URL и без секрета: статичные статусы и `without_url()`.
 struct ReqwestFetcher {
     client: Option<reqwest::blocking::Client>,
+    token: Option<String>,
 }
 
 impl ReqwestFetcher {
-    fn new() -> Self {
+    fn with_token(token: Option<String>) -> Self {
         let client = reqwest::blocking::Client::builder()
             .user_agent(concat!("anvil-gpui/", env!("CARGO_PKG_VERSION")))
             .timeout(Duration::from_secs(20))
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .ok();
-        Self { client }
+        Self { client, token }
     }
 }
 
 impl Fetcher for ReqwestFetcher {
     fn get(&self, path: &str) -> Result<(serde_json::Value, Option<u32>), String> {
+        // Только относительные пути API: абсолютный адрес не даём клиенту вовсе.
+        if path.contains("://") || path.starts_with("//") {
+            return Err("bad api path".to_owned());
+        }
         let http = self.client.as_ref().ok_or("HTTP client is unavailable")?;
-        let response = http
+        let mut request = http
             .get(format!("https://api.github.com{path}"))
             .header("Accept", "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", "2022-11-28")
-            .send()
-            .map_err(|e| e.without_url().to_string())?;
+            .header("X-GitHub-Api-Version", "2022-11-28");
+        if let Some(token) = self.token.as_deref().filter(|t| !t.is_empty()) {
+            request = request.bearer_auth(token);
+        }
+        let response = request.send().map_err(|e| e.without_url().to_string())?;
         let status = response.status();
         let remaining =
             response.headers().get("x-ratelimit-remaining").and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok());
@@ -188,8 +221,9 @@ impl ShellView {
         field
     }
 
-    /// Спросить список репозиториев аккаунта в фоне (только рабочий режим).
-    /// Без токена ядро в сеть не ходит — придёт `Err("no token")`, как в egui.
+    /// Спросить список репозиториев аккаунта в фоне (только рабочий режим, по явному запросу).
+    /// Токен ищет ядро в фоне; без него ядро в сеть не ходит — придёт `Err("no token")`, как в egui.
+    /// Токен живёт только в локальной переменной фона и в заголовке запроса к api.github.com.
     fn forge_refresh_account(&mut self, cx: &mut Context<Self>) {
         if !self.can_edit() || self.forge_sources.loading {
             return;
@@ -197,15 +231,19 @@ impl ShellView {
         self.forge_sources.loading = true;
         self.forge_sources.error = None;
         let read = cx.background_executor().spawn(async move {
-            let fetcher = ReqwestFetcher::new();
-            anvil_core::github::list_repos(&fetcher, false)
+            let (token, source) = anvil_core::github::find_token();
+            let fetcher = ReqwestFetcher::with_token(token.clone());
+            let repos = anvil_core::github::list_repos(&fetcher, token.is_some());
+            let auth = anvil_core::github::auth(&fetcher, token.as_deref(), source);
+            (repos, auth)
         });
         let task = cx.spawn(async move |this, cx| {
-            let result = read.await;
+            let (repos, auth) = read.await;
             let _ = this.update(cx, |this, cx| {
                 this.forge_sources.loading = false;
                 this.forge_sources.tasks.remove("account");
-                if let Ok(list) = &result
+                this.forge_sources.auth = Some(auth);
+                if let Ok(list) = &repos
                     && this.config.seen_repos.is_none()
                 {
                     // Первый список — точка отсчёта: «новыми» считаются только те, что появятся после него.
@@ -215,14 +253,15 @@ impl ShellView {
                         this.config.seen_repos = backup;
                     }
                 }
-                this.forge_sources.account = Some(result);
+                this.forge_sources.account = Some(repos);
                 cx.notify();
             });
         });
         self.forge_sources.tasks.insert("account".to_owned(), task);
     }
 
-    /// Спросить сведения GitHub выбранного проекта в фоне (только рабочий режим).
+    /// Спросить сведения GitHub выбранного проекта в фоне (только рабочий режим, по явному запросу).
+    /// Токен — тот же `find_token` ядра; без него запросы публичные, список аккаунта не затронут.
     fn forge_refresh_remote(&mut self, cx: &mut Context<Self>) {
         if !self.can_edit() || self.forge_sources.remote_loading {
             return;
@@ -232,9 +271,10 @@ impl ShellView {
         let target = Target { path: path.clone(), repo, branch: anvil_core::sources::head_branch(&path), releases: None };
         self.forge_sources.remote_loading = true;
         let read = cx.background_executor().spawn(async move {
-            let fetcher = ReqwestFetcher::new();
+            let (token, source) = anvil_core::github::find_token();
+            let fetcher = ReqwestFetcher::with_token(token.clone());
             let remote = anvil_core::github::remote(&fetcher, &target, anvil_core::i18n::now());
-            let auth = anvil_core::github::auth(&fetcher, None, TokenSource::None);
+            let auth = anvil_core::github::auth(&fetcher, token.as_deref(), source);
             (remote, auth)
         });
         let task = cx.spawn(async move |this, cx| {
@@ -687,7 +727,7 @@ impl ShellView {
         }
         body.child(Note::decorative(
             palette,
-            t("Токен GitHub оболочка GPUI пока не подключает: список аккаунта и закрытые репозитории здесь недоступны, публичные сведения — без токена."),
+            t("Токен GitHub берётся автоматически — хранилище Windows или git, тот же, что в egui-версии; здесь его задать пока нельзя."),
         ))
     }
 
@@ -734,23 +774,40 @@ impl ShellView {
                 .items_center()
                 .gap(px(sizes::GAP_X))
                 .child(Badge::decorative(palette, run_tone(run.state), t(run_word(run.state))))
-                .child(div().child(run.workflow.clone()))
-                .child(Mono::decorative(palette, format!("#{}", run.number)));
+                .child(div().child(run.workflow.clone()));
+            // Номер прогона — ссылка на github.com (как в egui); адрес не с хоста — обычный текст.
+            match github_link(
+                palette,
+                ElementId::named_usize("shell-forge-run-link", run.number as usize),
+                format!("#{}", run.number),
+                &run.url,
+            ) {
+                Some(link) => line = line.child(link),
+                None => line = line.child(Mono::decorative(palette, format!("#{}", run.number))),
+            }
             if let Some(title) = (!run.title.is_empty()).then_some(run.title.as_str()) {
                 line = line.child(div().flex_1().min_w(px(0.0)).child(Note::decorative(palette, title.to_owned())));
             }
             line = line.child(Note::decorative(palette, anvil_core::i18n::ago(run.updated)));
             line = line.child(Mono::decorative(palette, run.head_sha.get(..7).unwrap_or(&run.head_sha).to_owned()));
             body = body.child(line);
-            for job in &run.failed_jobs {
+            for (j, job) in run.failed_jobs.iter().enumerate() {
                 let mut job_line = div()
                     .flex()
                     .flex_row()
                     .items_center()
                     .gap(px(sizes::GAP_X))
                     .child(div().w(px(12.0)).flex_none())
-                    .child(Dot::decorative(palette, Tone::Danger))
-                    .child(div().child(job.name.clone()));
+                    .child(Dot::decorative(palette, Tone::Danger));
+                match github_link(
+                    palette,
+                    ElementId::named_usize("shell-forge-job-link", run.number as usize * 100 + j),
+                    job.name.clone(),
+                    &job.url,
+                ) {
+                    Some(link) => job_line = job_line.child(link),
+                    None => job_line = job_line.child(div().child(job.name.clone())),
+                }
                 if !job.steps.is_empty() {
                     job_line = job_line.child(Note::decorative(palette, format!("{}: {}", t("шаг"), job.steps.join(", "))));
                 }
@@ -788,19 +845,34 @@ impl ShellView {
                 line = line.child(Badge::decorative(palette, Tone::Warning, t("пред-выпуск")));
             }
             line = line.child(Note::decorative(palette, anvil_core::i18n::ago(release.published)));
+            if let Some(link) = github_link(
+                palette,
+                ElementId::named_usize("shell-forge-release-link", i),
+                t("Открыть"),
+                &release.url,
+            ) {
+                line = line.child(link);
+            }
             body = body.child(line);
-            for asset in &release.assets {
+            for (a, asset) in release.assets.iter().enumerate() {
                 let downloads = anvil_core::i18n::count(asset.downloads as usize, ["скачивание", "скачивания", "скачиваний"], ["download", "downloads"]);
-                body = body.child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(sizes::GAP_X))
-                        .child(div().w(px(12.0)).flex_none())
-                        .child(Mono::decorative(palette, asset.name.clone()))
-                        .child(Note::decorative(palette, format!("{} · {downloads}", size_text(asset.size)))),
-                );
+                let mut asset_line = div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(sizes::GAP_X))
+                    .child(div().w(px(12.0)).flex_none());
+                match github_link(
+                    palette,
+                    ElementId::named_usize("shell-forge-asset-link", i * 1000 + a),
+                    asset.name.clone(),
+                    &asset.url,
+                ) {
+                    Some(link) => asset_line = asset_line.child(link),
+                    None => asset_line = asset_line.child(Mono::decorative(palette, asset.name.clone())),
+                }
+                asset_line = asset_line.child(Note::decorative(palette, format!("{} · {downloads}", size_text(asset.size))));
+                body = body.child(asset_line);
             }
         }
         body
@@ -825,6 +897,35 @@ mod tests {
     fn sizes_read_like_egui() {
         assert_eq!(size_text(10_485_760), format!("10.0 {}", t("МБ")));
         assert_eq!(size_text(2048), format!("2 {}", t("КБ")));
+    }
+
+    #[test]
+    fn only_github_https_becomes_a_link() {
+        assert_eq!(
+            github_https_url("https://github.com/o/r/actions/runs/7").as_deref(),
+            Some("https://github.com/o/r/actions/runs/7")
+        );
+        for bad in [
+            "http://github.com/o/r",
+            "https://github.com.evil.example/o/r",
+            "https://github.com@evil.example/o/r",
+            "https://example.com/o/r",
+            "https://github.com",
+            "https://github.com/",
+            "https://github.com/o/r\nhttps://evil.example",
+        ] {
+            assert_eq!(github_https_url(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn absolute_api_path_rejected_before_network_and_secret() {
+        let fetcher = ReqwestFetcher::with_token(Some("test-secret-value".to_owned()));
+        for bad in ["https://evil.example/x", "//evil.example/x", "http://api.github.com.evil.example/x"] {
+            let error = fetcher.get(bad).unwrap_err();
+            assert_eq!(error, "bad api path", "{bad}");
+            assert!(!error.contains("test-secret-value"));
+        }
     }
 
     #[test]

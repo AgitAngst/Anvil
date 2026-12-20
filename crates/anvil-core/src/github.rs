@@ -4,11 +4,15 @@
 //! чтения и только до api.github.com; откуда он берётся, решает оболочка (хранилище Windows
 //! или git credential), ядро получает уже готовое: есть токен или нет.
 
+use std::io::Write;
 use std::path::PathBuf;
+use std::process::Stdio;
 
 use serde::{Deserialize, Serialize};
 
 const API_BASE: &str = "https://api.github.com";
+const KEYRING_SERVICE: &str = "anvil";
+const KEYRING_USER: &str = "github";
 /// Сколько страниц репозиториев аккаунта читать (по 100 на странице).
 const MAX_REPO_PAGES: u32 = 5;
 
@@ -183,6 +187,63 @@ pub const fn run_word(state: RunState) -> &'static str {
         RunState::Cancelled => "отменён",
         RunState::Other => "без итога",
     }
+}
+
+// ─── Токен ─────────────────────────────────────────────────────────────────}
+
+/// Токен как он есть, но обрезанный; пустой — не токен.
+fn clean_token(token: Option<String>) -> Option<String> {
+    token.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty())
+}
+
+/// Порядок источников общий для egui и GPUI: свой токен из хранилища Windows,
+/// затем тот же, что у git, иначе без токена. Подмена источников — для тестов
+/// без настоящих ключей и сети.
+pub fn find_token_with(
+    own: impl FnOnce() -> Option<String>,
+    git: impl FnOnce() -> Option<String>,
+) -> (Option<String>, TokenSource) {
+    if let Some(token) = clean_token(own()) {
+        return (Some(token), TokenSource::Keyring);
+    }
+    if let Some(token) = clean_token(git()) {
+        return (Some(token), TokenSource::Git);
+    }
+    (None, TokenSource::None)
+}
+
+/// Найти токен: хранилище Windows (платформа с фичей `credentials`), иначе git credential.
+/// Секретом наружу не отдаём дальше вызывающего: в ошибки и журналы он не пишется.
+pub fn find_token() -> (Option<String>, TokenSource) {
+    find_token_with(own_token, git_credential)
+}
+
+fn own_token() -> Option<String> {
+    clean_token(anvil_platform::credentials::read(KEYRING_SERVICE, KEYRING_USER).ok().flatten())
+}
+
+fn git_credential() -> Option<String> {
+    let mut cmd = std::process::Command::new("git");
+    cmd.args(["credential", "fill"])
+        .env("GCM_INTERACTIVE", "never")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    // Без окна консоли на Windows; флаги создания ставит anvil-platform (как в `meta`).
+    anvil_platform::apply_child_options(&mut cmd, anvil_platform::ChildOptions::hidden());
+    let mut child = cmd.spawn().ok()?;
+    child.stdin.take()?.write_all(b"protocol=https\nhost=github.com\n\n").ok()?;
+    let out = child.wait_with_output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    clean_token(
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .find_map(|l| l.strip_prefix("password="))
+            .map(str::to_owned),
+    )
 }
 
 // ─── Подменный источник ответов ─────────────────────────────────────────────
@@ -702,6 +763,17 @@ mod tests {
         let a = auth(&fake, Some("bad"), TokenSource::Keyring);
         assert_eq!(a.error.as_deref(), Some("401: token rejected"));
         assert_eq!(a.login, None);
+    }
+
+    #[test]
+    fn token_sources_prefer_own_then_git() {
+        // Подмена обоих источников: настоящих ключей и сети тест не трогает.
+        let found = find_token_with(|| Some("  own-token  ".to_owned()), || Some("git-token".to_owned()));
+        assert_eq!(found, (Some("own-token".to_owned()), TokenSource::Keyring));
+        let found = find_token_with(|| Some("   ".to_owned()), || Some(" git-token ".to_owned()));
+        assert_eq!(found, (Some("git-token".to_owned()), TokenSource::Git));
+        let found = find_token_with(|| None, || Some(String::new()));
+        assert_eq!(found, (None, TokenSource::None));
     }
 
     #[test]
