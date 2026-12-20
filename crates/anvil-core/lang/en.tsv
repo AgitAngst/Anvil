@@ -1146,3 +1146,12 @@ GitHub	GitHub
 Место диагностики вне проекта	Diagnostic location is outside the project
 Файл диагностики не найден	Diagnostic file not found
 Мастер выпуска	Release wizard
+Доступна новая версия Anvil.	A new Anvil version is available.
+В выпуске нет архива для этой системы или SHA256SUMS.	The release has no archive for this system or SHA256SUMS.
+Скачиваю	Downloading
+Обновление установлено. Перезапустите программу, чтобы перейти на новую версию.	Update installed. Restart the program to move to the new version.
+Обновление не удалось	Update failed
+Проверка не удалась	Check failed
+Скачать и установить новую версию поверх текущей?	Download and install the new version over the current one?
+Скачать и установить	Download and install
+Не удалось перезапуститься	Could not restart
