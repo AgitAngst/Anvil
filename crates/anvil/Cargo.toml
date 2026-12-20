@@ -32,8 +32,6 @@ zip = { version = "8.6.0", default-features = false, features = ["deflate"] }
 [target.'cfg(windows)'.dependencies]
 # Значок в трее и его меню (как у программ на наборе): крестик прячет Anvil, быстрый запуск по щелчку.
 tray-icon = "0.25.1"
-# Уведомления о конце долгих задач (тосты WinRT); тот же windows, что уже тянут rfd и keyring.
-windows = { version = "0.62.2", features = ["Data_Xml_Dom", "UI_Notifications"] }
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
     "Win32_System_Console",

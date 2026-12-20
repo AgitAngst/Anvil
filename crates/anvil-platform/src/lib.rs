@@ -5,6 +5,7 @@ pub mod credentials;
 pub mod process;
 pub mod storage;
 use std::path::Path;
+pub mod notification;
 
 #[cfg(windows)]
 mod windows;
