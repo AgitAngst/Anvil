@@ -122,15 +122,15 @@ pub(super) fn claim_instance(prefix: &str, config: &std::path::Path) -> crate::I
             windows_sys::Win32::Foundation::CloseHandle(event);
         }
         let result = WaitForSingleObject(mutex, 5000);
-        if result == WAIT_OBJECT_0 || result == WAIT_ABANDONED { InstanceClaim::Restarted } else { InstanceClaim::Taken }
+        if result == WAIT_OBJECT_0 || result == WAIT_ABANDONED {
+            InstanceClaim::Restarted
+        } else {
+            InstanceClaim::Taken
+        }
     }
 }
 
-pub(super) fn listen_show(
-    prefix: &str,
-    config: &std::path::Path,
-    mut on_show: impl FnMut() -> bool + Send + 'static,
-) {
+pub(super) fn listen_show(prefix: &str, config: &std::path::Path, mut on_show: impl FnMut() -> bool + Send + 'static) {
     use windows_sys::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObject};
     let wide: Vec<u16> = crate::instance_name(prefix, config, "show").encode_utf16().chain([0]).collect();
     // SAFETY: событие с автосбросом; дескриптор живёт в потоке до конца процесса.
@@ -139,11 +139,13 @@ pub(super) fn listen_show(
         return;
     }
     let event = event as usize;
-    let _ = std::thread::Builder::new().name("instance-show".into()).spawn(move || loop {
-        // SAFETY: дескриптор из CreateEventW выше, не закрывается.
-        let result = unsafe { WaitForSingleObject(event as _, INFINITE) };
-        if result != 0 || !on_show() {
-            break;
+    let _ = std::thread::Builder::new().name("instance-show".into()).spawn(move || {
+        loop {
+            // SAFETY: дескриптор из CreateEventW выше, не закрывается.
+            let result = unsafe { WaitForSingleObject(event as _, INFINITE) };
+            if result != 0 || !on_show() {
+                break;
+            }
         }
     });
 }
@@ -230,6 +232,38 @@ pub(super) fn open_code(target: &std::path::Path, dir: &std::path::Path) -> Resu
 pub(super) fn open_code_at(file: &std::path::Path, line: u32, col: u32, dir: &std::path::Path) -> Result<(), String> {
     let place = format!("{}:{line}:{col}", file.display());
     spawn(command("cmd.exe", dir).args(["/C", "code", "-g"]).arg(place))
+}
+
+pub(super) fn system_is_russian() -> bool {
+    // SAFETY: только возвращает LANGID, указателей нет.
+    let id = unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() };
+    super::primary_language_is_russian(id)
+}
+
+pub(super) fn local_components(timestamp: i64) -> super::LocalComponents {
+    use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
+    use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
+    let ticks = ((timestamp.max(0) as u64) + 11_644_473_600) * 10_000_000;
+    let ft = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
+    // SAFETY: обе функции пишут только в переданные структуры; часовой пояс — текущий (null).
+    unsafe {
+        let mut utc: SYSTEMTIME = std::mem::zeroed();
+        let mut here: SYSTEMTIME = std::mem::zeroed();
+        if FileTimeToSystemTime(&ft, &mut utc) == 0
+            || SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut here) == 0
+        {
+            return super::LocalComponents { day: 0, month: 0, hour: 0, minute: 0 };
+        }
+        super::LocalComponents { day: here.wDay, month: here.wMonth, hour: here.wHour, minute: here.wMinute }
+    }
+}
+
+pub(super) fn apply_child_options(cmd: &mut std::process::Command, opts: super::ChildOptions) {
+    use std::os::windows::process::CommandExt;
+    let flags = super::child_creation_flags(opts);
+    if flags != 0 {
+        cmd.creation_flags(flags);
+    }
 }
 
 pub(super) fn in_foreground() -> Option<bool> {

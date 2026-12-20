@@ -88,12 +88,8 @@ fn command(program: &str, dir: &Path) -> Command {
     let mut cmd = Command::new(program);
     cmd.current_dir(dir).stdin(Stdio::null());
     cmd.env("GIT_TERMINAL_PROMPT", "0");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
+    // Без окна консоли на Windows; флаги создания ставит anvil-platform.
+    anvil_platform::apply_child_options(&mut cmd, anvil_platform::ChildOptions::hidden());
     cmd
 }
 
