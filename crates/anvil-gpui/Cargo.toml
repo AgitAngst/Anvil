@@ -8,8 +8,8 @@ members = [
 ]
 
 [workspace.package]
-# Версия новой линии `gpui-kit-v*`: 0.1.1 — исправление внутри этапа поверх 0.1.0 (первый выпуск основы).
-version = "0.1.1"
+# Версия линии gpui-kit-v*: совпадает с явной версией крейта anvil-gpui.
+version = "0.2.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 publish = false

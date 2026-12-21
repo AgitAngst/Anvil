@@ -1,5 +1,17 @@
 # Changelog
 
+## GPUI Kit 0.2.0 — 2026-12-21
+
+- Published the first independent GPUI kit line, `gpui-kit-v0.2.0`, for
+  Windows desktop applications. The kit pins GPUI and gpui_platform 0.3.0
+  and re-exports their APIs through `anvil-gpui`.
+- Included window bootstrap, system theme and language selection, typography,
+  palettes, controls, focus helpers, dialogs and the component gallery.
+  Settings serialization and wallpaper support are opt-in features.
+- Added a standalone Rust 1.100.1 starter with a compact release profile
+  and documented an incremental migration from egui with profile rollback.
+  Existing egui clients can keep their current kit tags.
+
 ## Anvil 2.1.0 — Unreleased
 
 - Optimized both Windows executables for size. The GPUI and egui workspaces

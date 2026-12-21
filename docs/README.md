@@ -5,6 +5,7 @@ Windows с 2.0.0: `anvil.exe` — GPUI, `anvil-egui.exe` — резерв.
 
 | Файл | Что это |
 |---|---|
+| [GPUI-START.md](GPUI-START.md) | Первая программа на `anvil-gpui`, перенос с egui и возврат |
 | [PLATFORM.md](PLATFORM.md) | Границы ядра, экранов, виджетов и системных интеграций; поддержка ОС |
 | [ui-guideline.md](ui-guideline.md) | Гайдлайн интерфейса Anvil — эталон при переезде окна на GPUI |
 | [GPUI-MIGRATION.md](GPUI-MIGRATION.md) | Карта переезда окна на GPUI: что в коде зависит от egui, что переносить и в каком порядке |

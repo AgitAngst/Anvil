@@ -231,7 +231,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-gpui"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anvil-wallpaper",
  "gpui",
@@ -2664,7 +2664,7 @@ dependencies = [
 
 [[package]]
 name = "gpui-kit-gallery"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anvil-gpui",
  "gpui",
@@ -8274,7 +8274,7 @@ checksum = "712e227841d057c1ee1cd2fb22fa7e5a5461ae8e48fa2ca79ec42cfc1931183f"
 
 [[package]]
 name = "window-example"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anvil-gpui",
 ]
